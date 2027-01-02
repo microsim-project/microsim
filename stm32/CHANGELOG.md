@@ -10,6 +10,15 @@ What changes for users of `microsim-stm32`.
   such as those for the AES and the PKA. `Mcu` and `Standalone` at the root are
   there with `stm32c0` or `stm32g0`, whose chips they are for.
 - Breaking: the noun comes first in the names of functions.
+- Breaking: STM32F303 and STM32F411: the pin BOOT0 selects what the chip boots
+  from, and has to be wired, to ground for the main flash, such as with
+  `Standalone::wired`. An open one is a finding at each reset, as the chips have
+  no pull on it. With BOOT0 high, the chip boots from the SRAM if PB2 is high on
+  the STM32F411 or the option nBOOT1 is 0 on the STM32F303. Otherwise it is a
+  fault, as the system memory has no model. MEM_MODE reads what the chip booted
+  from.
+- STM32F303: MEM_MODE in SYSCFG_CFGR1 shows the SRAM at address 0, which was a
+  fault.
 - Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
   0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

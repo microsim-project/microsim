@@ -5,6 +5,10 @@
 //! and the DMA controllers have models. The other peripherals have none, and
 //! stop the run when touched, naming the register.
 //!
+//! A board has to wire BOOT0, as the chip has no pull on it: to ground to boot
+//! from the main flash. An open BOOT0 is a finding at each reset. So is an open
+//! PB2, which is BOOT1, while BOOT0 is high.
+//!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 
 use std::sync::OnceLock;

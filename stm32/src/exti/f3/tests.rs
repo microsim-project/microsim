@@ -14,7 +14,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f303::{Config, PART, Standalone, device};
-use crate::testing::{WFE, WFI, patched};
+use crate::testing::{WFE, WFI, boot0_low, patched};
 
 const EXTI: u32 = 0x4001_0400;
 const SYSCFG_EXTICR4: u32 = 0x4001_0014;
@@ -77,7 +77,7 @@ fn bench() -> Bench {
 
 /// The chip of [`bench`] running `elf`.
 fn bench_running(elf: &[u8]) -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, AHBENR).unwrap();
     mcu.write(RCC_APB2ENR, Size::Word, 1).unwrap(); // SYSCFGEN

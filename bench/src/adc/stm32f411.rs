@@ -18,7 +18,9 @@ pub fn dma() -> Run {
 }
 
 fn run(elf: &[u8]) -> Run {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let config = Config::new(device()).skip_start_up();
+    let mcu = Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     convert(mcu, "PA1", SRAM, 1024)
 }

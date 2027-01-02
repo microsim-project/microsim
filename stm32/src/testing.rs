@@ -85,3 +85,12 @@ pub(crate) fn spurs_refuse(mut part: Builder<'_>, net: NetId) {
         }
     });
 }
+
+/// The STM32F3 or STM32F4 of `config`, with BOOT0 on ground, as on a board that
+/// boots from the main flash.
+#[cfg(any(feature = "stm32f3", feature = "stm32f4"))]
+pub(crate) fn boot0_low(
+    config: crate::Config,
+) -> Result<microsim_arm::v7m::Standalone, chip::BuildError> {
+    microsim_arm::v7m::Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd))
+}

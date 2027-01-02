@@ -6,8 +6,8 @@
 //! fault, as the manual does not say whether the move is an edge.
 //!
 //! SYSCFG_MEMRMP has address 0 show the main flash or the SRAM (section 2.4,
-//! table 3). A reset puts the main flash back there, which the chip boots from.
-// TODO: the boot modes that BOOT0 and BOOT1 select.
+//! table 3). A reset puts back the one that the boot pins selected: see
+//! `boot`.
 //!
 //! CMP_PD in SYSCFG_CMPCR switches the I/O compensation cell on, and READY
 //! follows. The cell slows the edges of fast outputs, which the model does not
@@ -28,6 +28,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Peripheral, 
 use microsim_core::sim::Time;
 
 use super::f3::{exticr_set, port_value};
+use crate::boot::{self, Boot1};
 use crate::gate::Gate;
 use crate::rcc::lanes;
 use crate::{
@@ -57,7 +58,7 @@ const CELL_START: Time = Time::from_us(9);
 const CELL_SUPPLY: i64 = 2_400_000;
 
 /// The registers of SYSCFG, with the reset values of section 7.2. MEM_MODE's is
-/// the boot mode's, and the model boots from main flash.
+/// the boot mode's, here that of the main flash.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "MEMRMP", offset: MEMRMP, reset: Some(0) },
     ModelledRegister { name: "PMC", offset: PMC, reset: Some(0) },
@@ -84,6 +85,8 @@ pub struct Syscfg {
 }
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    // DS10314 rev 8 table 8: PB2 is BOOT1.
+    boot::add(Boot1::Pad('B', 2), chip, cx);
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let (flash, sram) = (chip.flash.0, chip.ram.0);
@@ -222,7 +225,7 @@ impl Peripheral for Syscfg {
 
     /// The chip puts back what else is shared.
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.show(BootMemory::Flash, cx);
+        self.show(cx.shared::<Shared>().booted_from, cx);
         self.ready_at = None;
         Ok(())
     }
@@ -230,7 +233,7 @@ impl Peripheral for Syscfg {
     /// RCC's SYSCFGRST puts back the memory at address 0 and the ports of the
     /// EXTI lines, unless that moves one that EXTI watches.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.show(BootMemory::Flash, cx);
+        self.show(cx.shared::<Shared>().booted_from, cx);
         self.ready_at = None;
         exticr_set(cx.shared::<Shared>().exticr, [0; 4], cx)
     }

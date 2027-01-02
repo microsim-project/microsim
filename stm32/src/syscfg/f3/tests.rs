@@ -31,11 +31,10 @@ fn bench() -> Bench {
     let mut chip = sim.component_build("U1", None).on(rails);
     let oscillators = (crate::hsi::TEST, crate::lsi::TEST);
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);
-    let ccm = device.ccm.unwrap().0;
     // The chip numbers a model's interrupts from the first of its lines.
     let mut description = device.peripheral("SYSCFG").unwrap().clone();
     description.interrupts = vec![0];
-    let mut syscfg = Syscfg::new(&description, ccm, &mut cx);
+    let mut syscfg = Syscfg::new(&description, device, &mut cx);
     syscfg.gate = Gate::ALWAYS_ON;
     let shared = cx.shared;
     Bench { sim, syscfg, clock: Clock::new(device.reset_hz), shared }
@@ -95,7 +94,7 @@ impl Bench {
 }
 
 /// RM0316 rev 10 section 12.1.1: SYSCFG_CFGR1 resets to 0x7C00_000X, with
-/// MEM_MODE the boot mode, main flash in the model. Sections 12.1.2 to 12.1.9:
+/// MEM_MODE the boot mode, here the main flash. Sections 12.1.2 to 12.1.9:
 /// the others reset to 0.
 #[test]
 fn the_registers_start_with_their_reset_values() {
@@ -201,8 +200,10 @@ fn cfgr1_keeps_fpu_ie_and_the_fm_plus_bits() {
 #[test]
 fn what_needs_other_models_is_refused() {
     let mut b = bench();
-    let what = "a memory other than the main flash at address 0 (SYSCFG_CFGR1)";
+    let what = "the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)";
     assert_eq!(b.write(CFGR1, 0x7C00_0001), refusal(what));
+    let what = "a bank of the FMC at address 0 (SYSCFG_CFGR1 MEM_MODE)";
+    assert_eq!(b.write(CFGR1, 0x7C00_0004), refusal(what));
     let remap = refusal("a remap of SYSCFG_CFGR1, whose peripherals have no model");
     assert_eq!(b.write(CFGR1, 0x7C00_0020), remap, "USB_IT_RMP");
     assert_eq!(b.write(CFGR1, 0x7C00_0800), remap, "TIM16_DMA_RMP");

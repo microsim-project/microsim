@@ -13,6 +13,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f411::{Config, Standalone, device};
+use crate::testing::boot0_low;
 
 const USART1: u32 = 0x4001_1000;
 const USART2: u32 = 0x4000_4400;
@@ -41,7 +42,7 @@ struct Bench {
 /// The F411 sleeping in a WFI loop, with port A, USART1 and USART2 clocked, and
 /// PA0 to PA4 on USART2 as CTS, RTS, TX, RX and CK. The sender holds PA3 high.
 fn bench() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "

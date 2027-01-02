@@ -94,7 +94,7 @@ STM32F303RET = { package = "LQFP64", memory = { flash = 0x8_0000 }, checked = tr
 
 # DocID026415 rev 5 table 13: what the pads carry besides their alternate
 # functions: the oscillators' pins, and NRST and BOOT0, pins of their own and
-# no port's. Nothing models NRST and BOOT0 yet, so a board cannot wire them.
+# no port's.
 # Its additional functions, the analog inputs and outputs, the wake-up pins and
 # the RTC's, are not described yet.
 #
@@ -1694,6 +1694,14 @@ checked = true
 vcc = 2.0
 low = { of_vcc = 0.3 }
 high = { of_vcc = 0.7 }
+checked = true
+
+# DocID026415 rev 5 table 66: VIL and VIH of BOOT0, which are "data based on
+# design simulation".
+[[signal_thresholds.BOOT0]]
+vcc = 2.0
+low = { of_vcc = 0.3, volts = -0.3 }
+high = { of_vcc = 0.2, volts = 0.95 }
 checked = true
 
 # DocID026415 rev 5 table 66: the pull-up of a pad.

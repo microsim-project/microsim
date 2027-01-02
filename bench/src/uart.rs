@@ -53,7 +53,8 @@ fn stm32c031() -> Run {
 /// USART2, the older kind, from interrupts.
 fn stm32f411() -> Run {
     let config = stm32f411::Config::new(stm32f411::device()).skip_start_up();
-    let mut mcu = stm32f411::Standalone::new(config).unwrap();
+    let mcu = stm32f411::Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     let elf = firmware("stm32/tests/firmware/f411/echo.elf");
     mcu.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     echo(mcu, ["PA3", "PA2"], 115_200)

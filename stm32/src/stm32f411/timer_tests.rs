@@ -9,6 +9,7 @@ use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::testing::boot0_low;
 
 /// RM0383 rev 4 table 1.
 const TIM1: u32 = 0x4001_0000;
@@ -59,7 +60,7 @@ const TIMERS: [(u32, &str, &str, u32); 7] = [
 /// The chip with its core asleep, and GPIOA to GPIOD and the timers clocked:
 /// RM0383 rev 4 sections 6.3.9, 6.3.11 and 6.3.12.
 fn sleeping() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main

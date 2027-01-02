@@ -10,6 +10,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::*;
 use crate::CoreConfig;
 use crate::clocks::TOO_FAST;
+use crate::testing::boot0_low;
 
 /// RM0316 rev 10 table 3: flash memory from 0x0800_0000 and 64 Kbytes of
 /// SRAM from 0x2000_0000. DocID026415 rev 5 table 2: 512 Kbytes of flash on
@@ -145,7 +146,7 @@ fn the_chip_runs_with_vdda_and_vbat_on_nets_of_their_own() {
     let mut sim = Sim::new();
     let rails = sim.supply_add("VDD", "GND", 3.0);
     let (analog, battery) = (sim.net_add("VDDA"), sim.net_add("BAT"));
-    let chip = Mcu::builder("U1", Config::new(device()));
+    let chip = Mcu::builder("U1", Config::new(device())).pad("BOOT0", rails.gnd);
     let chip = chip.supply("13", analog).supply("1", battery).rails(rails);
     let id = chip.build(&mut sim).expect("the chip builds");
     for (net, volts) in [(analog, 3.3), (battery, 2.8)] {
@@ -219,7 +220,7 @@ fn the_lsi_is_as_table_41_has_it() {
 
 #[test]
 fn the_chip_starts_up_after_its_temporization() {
-    assert!(Standalone::new(Config::new(device())).is_ok());
+    assert!(boot0_low(Config::new(device())).is_ok());
 }
 
 /// RM0316 rev 10 sections 9.4.1 and 9.4.10: RCC_CR resets with the HSI on
@@ -242,7 +243,7 @@ const IOPCEN: u32 = 1 << 19;
 /// output and ODR sets its level. Port A's MODER resets to 0xA800_0000.
 #[test]
 fn a_port_drives_its_pins() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let pa5 = mcu.pad("PA5").unwrap();
     mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN).unwrap();
     mcu.write(0x4800_0014, Size::Word, 1 << 5).unwrap();
@@ -254,7 +255,7 @@ fn a_port_drives_its_pins() {
 /// IDR reads its level. PC13 is the button of the NUCLEO-F303RE.
 #[test]
 fn a_port_reads_its_pins() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.write(AHBENR, Size::Word, 0x14 | IOPCEN).unwrap();
     let bench = mcu.sim.component_add("bench", None);
     mcu.sim.rails_set(bench, mcu.rails);
@@ -269,7 +270,7 @@ fn a_port_reads_its_pins() {
 /// Run the chip at 72 MHz from the HSI's PLL, x9 from PREDIV's 8 MHz, with
 /// LATENCY at `latency` and PCLK1 at 36 MHz.
 fn run_at_72_mhz(latency: u32) -> (Standalone, Result<Stop, Fault>) {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "
@@ -331,7 +332,7 @@ fn load_from(addr: u32) -> Result<(), Fault> {
 
 /// A chip whose program loads a word from `addr` into r1.
 fn chip_loading_from(addr: u32) -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -374,7 +375,7 @@ fn the_core_reads_writes_and_runs_from_ccm_sram() {
             b .
         "
     );
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.reg(2), mcu.cpu.reg(3)), (0xA5A5_5A5A, 7));
@@ -409,7 +410,7 @@ fn a_write_to_a_page_of_ccm_sram_that_syscfg_rcr_protects_is_refused() {
             b .
         "
     );
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let what = "a write to a page of the CCM SRAM that SYSCFG_RCR protects";
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
@@ -497,7 +498,7 @@ fn sleeping_as(config: Config) -> Standalone {
             b main
         "
     );
-    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
+    let mut mcu = boot0_low(config.skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
@@ -811,7 +812,7 @@ fn firmware_reaches_dbgmcu() {
             b .
         "
     );
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.reg(1), mcu.cpu.reg(3)), (0x1003_0446, 1));
@@ -2075,7 +2076,7 @@ fn the_clock_of_a_busy_i2c_on_the_hsi_stays_on() {
 /// rev 10 section 4.6.7 has it with lazy stacking: a read of FPSCR, into r6,
 /// saves the floating-point state, and FPSCR is at FPCAR + 0x40.
 fn dividing_by_zero(cfgr1: u32) -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "

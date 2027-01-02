@@ -193,7 +193,7 @@ impl Family {
         // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
         // Software watchdog".
         watchdog_option: "WDG_SW",
-        modelled_options: &[],
+        modelled_options: &["nBOOT1"],
         // DocID026415 rev 5 table 40.
         hsi: hsi::Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
         msi: None,

@@ -10,6 +10,7 @@ use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use crate::stm32f411::{Config, Standalone, device};
+use crate::testing::boot0_low;
 
 const EXTI: u32 = 0x4001_3C00;
 const SYSCFG_EXTICR1: u32 = 0x4001_3808;
@@ -33,7 +34,7 @@ struct Bench {
 }
 
 fn bench() -> Bench {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "

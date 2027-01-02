@@ -9,7 +9,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::CoreConfig;
-use crate::testing::crystal_place;
+use crate::testing::{boot0_low, crystal_place};
 
 /// RM0383 rev 4 table 3: flash memory from 0x0800_0000, and section 2.3.1: 128
 /// Kbytes of SRAM from 0x2000_0000. DS10314 rev 8 table 2: 512 Kbytes of flash
@@ -114,7 +114,7 @@ fn the_chip_runs_with_vbat_on_a_net_of_its_own() {
     let mut sim = Sim::new();
     let rails = sim.supply_add("VDD", "GND", 3.3);
     let battery = sim.net_add("BAT");
-    let chip = Mcu::builder("U1", Config::new(device()));
+    let chip = Mcu::builder("U1", Config::new(device())).pad("BOOT0", rails.gnd);
     let id = chip.supply("1", battery).rails(rails).build(&mut sim).expect("the chip builds");
     sim.source_add(battery, rails.gnd, 2.8);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
@@ -193,7 +193,7 @@ fn the_outputs_are_those_of_table_54() {
 #[test]
 fn the_chip_has_a_unique_id_and_the_size_of_its_flash() {
     let config = Config::new(device()).unique_id(&[7; 12]).unwrap();
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = boot0_low(config).unwrap();
     for offset in [0, 4, 8] {
         assert_eq!(mcu.read(0x1FFF_7A10 + offset, Size::Word), Ok(0x0707_0707));
     }
@@ -202,7 +202,7 @@ fn the_chip_has_a_unique_id_and_the_size_of_its_flash() {
 
 /// The fault that the chip stops with as its program loads a word from `addr`.
 fn load_from(addr: u32) -> Result<(), Fault> {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -243,7 +243,7 @@ const GPIOH: u32 = 0x4002_1C00;
 
 /// A chip in reset's state, with every port clocked.
 fn with_ports() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.write(RCC_AHB1ENR, Size::Word, 0x9F).unwrap();
     mcu
 }
@@ -501,7 +501,7 @@ fn ph1_is_no_gpio_while_the_hse_is_bypassed() {
 /// Run the chip at 100 MHz from the HSI's PLL, 16 MHz over 8 times 100 over 2,
 /// with PWR_CR at `pwr_cr`, 3 wait states and PCLK1 at 50 MHz.
 fn run_at_100_mhz(pwr_cr: u32) -> (Standalone, Result<Stop, Fault>) {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "
@@ -563,7 +563,7 @@ fn the_chip_refuses_100_mhz_in_the_voltage_scale_of_reset() {
 /// RCC takes it as a word, and sets PLLRDY once the PLL has locked.
 #[test]
 fn firmware_starts_the_pll_through_its_bit_band_alias() {
-    let mut mcu = Standalone::new(Config::new(device())).unwrap();
+    let mut mcu = boot0_low(Config::new(device())).unwrap();
     let elf = thumb_asm!(
         cpu = "cortex-m4",
         "

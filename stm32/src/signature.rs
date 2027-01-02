@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn the_stm32f303_has_a_unique_id_and_the_size_of_its_flash() {
         let config = Config::new(stm32f303::device()).unique_id(&[7; 12]).unwrap();
-        let mut mcu = stm32f303::Standalone::new(config).unwrap();
+        let mut mcu = crate::testing::boot0_low(config).unwrap();
         for offset in [0, 4, 8] {
             assert_eq!(mcu.read(0x1FFF_F7AC + offset, Size::Word), Ok(0x0707_0707));
         }

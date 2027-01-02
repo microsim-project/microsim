@@ -5,6 +5,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
+use crate::testing::boot0_low;
 use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
 
 /// GPIOA of the STM32C031 and the STM32G071. The other ports follow it, and
@@ -195,7 +196,7 @@ fn the_fast_mode_plus_of_an_i2c_is_that_of_the_pins_configured_as_it() {
 /// output.
 fn f303_fast_mode_plus(volts: f64, pin: &str, fmp: u32) -> f64 {
     let config = Config::new(stm32f303::device()).skip_start_up();
-    let mut mcu = stm32f303::Standalone::new(config).unwrap();
+    let mut mcu = boot0_low(config).unwrap();
     mcu.volts_set(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);

@@ -58,8 +58,8 @@ checked = true
 # RM0383 table 3: main flash memory from 0x0800_0000. Section 2.3.1: 128 Kbytes
 # of SRAM from 0x2000_0000. DS10314 table 2: 512 Kbytes of flash.
 #
-# Not described: the system memory at 0x1FFF_0000, the OTP area at 0x1FFF_7800
-# and the boot aliases, which ENG-1534 is to add.
+# Not described: the system memory at 0x1FFF_0000 and the OTP area at
+# 0x1FFF_7800.
 [memory]
 flash = { start = 0x0800_0000, checked = true }
 sram = { start = 0x2000_0000, size = 0x2_0000, checked = true }
@@ -71,9 +71,9 @@ sram = { start = 0x2000_0000, size = 0x2_0000, checked = true }
 STM32F411RET = { package = "LQFP64", memory = { flash = 0x8_0000 }, checked = true }
 
 # DS10314 table 8: what the pads carry besides their alternate functions: the
-# oscillators' pins, and NRST and BOOT0, pins of their own and no port's. Nothing
-# models NRST and BOOT0 yet, so a board cannot wire them. PC13's RTC_TAMP1 is
-# RTC_AMP1 in the table, and RTC_TAMP1 in RM0383 rev 4 section 8.3.15.
+# oscillators' pins, and NRST and BOOT0, pins of their own and no port's. PC13's
+# RTC_TAMP1 is RTC_AMP1 in the table, and RTC_TAMP1 in RM0383 rev 4 section
+# 8.3.15.
 [pad]
 PC13 = { functions = [
   "RTC_TAMP1",
@@ -1244,6 +1244,14 @@ checked = true
 vcc = 1.7
 low = { of_vcc = 0.3 }
 high = { of_vcc = 0.7 }
+checked = true
+
+# DS10314 rev 8 table 53: VIL and VIH of BOOT0, for VDD from 1.7 V to 3.6 V from
+# 0 °C, and from 1.75 V below that. Guaranteed by design or tests.
+[[signal_thresholds.BOOT0]]
+vcc = 1.7
+low = { of_vcc = 0.1, volts = 0.1 }
+high = { of_vcc = 0.17, volts = 0.7 }
 checked = true
 
 # DS10314 rev 8 table 53: the pull-up of a pad but PA10, the OTG_FS_ID pin.

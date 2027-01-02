@@ -5,6 +5,9 @@
 //! to TIM17, SPI1 to SPI4 and I2C1 to I2C3 have models. A peripheral without a
 //! model stops the run when touched, naming the register.
 //!
+//! A board has to wire BOOT0, as the chip has no pull on it: to ground to boot
+//! from the main flash. An open BOOT0 is a finding at each reset.
+//!
 //! Its core is a Cortex-M4, so it is built as a [`Mcu`], the ARMv7-M one.
 
 use std::sync::OnceLock;

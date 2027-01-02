@@ -15,7 +15,9 @@ const PINS: Pins = Pins { scl: "PB6", sda: "PB7" };
 const BUFFER: Buffer = Buffer { address: 0x2000_0400, size: 1024 };
 
 pub fn polled() -> Run {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let config = Config::new(device()).skip_start_up();
+    let mcu = Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     mcu.load(&elf_parse(POLLED, EM_ARM).unwrap()).unwrap();
     read(mcu, PINS, BUFFER)
 }

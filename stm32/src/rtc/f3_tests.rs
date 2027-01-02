@@ -15,7 +15,7 @@ use super::testing::{FAST, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32f303::{Config, PART, Standalone, device};
-use crate::testing::crystal_place;
+use crate::testing::{boot0_low, crystal_place};
 
 const RTC: u32 = 0x4000_2800;
 const EXTI: u32 = 0x4001_0400;
@@ -105,7 +105,7 @@ fn unclocked() -> Bench {
         "
     );
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = boot0_low(config).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.enable();

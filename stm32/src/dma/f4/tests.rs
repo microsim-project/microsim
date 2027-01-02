@@ -15,6 +15,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f411::{Config, device};
+use crate::testing::boot0_low;
 
 /// RM0383 rev 4 table 1.
 const DMA1: u32 = 0x4002_6000;
@@ -99,7 +100,7 @@ impl Bench {
                 b main
             "
         );
-        let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+        let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
         mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let mut b = Bench { mcu };
         b.set(RCC + 0x30, AHB1ENR).set(RCC + 0x40, 0b11).set(RCC + 0x44, 1);

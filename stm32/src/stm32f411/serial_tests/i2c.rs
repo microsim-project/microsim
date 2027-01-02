@@ -365,8 +365,9 @@ fn a_target_answers_both_of_its_addresses() {
 /// header sequence (11110xx0)".
 #[test]
 fn a_10_bit_address_reaches_another_i2c_of_the_chip() {
-    let mcu = Standalone::wired(Config::new(device()).skip_start_up(), |sim, _, chip| {
+    let mcu = Standalone::wired(Config::new(device()).skip_start_up(), |sim, rails, chip| {
         let (scl, sda) = (sim.net_add("SCL"), sim.net_add("SDA"));
+        let chip = chip.pad("BOOT0", rails.gnd);
         chip.pad("PB6", scl).pad("PB10", scl).pad("PB7", sda).pad("PB3", sda)
     });
     let mut bus = Bus::on(put_to_sleep(mcu.unwrap()), I2C1, I2C1_PINS);

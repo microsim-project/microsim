@@ -590,9 +590,10 @@ fn a_hardware_window_watchdog_is_refused() {
 #[test]
 fn a_reset_of_the_wwdg_alone_stops_the_watchdog() {
     use crate::stm32f411::{Config, Standalone, device};
+    use crate::testing::boot0_low;
     const RCC_APB1RSTR: u32 = 0x4002_3820;
     const RCC_APB1ENR: u32 = 0x4002_3840;
-    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     mcu.advance_to(Time::from_us(10)).unwrap();
     let set = |mcu: &mut Standalone, address, value| mcu.write(address, Size::Word, value).unwrap();

@@ -95,6 +95,7 @@ pub mod stm32u5a5;
 
 #[cfg(feature = "stm32u5")]
 mod backup_sram;
+mod boot;
 mod factory;
 mod flash;
 #[doc(hidden)]
@@ -842,6 +843,8 @@ pub struct Inputs {
     own: BTreeMap<String, InputThresholds>,
     /// Those of the reset pin NRST.
     pub nrst: InputThresholds,
+    /// Those of the boot pin BOOT0, if they are its own.
+    pub boot0: InputThresholds,
 }
 
 impl Inputs {
@@ -857,11 +860,12 @@ impl Inputs {
             let what = format!("the thresholds of pad {}", pad.name);
             own.insert(pad.name.clone(), checked(&what, &pad.thresholds)?);
         }
-        let nrst = chip.signal_thresholds.get("NRST").map_or(&[][..], Vec::as_slice);
+        let of_signal = |signal| chip.signal_thresholds.get(signal).map_or(&[][..], Vec::as_slice);
         Ok(Inputs {
             pads: checked("the thresholds", &chip.thresholds)?,
             own,
-            nrst: checked("the thresholds of NRST", nrst)?,
+            nrst: checked("the thresholds of NRST", of_signal("NRST"))?,
+            boot0: checked("the thresholds of BOOT0", of_signal("BOOT0"))?,
         })
     }
 
@@ -935,6 +939,9 @@ pub struct Description {
     /// have it.
     #[doc(hidden)]
     pub nrst: Option<String>,
+    /// The pad of the boot pin BOOT0, if the part's package has a pin for it.
+    #[doc(hidden)]
+    pub boot0: Option<String>,
     /// The thresholds of the pins' inputs.
     #[doc(hidden)]
     pub inputs: Inputs,
@@ -1562,6 +1569,7 @@ impl Description {
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(family, chip, &pins)?,
+            boot0: pad_with("BOOT0", chip, &pins)?,
             inputs: Inputs::new(chip)?,
             lse_pins: crystal_pins(&[family.lse_signals], chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
@@ -1605,6 +1613,15 @@ impl Description {
     #[doc(hidden)]
     pub fn has_option(&self, name: &str) -> bool {
         self.options.iter().flat_map(|word| &word.fields).any(|field| field.name == name)
+    }
+
+    /// The value of the option `name` in `words`, each a word of the option
+    /// bytes, if the chip has the option.
+    pub(crate) fn option_in(&self, words: &[u32], name: &str) -> Option<u32> {
+        self.options.iter().zip(words).find_map(|(word, value)| {
+            let field = word.fields.iter().find(|field| field.name == name)?;
+            Some((value & field.mask()) >> field.bit)
+        })
     }
 
     /// The peripheral named `name`.
@@ -3152,7 +3169,9 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     // The option bytes as shipped, nBOOT_SEL and nBOOT0 at 1, boot from
     // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
     // refuses other values.
-    // TODO: the other boot modes (system memory, SRAM).
+    // The boot pins of an F3 or an F4 can have the SRAM there instead: see
+    // `boot`.
+    // TODO: the other boot modes of the others (system memory, SRAM).
     builder.memory("flash", flash, flash_size, false, 0xFF);
     // A region for each page of the SRAM1 and SRAM2 of a U5, as each has a
     // supply of its own.

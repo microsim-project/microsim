@@ -10,7 +10,7 @@ use crate::Param;
 use crate::clocks::TOO_FAST;
 use crate::lsi::Lsi;
 use crate::stm32f411::device;
-use crate::testing::crystal_add;
+use crate::testing::{boot0_low, crystal_add};
 
 const MHZ: u64 = 1_000_000;
 
@@ -383,7 +383,7 @@ fn every_clock_made_from_the_hsi_is_off_as_the_hsi_is() {
     let program = microsim_loader::elf_parse(elf, microsim_loader::EM_ARM).unwrap();
     for (param, hsi) in [(Param::Minimum, 14_720_000), (Param::Maximum, 16_880_000)] {
         let config = Config::new(device()).skip_start_up().params(Param::Typical);
-        let mut mcu = Standalone::new(config.param("fHSI", param).unwrap()).unwrap();
+        let mut mcu = boot0_low(config.param("fHSI", param).unwrap()).unwrap();
         mcu.load(&program).unwrap();
         let rcc = 0x4002_3800;
         let rate = |mcu: &Standalone| mcu.chip.clock().rate();

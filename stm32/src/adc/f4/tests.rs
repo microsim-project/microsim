@@ -13,6 +13,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::*;
 use crate::dma::f4 as dma;
 use crate::stm32f411::{Config, Param, Standalone, device};
+use crate::testing::boot0_low;
 
 /// RM table 1.
 const ADC: u32 = 0x4001_2000;
@@ -66,7 +67,7 @@ impl Bench {
     }
 
     fn of(config: Config) -> Self {
-        Bench::on(Standalone::new(config.skip_start_up()).unwrap())
+        Bench::on(boot0_low(config.skip_start_up()).unwrap())
     }
 
     fn on(mut mcu: Standalone) -> Self {
@@ -1241,7 +1242,7 @@ fn channel_18_measures_a_battery_on_vbat() {
     let mcu = Standalone::wired(typical().skip_start_up(), |sim, rails, chip| {
         let battery = sim.net_add("BAT");
         sim.source_add(battery, rails.gnd, 2.8);
-        chip.supply("1", battery)
+        chip.supply("1", battery).pad("BOOT0", rails.gnd)
     });
     let mut b = inside(18, Bench::on(mcu.unwrap()), VBATE);
     b.set(reg::CR2, ADON | SWSTART);

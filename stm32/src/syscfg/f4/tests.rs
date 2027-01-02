@@ -6,6 +6,7 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::stm32f411::{Config, Standalone, device};
+use crate::testing::boot0_low;
 
 const SYSCFG: u32 = 0x4001_3800;
 const EXTI: u32 = 0x4001_3C00;
@@ -17,7 +18,7 @@ const RCC_APB2ENR: u32 = 0x4002_3844;
 const SYSCFG_BIT: u32 = 1 << 14;
 
 fn without_clock() -> Standalone {
-    Standalone::new(Config::new(device()).skip_start_up()).unwrap()
+    boot0_low(Config::new(device()).skip_start_up()).unwrap()
 }
 
 /// A chip with SYSCFG clocked.
@@ -48,7 +49,7 @@ fn of_syscfg(fault: Fault) -> PeripheralFault {
     }
 }
 
-/// Section 7.2.1: MEM_MODE is that of the BOOT pins, main flash in the model.
+/// Section 7.2.1: MEM_MODE is that of the BOOT pins, here the main flash.
 /// Sections 7.2.2 to 7.2.7: the others reset to 0.
 #[test]
 fn the_registers_reset_to_0() {
@@ -206,7 +207,7 @@ fn mem_mode_shows_the_sram_or_the_flash_at_address_0() {
 }
 
 /// Section 7.2.1: "After reset these bits take the value selected by the Boot
-/// pins", main flash in the model.
+/// pins", here the main flash.
 #[test]
 fn a_reset_shows_the_flash_at_address_0() {
     let reset_alone = |mcu: &mut Standalone| {

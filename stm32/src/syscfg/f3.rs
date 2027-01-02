@@ -37,13 +37,13 @@
 // TODO: check on hardware whether RCC's SYSCFGRST clears SYSCFG_RCR (the
 // model: it does not).
 //!
-//! MEM_MODE reads as the boot mode after reset, main flash (000) in the model,
-//! which boots from nothing else (see [`crate::Config`]).
+//! MEM_MODE in SYSCFG_CFGR1 has address 0 show the main flash or the SRAM. A
+//! reset puts back the one that the chip booted from: see `boot`.
 //!
 //! Not modelled, and a fault: accesses narrower than a word, and accesses with
-//! the clock disabled in RCC; another memory at address 0 (MEM_MODE); the
-//! remaps of SYSCFG_CFGR1 and SYSCFG_CFGR4, and ENCODER_MODE, whose
-//! peripherals have no model; PVD_LOCK, as the PVD has no model; reserved
+//! the clock disabled in RCC; the system memory and the FMC's banks at address
+//! 0 (MEM_MODE); the remaps of SYSCFG_CFGR1 and SYSCFG_CFGR4, and ENCODER_MODE,
+//! whose peripherals have no model; PVD_LOCK, as the PVD has no model; reserved
 //! values of EXTIx; and reserved bits.
 
 use microsim_arm::fp_flags;
@@ -53,10 +53,13 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
+use crate::boot::{self, Boot1};
 use crate::gate::Gate;
 use crate::strength::{Pads, Strength};
 use crate::syscfg::fpu_requests;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -73,6 +76,7 @@ const CFGR4: u32 = 0x48;
 
 // SYSCFG_CFGR1, section 12.1.1.
 const MEM_MODE: u32 = 0b111;
+const MODE_SRAM: u32 = 0b011;
 /// USB_IT_RMP, TIM1_ITR3_RMP, DAC1_TRIG_RMP, ADC2_DMA_RMP, TIM16_DMA_RMP,
 /// TIM17_DMA_RMP, TIM6_DAC1_CH1_DMA_RMP and TIM7_DAC1_CH2_DMA_RMP.
 const REMAPS: u32 = 0b1111 << 5 | 0b1111 << 11;
@@ -111,8 +115,7 @@ const fn fast_mode_plus(signal: &'static str, pads: Pads) -> Strength {
 }
 
 /// The registers of SYSCFG that the model implements, with the reset values of
-/// section 12.1. MEM_MODE's is the boot mode's, and the model boots from main
-/// flash.
+/// section 12.1. MEM_MODE's is the boot mode's, here that of the main flash.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: CFGR1, reset: Some(CFGR1_RESET) },
     ModelledRegister { name: "RCR", offset: RCR, reset: Some(0) },
@@ -136,6 +139,9 @@ pub struct Syscfg {
     cfgr2: u32,
     /// The address of the CCM SRAM, whose pages SYSCFG_RCR protects.
     ccm: u32,
+    /// Where the main flash and the SRAM are.
+    flash: u32,
+    sram: u32,
     /// The FPU's interrupt.
     irq: u32,
     /// FPSCR's flags, as the core told them.
@@ -147,8 +153,9 @@ pub struct Syscfg {
 const CCM_PAGE: u32 = 0x400;
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let (ccm, _) = chip.ccm.expect("the STM32F3 has CCM SRAM");
-    let syscfg = Syscfg::new(description, ccm, cx);
+    let nboot1 = chip.option_in(&cx.options, "nBOOT1").is_none_or(|value| value != 0);
+    boot::add(Boot1::Inverse(nboot1), chip, cx);
+    let syscfg = Syscfg::new(description, chip, cx);
     let id = cx.add(description, syscfg);
     cx.builder.hears_core(id);
 }
@@ -173,7 +180,8 @@ pub fn port(value: u32, line: usize) -> Option<char> {
 }
 
 impl Syscfg {
-    fn new(description: &PeripheralDescription, ccm: u32, cx: &mut Context) -> Self {
+    fn new(description: &PeripheralDescription, chip: &Description, cx: &mut Context) -> Self {
+        let (ccm, _) = chip.ccm.expect("the STM32F3 has CCM SRAM");
         let mut fast = Vec::new();
         for strength in FAST_MODE_PLUS {
             let net = cx.signal(strength.signal);
@@ -194,6 +202,8 @@ impl Syscfg {
             rcr: 0,
             cfgr2: 0,
             ccm,
+            flash: chip.flash.0,
+            sram: chip.ram.0,
             irq,
             fp_flags: 0,
         }
@@ -229,6 +239,7 @@ impl Syscfg {
 
     fn register(&self, offset: u32, shared: &Shared) -> u32 {
         match offset {
+            CFGR1 if shared.at_zero == BootMemory::Sram => self.cfgr1 & !MEM_MODE | MODE_SRAM,
             CFGR1 => self.cfgr1,
             RCR => self.rcr,
             EXTICR1..=EXTICR4 => shared.exticr[((offset - EXTICR1) / 4) as usize],
@@ -242,9 +253,14 @@ impl Syscfg {
         if value & !(MEM_MODE | REMAPS | fmp | ENCODER_MODE | FPU_IE) != 0 {
             return refused("setting a reserved bit of SYSCFG_CFGR1");
         }
-        if value & MEM_MODE != 0 {
-            return refused("a memory other than the main flash at address 0 (SYSCFG_CFGR1)");
-        }
+        // "0x0: Main Flash memory", "001: System Flash memory", "011: Embedded
+        // SRAM", "1xx: FMC Bank".
+        let memory = match value & MEM_MODE {
+            0b000 | 0b010 => BootMemory::Flash,
+            MODE_SRAM => BootMemory::Sram,
+            0b001 => return refused("the system memory at address 0 (SYSCFG_CFGR1 MEM_MODE)"),
+            _ => return refused("a bank of the FMC at address 0 (SYSCFG_CFGR1 MEM_MODE)"),
+        };
         if value & REMAPS != 0 {
             return refused("a remap of SYSCFG_CFGR1, whose peripherals have no model");
         }
@@ -252,8 +268,16 @@ impl Syscfg {
             return refused("TIM15's inputs from another timer (SYSCFG_CFGR1 ENCODER_MODE)");
         }
         self.cfgr1 = value;
+        self.show(memory, cx);
         self.fmp_drive(cx);
         Ok(())
+    }
+
+    /// Have address 0 show `memory`.
+    fn show(&self, memory: BootMemory, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().at_zero = memory;
+        let addr = if memory == BootMemory::Sram { self.sram } else { self.flash };
+        cx.memory(MemoryRequest::Show { at: 0, addr });
     }
 
     /// Drive the nets of Fm+ as SYSCFG_CFGR1 says.
@@ -389,6 +413,7 @@ impl Peripheral for Syscfg {
             self.rcr = 0;
         }
         self.ccm_protect(cx);
+        self.show(cx.shared::<Shared>().booted_from, cx);
         self.fmp_drive(cx);
         Ok(())
     }
@@ -399,6 +424,7 @@ impl Peripheral for Syscfg {
         exticr_set(cx.shared::<Shared>().exticr, [0; 4], cx)?;
         self.cfgr1 = CFGR1_RESET;
         self.cfgr2 = 0;
+        self.show(cx.shared::<Shared>().booted_from, cx);
         self.fmp_drive(cx);
         Ok(())
     }

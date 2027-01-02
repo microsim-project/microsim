@@ -18,7 +18,9 @@ const TYPICAL: Time = Time::from_us(2500);
 
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/f303/{firmware}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    let config = Config::new(device()).params(Param::Typical);
+    let mcu = Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }

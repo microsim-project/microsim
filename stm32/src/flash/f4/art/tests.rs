@@ -12,6 +12,7 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::stm32f411::{Config, Standalone, device};
+use crate::testing::boot0_low;
 
 const ACR: u32 = 0x4002_3C00;
 const FLASH: u32 = 0x0800_0000;
@@ -44,7 +45,7 @@ fn code(elf: &[u8]) -> Vec<u16> {
 fn cycles(body: &[u16], acr: u32) -> u32 {
     let bytes = |code: &[u16]| code.iter().flat_map(|half| half.to_le_bytes()).collect();
     let vectors = [RAM + 0x1_0000, RAM | 1].iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&[
         Segment { addr: FLASH, data: vectors },
         Segment { addr: PROGRAM, data: bytes(&[&BEFORE[..], body, &AFTER].concat()) },
@@ -264,7 +265,7 @@ fn the_flash_at_0_has_the_same_rows() {
 /// RM section 3.8.1.
 #[test]
 fn a_reset_of_the_chip_clears_the_wait_states() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let vectors = [RAM + 0x1000, FLASH + 9].iter().flat_map(|word| word.to_le_bytes());
     // Three times MOVW r6, #1, in a loop.
     let code = [0xF240u16, 0x0601, 0xF240, 0x0601, 0xF240, 0x0601, 0xE7F8];

@@ -9,6 +9,7 @@ use microsim_core::sim::net::Level;
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::testing::boot0_low;
 
 /// RM0383 rev 4 table 1.
 const USART6: u32 = 0x4001_1400;
@@ -22,7 +23,7 @@ const RCC_APB2ENR: u32 = RCC + 0x44;
 
 /// The chip with its core asleep, and GPIOA to GPIOE clocked.
 fn sleeping() -> Standalone {
-    put_to_sleep(Standalone::new(Config::new(device()).skip_start_up()).unwrap())
+    put_to_sleep(boot0_low(Config::new(device()).skip_start_up()).unwrap())
 }
 
 /// `mcu` with its core asleep, and GPIOA to GPIOE clocked.

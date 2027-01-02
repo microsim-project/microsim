@@ -16,8 +16,9 @@ const SET_UP: Time = Time::from_us(400);
 /// A chip with typical parameters, whose HSI runs at 16 MHz.
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/f411/{firmware}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu =
-        Standalone::new(Config::new(device()).skip_start_up().params(Param::Typical)).unwrap();
+    let config = Config::new(device()).skip_start_up().params(Param::Typical);
+    let mcu = Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }

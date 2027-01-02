@@ -9,6 +9,7 @@ use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFau
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::testing::boot0_low;
 
 /// RM0383 rev 4 table 1.
 const IWDG: u32 = 0x4000_3000;
@@ -32,7 +33,7 @@ const WWDGRSTF: u32 = 1 << 30;
 /// flags cleared.
 fn sleeping(config: Config) -> Standalone {
     let config = config.params(Param::Typical).skip_start_up();
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut mcu = boot0_low(config).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -362,7 +363,7 @@ fn idcode_gives_the_device_and_its_revision() {
 /// write to these registers".
 #[test]
 fn firmware_reaches_dbgmcu() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = boot0_low(Config::new(device()).skip_start_up()).unwrap();
     let elf = thumb_asm!(
         "
             .syntax unified

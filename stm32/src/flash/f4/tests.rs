@@ -14,6 +14,7 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 use super::*;
 use crate::clocks::TOO_FAST;
 use crate::stm32f411::{Config, Standalone, device};
+use crate::testing::boot0_low;
 
 const FLASH: u32 = 0x0800_0000;
 const BASE: u32 = 0x4002_3C00;
@@ -67,7 +68,7 @@ impl Bench {
             "
         );
         let config = config.params(Param::Typical).skip_start_up();
-        let mut mcu = Standalone::new(config).unwrap();
+        let mut mcu = boot0_low(config).unwrap();
         mcu.volts_set(3.3);
         mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let halves: Vec<u16> = STUBS.iter().flat_map(|&stub| [stub, LOOP]).collect();
@@ -756,7 +757,7 @@ fn other_changes_of_the_options_are_a_fault() {
     assert!(text.contains("other than through FLASH_OPTCR"), "{text}");
     // The config refuses what the model leaves out too.
     for (name, value) in [("BOR_LEV", 0), ("SPRMOD", 1)] {
-        assert!(Standalone::new(config().option(name, value)).is_err(), "{name}");
+        assert!(boot0_low(config().option(name, value)).is_err(), "{name}");
     }
 }
 
