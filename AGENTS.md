@@ -89,9 +89,9 @@ Only what the names do not say:
   for AVR and two versions of LUFA, from which `avr/tests/firmware/build.sh`
   builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
-  Pico SDK, with which `rp/tests/firmware/build.sh` builds sixteen programs, two
-  of them with TinyUSB, a submodule of the SDK, and PicoRVD, a debugger for the
-  CH32V003, whose sources it downloads. With TinyUSB
+  Pico SDK, with which `rp/tests/firmware/build.sh` builds eighteen programs,
+  four of them with TinyUSB, a submodule of the SDK, and PicoRVD, a debugger for
+  the CH32V003, whose sources it downloads. With TinyUSB
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB and the host
   of a keyboard. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,

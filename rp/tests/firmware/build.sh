@@ -52,10 +52,11 @@ for program in divide shout measure launch keys reboot frequencies revive sleep 
     cp "$build/$program.elf" "$program.elf"
 done
 
-# Six programs for a Raspberry Pi Pico 2: one that blinks, one that prints and
+# Eight programs for a Raspberry Pi Pico 2: one that blinks, one that prints and
 # echoes on UART0, one that uses the ADC, an I2C and an SPI, one that runs both
-# cores and one that uses the PIO blocks and the DMA, for each architecture of
-# the RP2350, and one that computes with doubles, for Arm.
+# cores, one that uses the PIO blocks and the DMA, one that is a serial port over
+# USB and one that is the host of a keyboard, for each architecture of the RP2350,
+# and one that computes with doubles, for Arm.
 for target in riscv:riscv32-pico-elf arm-s:arm-none-eabi; do
     platform="${target%%:*}"
     PICO_SDK_PATH="$sdk" cmake -S sdk2350 -B "$build2350-$platform" \
@@ -64,7 +65,7 @@ for target in riscv:riscv32-pico-elf arm-s:arm-none-eabi; do
     cmake --build "$build2350-$platform" --parallel
     cp "$build2350-$platform/pico2.elf" "pico2-${platform%-s}.elf"
 done
-for program in serial sensors cores blocks; do
+for program in serial sensors cores blocks shout keys; do
     cp "$build2350-riscv/$program.elf" "pico2-$program.elf"
     cp "$build2350-arm-s/$program.elf" "pico2-$program-arm.elf"
 done

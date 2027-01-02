@@ -22,7 +22,7 @@ use crate::rp2350_i2c::{PORT, pcf8574_add};
 /// The boot ROM of each revision.
 const A2: &[u8] = include_bytes!("bootrom/A2.bin");
 const A3: &[u8] = include_bytes!("bootrom/A3.bin");
-const A4: &[u8] = include_bytes!("bootrom/A4.bin");
+pub const A4: &[u8] = include_bytes!("bootrom/A4.bin");
 
 const RISCV: &[u8] = include_bytes!("firmware/pico2-riscv.elf");
 const ARM: &[u8] = include_bytes!("firmware/pico2-arm.elf");
@@ -39,7 +39,7 @@ const DOUBLE_ARM: &[u8] = include_bytes!("firmware/pico2-double-arm.elf");
 const FLASH: u32 = 0x1000_0000;
 
 /// What the flash holds with the program `elf`, for a processor of `machine`.
-fn image(elf: &[u8], machine: u16) -> Vec<u8> {
+pub fn image(elf: &[u8], machine: u16) -> Vec<u8> {
     let mut image = Vec::new();
     for segment in elf_parse(elf, machine).unwrap() {
         let start = (segment.addr - FLASH) as usize;
@@ -56,7 +56,7 @@ fn board(rom: &[u8], image: &[u8]) -> Standalone {
 }
 
 /// The same with `boot_arch` in the OTP.
-fn board_with(rom: &[u8], boot_arch: Architecture, image: &[u8]) -> Standalone {
+pub fn board_with(rom: &[u8], boot_arch: Architecture, image: &[u8]) -> Standalone {
     let config =
         Config::new(device(), rom).part("RP2350A").params(Param::Typical).boot_arch(boot_arch);
     // At 27 °C the temperature sensor has 0.706 V (section 12.4.6).
