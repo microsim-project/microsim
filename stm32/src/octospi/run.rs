@@ -312,12 +312,14 @@ async fn stream(
             wires.resume();
             continue;
         }
-        let data = wires.data_in(format).await?;
+        let (data, wrong) = wires.data_ahead(format).await?;
         cx.access(|regs, bus| {
             regs.noting(bus, |regs, _| {
                 // A write may have taken the FIFO meanwhile.
                 if !regs.is_writing {
                     regs.fifo.extend(data.into_iter().flatten());
+                    let wrong = wrong.into_iter();
+                    regs.wrong.extend(wrong.map(|(byte, it)| (address + byte as u32, it)));
                 }
             });
         });

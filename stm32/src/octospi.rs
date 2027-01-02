@@ -475,6 +475,10 @@ pub struct Regs {
     /// Tells the OTFDEC of its flags. The HSPI has none.
     otfdec_event: Option<Event>,
     fifo: VecDeque<u8>,
+    /// What is wrong with bytes that memory-mapped mode has read ahead, by the
+    /// address. It matters once one is asked for: a RAM that was not written
+    /// there has nothing that anybody knows.
+    wrong: Vec<(u32, Finding<()>)>,
     /// In memory-mapped mode, the address of the first byte in the FIFO.
     head: u32,
     /// In memory-mapped mode, the FIFO has what is written to the memory.
@@ -563,6 +567,7 @@ impl Regs {
             is_ar_new: false,
             otfdec_event: None,
             fifo: VecDeque::new(),
+            wrong: Vec::new(),
             head: 0,
             is_writing: false,
             is_sending: false,
@@ -868,6 +873,7 @@ impl Regs {
         let before = (address & !3).saturating_sub(self.head);
         self.fifo.drain(..before as usize);
         self.head += before;
+        self.wrong.retain(|&(at, _)| at >= address & !3);
     }
 
     /// The answer to the access that the bus waits for, if there is one now.
@@ -1125,6 +1131,7 @@ impl Regs {
         let unit = self.format().map_or(1, |format| format.unit() as u32);
         self.head = address & !(unit - 1);
         self.fifo.clear();
+        self.wrong.clear();
         self.is_writing = false;
         self.skipped = None;
     }
@@ -1184,6 +1191,10 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         let addr = self.window + address;
+        let asked = address..address + bytes as u32;
+        for (_, finding) in self.wrong.extract_if(.., |(at, _)| asked.contains(at)) {
+            cx.report(finding);
+        }
         let mut value = value;
         if let (Some(index), Some(event)) = (self.index, &self.otfdec_event) {
             event.clock_check(addr, cx)?;

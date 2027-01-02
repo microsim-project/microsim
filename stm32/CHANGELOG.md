@@ -71,7 +71,8 @@ What changes for users of `microsim-stm32`.
   lines at single transfer rate, and a read at double transfer rate without DQS,
   are a fault.
 - STM32U5: a read of an OCTOSPI that DQS strobes has no finding any more for what
-  the memory sends after the last byte of the command.
+  the memory sends after the last byte of the command. In memory-mapped mode it is
+  the same for any read, for what is read ahead and the core does not ask for.
 - STM32U575 and STM32U585: a comparator or an OPAMP with ANASWVDD clear or
   BOOSTEN set is no finding any more, as only the STM32U535 and STM32U545 have
   that erratum. It is one with VDDA below 2.4 V and both clear.

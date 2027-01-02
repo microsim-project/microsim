@@ -21,7 +21,7 @@ use crate::rcc::u5::{PLL2ON, PLL3ON, reg as rcc};
 use crate::stm32u599;
 
 /// Table 6.
-const HSPI1: u32 = 0x420D_3400;
+pub const HSPI1: u32 = 0x420D_3400;
 const GPIOH: u32 = 0x4202_1C00;
 const GPIOI: u32 = 0x4202_2000;
 const GPIOJ: u32 = 0x4202_2400;
@@ -42,7 +42,7 @@ const CALSOR: u32 = 0x220;
 const CALSIR: u32 = 0x228;
 
 /// MTYP for AP Memory: section 30.7.2.
-const AP_MEMORY: u32 = 0b110 << 24;
+pub const AP_MEMORY: u32 = 0b110 << 24;
 /// 1 Mbyte, the size of the memory here.
 const SIZED: u32 = 19 << 16;
 const SIZE: usize = 1 << 20;
@@ -61,15 +61,15 @@ const WRITE: u32 = 0xA0;
 const DUMMIES: u32 = 5;
 
 /// HSPI1 with [`Memory`] on its pins, or nothing.
-struct Board {
-    mcu: Standalone,
+pub struct Board {
+    pub mcu: Standalone,
     /// The test bench, which drives the board from outside the chip.
     bench: ComponentId,
     /// In the order of [`SIGNALS`].
-    nets: [NetId; 20],
+    pub nets: [NetId; 20],
     state: Arc<Mutex<State>>,
     /// HSPI_CCR's DMODE for the data.
-    data: u32,
+    pub data: u32,
 }
 
 /// What the memory has seen and holds.
@@ -80,17 +80,12 @@ struct State {
     commands: Vec<(u32, u32)>,
 }
 
-/// The chip of the tests, with its program.
-fn chip_of(config: Config) -> Standalone {
-    built(config, READER)
-}
-
 fn hspi_chip() -> Standalone {
-    chip_of(Config::new(stm32u599::device()))
+    built(Config::new(stm32u599::device()), READER)
 }
 
 /// HSPI1 clocked and on its pins, with nothing else there.
-fn bare_board(mut mcu: Standalone) -> Board {
+pub fn bare_board(mut mcu: Standalone) -> Board {
     let nets = PINS.map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
     let bench = mcu.sim.component_add("bench", None);
@@ -152,7 +147,7 @@ impl Board {
         self.mcu.write(HSPI1 + offset, Size::Word, value)
     }
 
-    fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
+    pub fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
         self.mcu.write(addr, Size::Word, value).unwrap();
         self
     }
@@ -167,7 +162,7 @@ impl Board {
     }
 
     #[track_caller]
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
@@ -180,7 +175,7 @@ impl Board {
         what(self.write(offset, value).unwrap_err())
     }
 
-    fn pass(&mut self, time: Time) -> &mut Self {
+    pub fn pass(&mut self, time: Time) -> &mut Self {
         pass(&mut self.mcu, time);
         self
     }
@@ -202,16 +197,16 @@ impl Board {
     }
 
     #[track_caller]
-    fn complete(&mut self) -> &mut Self {
+    pub fn complete(&mut self) -> &mut Self {
         self.until(TCF).set(reg::FCR, TCF)
     }
 
     /// The format of the memory's commands, with the data masked or strobed.
-    fn ccr(&self) -> u32 {
+    pub fn ccr(&self) -> u32 {
         4 | 4 << 8 | ADDTR | 0b11 << 12 | self.data << 24 | DDTR | DQSE
     }
 
-    fn mode(&mut self, mode: u32) -> &mut Self {
+    pub fn mode(&mut self, mode: u32) -> &mut Self {
         self.set(reg::CR, EN | mode << 28)
     }
 
@@ -221,7 +216,7 @@ impl Board {
         self.set(reg::TCR, DUMMIES).set(reg::IR, READ).set(reg::AR, address)
     }
 
-    fn take(&mut self, count: u32) -> Vec<u8> {
+    pub fn take(&mut self, count: u32) -> Vec<u8> {
         let take = |_| {
             self.until(FTF);
             self.mcu.read(HSPI1 + reg::DR, Size::Byte).unwrap() as u8
@@ -229,14 +224,14 @@ impl Board {
         (0..count).map(take).collect()
     }
 
-    fn read(&mut self, address: u32, count: u32) -> Vec<u8> {
+    pub fn read(&mut self, address: u32, count: u32) -> Vec<u8> {
         let bytes = self.read_start(address, count).take(count);
         self.complete();
         bytes
     }
 
     /// Write `bytes` with HSPI_CCR at `ccr`.
-    fn write_as(&mut self, ccr: u32, address: u32, bytes: &[u8]) {
+    pub fn write_as(&mut self, ccr: u32, address: u32, bytes: &[u8]) {
         self.mode(INDIRECT_WRITE).set(reg::DLR, bytes.len() as u32 - 1).set(reg::CCR, ccr);
         self.set(reg::TCR, DUMMIES).set(reg::IR, WRITE).set(reg::AR, address);
         for &byte in bytes {
@@ -247,7 +242,7 @@ impl Board {
     }
 
     /// Map the memory for reads and writes.
-    fn map(&mut self) -> &mut Self {
+    pub fn map(&mut self) -> &mut Self {
         let ccr = self.ccr();
         self.set(reg::CCR, ccr).set(reg::TCR, DUMMIES).set(reg::IR, READ);
         self.set(reg::WCCR, ccr).set(reg::WTCR, DUMMIES).set(reg::WIR, WRITE);
@@ -256,7 +251,7 @@ impl Board {
 
     /// Have the core, which runs [`ACCESSES`], store `value` in the window with
     /// a `kind` of 0 to 2, or load a word with 3. Returns the word.
-    fn core_has(&mut self, kind: u32, address: u32, value: u32) -> u32 {
+    pub fn core_has(&mut self, kind: u32, address: u32, value: u32) -> u32 {
         self.poke(LIST, kind).poke(LIST + 4, WINDOW + address).poke(LIST + 8, value);
         self.poke(COUNT, 1).pass(Time::from_us(5));
         assert_eq!(self.peek(COUNT), 0, "the core still waits");
@@ -288,7 +283,7 @@ impl Board {
         after.map(|&(time, level)| ((time - from).as_ps(), level)).collect()
     }
 
-    fn clean(&self) {
+    pub fn clean(&self) {
         assert!(self.mcu.sim.findings().is_empty(), "{:?}", self.mcu.sim.findings());
     }
 
@@ -776,7 +771,7 @@ fn it_writes_and_reads_a_hyperram() {
 fn the_outputs_change_a_quarter_of_a_cycle_after_clk() {
     for (param, valid) in [(Param::Typical, 2_062), (Param::Maximum, 3_062)] {
         let config = Config::new(stm32u599::device()).param("tv(OUT)", param).unwrap();
-        let mut b = board_with(to_160_mhz(chip_of(config)), 2);
+        let mut b = board_with(to_160_mhz(built(config, READER)), 2);
         let ccr = b.ccr();
         b.write_as(ccr, 0, &[0, 0, 0xFF, 0xFF].repeat(8));
         let from = b.now();

@@ -440,6 +440,9 @@ pub(super) struct Wires<'a> {
     strobes: Vec<Strobe>,
     /// How much later the delay block has a read sampled.
     sampling: Time,
+    /// What is wrong with the last data that came in, by the byte of their
+    /// [`Unit`].
+    wrong: Vec<(usize, Finding<()>)>,
 }
 
 impl<'a> Wires<'a> {
@@ -478,6 +481,7 @@ impl<'a> Wires<'a> {
                 is_late: false,
                 strobes: Vec::new(),
                 sampling: Time::ZERO,
+                wrong: Vec::new(),
             }
         })
     }
@@ -766,18 +770,17 @@ impl<'a> Wires<'a> {
     }
 
     /// The levels of `lines`, the first the lowest bit. One that floats, or is
-    /// at a level nobody knows, is a finding, and reads as 0 if it is allowed.
-    fn sample(&self, lines: std::ops::Range<usize>) -> u32 {
+    /// at a level nobody knows, is wrong, and reads as 0 if that is allowed.
+    fn sample(&mut self, lines: std::ops::Range<usize>) -> u32 {
         self.sample_at(self.time(), lines)
     }
 
     /// The same at `time`, which is now or before.
-    fn sample_at(&self, time: Time, lines: std::ops::Range<usize>) -> u32 {
+    fn sample_at(&mut self, time: Time, lines: std::ops::Range<usize>) -> u32 {
+        let (cx, wrong) = (self.cx, &mut self.wrong);
         (0..).zip(&self.pins.inputs[lines]).fold(0, |bits, (index, &net)| {
-            let level = self.cx.nets(|nets, _| nets.level_at(net, time));
-            if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
-                self.cx.report(finding);
-            }
+            let level = cx.nets(|nets, _| nets.level_at(net, time));
+            wrong.extend(Finding::unclear_input(level, net, time, BY).map(|finding| (0, finding)));
             bits | u32::from(level == Level::High) << index
         })
     }
@@ -830,8 +833,25 @@ impl<'a> Wires<'a> {
         self.clock_double(edges.map(byte_outputs), format.masks().then_some(masks)).await
     }
 
-    /// Take the data of a [`Format::unit`].
+    /// Take the data of a [`Format::unit`], and report what is wrong with them.
     pub(super) async fn data_in(&mut self, format: &Format) -> Result<Unit, Stopped> {
+        let (unit, wrong) = self.data_ahead(format).await?;
+        wrong.into_iter().for_each(|(_, finding)| self.cx.report(finding));
+        Ok(unit)
+    }
+
+    /// Take the data of a [`Format::unit`], which nobody may have asked for
+    /// yet. Returns what is wrong with them too, by the byte.
+    pub(super) async fn data_ahead(
+        &mut self,
+        format: &Format,
+    ) -> Result<(Unit, Vec<(usize, Finding<()>)>), Stopped> {
+        self.wrong.clear();
+        let unit = self.unit_in(format).await?;
+        Ok((unit, std::mem::take(&mut self.wrong)))
+    }
+
+    async fn unit_in(&mut self, format: &Format) -> Result<Unit, Stopped> {
         if !format.is_strobed() {
             let (lines, samples) = (format.data, inputs(format.data));
             let resting = dummy_outputs(lines, true);
@@ -866,9 +886,14 @@ impl<'a> Wires<'a> {
     ) -> Result<[u32; 2], Stopped> {
         self.fall(outputs).await?;
         let first = self.sample(samples.clone());
+        let known = self.wrong.len();
         self.rise();
         self.cx.until(self.next).await;
-        Ok([first, self.sample(samples)])
+        let second = self.sample(samples.clone());
+        if samples.len() == 8 {
+            self.wrong[known..].iter_mut().for_each(|(byte, _)| *byte = 1);
+        }
+        Ok([first, second])
     }
 
     /// The next data that DQS strobes, with cycles of CLK until they are there.
@@ -883,15 +908,13 @@ impl<'a> Wires<'a> {
             findings.into_iter().for_each(|finding| self.cx.report(finding));
             if self.strobes.iter().all(Strobe::has_next) {
                 let mut unit = Unit::default();
-                let mut findings = Vec::new();
                 for (lane, strobe) in self.strobes.iter_mut().enumerate() {
                     let edges = if format.is_reversed { [half, 0] } else { [0, half] };
                     for (edge, (byte, wrong)) in edges.into_iter().zip(strobe.next()) {
                         unit[edge + lane] = Some(byte);
-                        findings.extend(wrong);
+                        self.wrong.extend(wrong.into_iter().map(|it| (edge + lane, it)));
                     }
                 }
-                findings.into_iter().for_each(|finding| self.cx.report(finding));
                 return Ok(unit);
             }
             self.clock(dummy_outputs(format.data, true), 0..0).await?;

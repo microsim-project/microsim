@@ -20,6 +20,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 mod clocks;
 mod delay_block;
 mod hspi;
+mod hspi_psram;
 mod hyperram;
 mod indirect;
 mod macronix;
