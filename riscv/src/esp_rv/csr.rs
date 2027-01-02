@@ -36,10 +36,9 @@ mod addr {
 
 use addr::*;
 
-/// The UIE of ustatus, which enables interrupts in U-mode.
-const USTATUS_UIE: u32 = 1 << 0;
-
 // The fields of mstatus. Register 1.5.
+/// UIE, the only field of ustatus. Not in the manual. See [`Csrs::access`].
+pub const MSTATUS_UIE: u32 = 1 << 0;
 pub const MSTATUS_MIE: u32 = 1 << 3;
 pub const MSTATUS_MPIE: u32 = 1 << 7;
 /// MPP. "Only lower bit is writable. Write to the higher bit is ignored as it
@@ -104,8 +103,8 @@ pub struct Csrs {
     /// `CSR_PCCR_USER`. Espressif's QEMU has a counter of its own for them. But
     /// the boot ROM of the ESP32-C3 turns on the one at 0x800, and ESP-IDF's
     /// boot loader waits for mpccr to count without turning it on, so they are
-    /// one here.
-    // TODO: measure on hardware.
+    /// one here. On an ESP32-C3 of revision 0.4, 0x802 reads on with what mpccr
+    /// counts.
     counter: Counter,
 }
 
@@ -145,8 +144,10 @@ impl Csrs {
     ///
     /// The manual has no ustatus, and a misa without user-level interrupts. But
     /// the ESP32-C3's boot ROM writes 0 to it as it starts and then sets its
-    /// UIE, and goes on, so those writes do nothing here.
-    // TODO: measure on hardware what ustatus reads as, and which writes trap.
+    /// UIE. Measured on an ESP32-C3 of revision 0.4, ustatus and mstatus both
+    /// read 1 in bit 0 after that, so the bit is one and the same. A write of
+    /// mstatus writes it too, as in the draft of the N extension. Nothing is
+    /// known of what it does. A write of another bit is undefined.
     pub fn access(
         &mut self,
         addr: u16,
@@ -158,9 +159,6 @@ impl Csrs {
         // a CSR. RISC-V privileged architecture 20211203, section 2.1.
         if user && addr >> 8 & 0b11 != 0 {
             return Err(Refused::Illegal);
-        }
-        if addr == USTATUS && matches!(update, Update::Write(0 | USTATUS_UIE)) {
-            return Ok(0);
         }
         let old = self.read(addr, now)?;
         let new = match update {
@@ -175,6 +173,7 @@ impl Csrs {
 
     fn read(&self, addr: u16, now: u64) -> Result<u32, Refused> {
         Ok(match addr {
+            USTATUS => self.mstatus & MSTATUS_UIE,
             MSTATUS => self.mstatus,
             MISA => MISA_VALUE,
             MTVEC => self.mtvec | MTVEC_MODE,
@@ -207,8 +206,13 @@ impl Csrs {
         match addr {
             MSTATUS => {
                 let mpp = if value & MSTATUS_MPP_LOW != 0 { MSTATUS_MPP } else { 0 };
-                self.mstatus = value & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_TW) | mpp;
+                let fields = MSTATUS_UIE | MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_TW;
+                self.mstatus = value & fields | mpp;
             }
+            USTATUS if value & !MSTATUS_UIE == 0 => {
+                self.mstatus = self.mstatus & !MSTATUS_UIE | value;
+            }
+            USTATUS => return Err(Refused::Undefined("a write of more than UIE to ustatus")),
             // "its fields are hardwired and thus write has no effect"
             MISA => {}
             MTVEC => self.mtvec = value & MTVEC_BASE,

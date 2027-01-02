@@ -405,7 +405,7 @@ fn mstatus_has_only_its_own_fields() {
         j .
         "
     ));
-    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A2)), (0x0020_1888, 0));
+    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A2)), (0x0020_1889, 0));
 }
 
 #[test]
@@ -427,16 +427,36 @@ fn a_csr_instruction_writes_sets_and_clears() {
     assert_eq!(x, [0, 0xF0, 0xFF, 0xEE, 3, 7]);
 }
 
-/// The manual does not list ustatus. The ESP32-C3's boot ROM clears it as it
-/// starts, and then sets its UIE.
+/// The manual does not list ustatus. The boot ROM writes 0 and 1 to it, and
+/// then bit 0 of mstatus reads 1 on an ESP32-C3 of revision 0.4, in a handler
+/// too.
 #[test]
-fn ustatus_takes_what_the_boot_rom_writes_and_no_more() {
-    let machine = run(asm!("csrw ustatus, zero\nli a0, 1\ncsrw ustatus, a0\nj ."));
-    assert_eq!(machine.cpu.x(A0), 1);
-    let what = "a CSR that the ESP32-C3 Technical Reference Manual does not list";
-    for program in [asm!("csrr a0, ustatus"), asm!("csrwi ustatus, 2")] {
-        assert_eq!(fault(program), ComponentFault::Unpredictable { pc: FLASH_BASE, what });
-    }
+fn ustatus_has_bit_0_of_mstatus_and_no_more() {
+    let machine = run(asm!(
+        "
+        csrw ustatus, zero
+        csrr a0, ustatus
+        csrwi ustatus, 1
+        csrr a1, ustatus
+        la a2, vectors
+        csrw mtvec, a2
+        ecall
+        csrr a4, mstatus
+        j .
+        .balign 256
+        vectors:
+        csrr a3, mstatus
+        csrr a2, mepc
+        addi a2, a2, 4
+        csrw mepc, a2
+        mret
+        "
+    ));
+    let read = [A0, A1, A3, A4].map(|n| machine.cpu.x(n));
+    assert_eq!(read, [0, 1, 0x1801, 1]);
+    let what = "a write of more than UIE to ustatus";
+    let fault = fault(asm!("csrwi ustatus, 2"));
+    assert_eq!(fault, ComponentFault::Unpredictable { pc: FLASH_BASE, what });
 }
 
 #[test]
@@ -645,18 +665,54 @@ fn mcause_and_mtval_say_what_the_exception_was() {
         "
     ));
     assert_eq!((illegal.cpu.x(A1), illegal.cpu.x(A2)), (2, u32::MAX));
-    let breakpoint = run(asm!(
+}
+
+/// Register 1.11 calls the value "not valid" for these. On an ESP32-C3 of
+/// revision 0.4 it is the opcode, and that of the instruction at a trigger.
+#[test]
+fn mtval_has_the_opcode_of_a_call_or_a_breakpoint() {
+    let machine = run(asm!(
         "
+        .option push
+        .option rvc
         la a0, vectors
         csrw mtvec, a0
+        lui a1, 0x3fc80
+        ecall
+        .option norvc
         ebreak
+        .option rvc
+        c.ebreak
+        # A trigger at the last instruction, for M-mode.
+        la a0, 2f
+        csrw 0x7a2, a0
+        li a0, 1 << 6 | 1 << 2
+        csrw 0x7a1, a0
+        csrwi 0x7a5, 8
+    2:  c.li a5, 21
+        j .
+        .option pop
         .balign 256
         vectors:
-        csrr a1, mcause
-        j .
+        csrr a3, mtval
+        sw a3, 0(a1)
+        addi a1, a1, 4
+        csrr a3, mepc
+        addi a3, a3, 4
+        # Go on after an instruction of 16 bits, or of 32.
+        csrr a4, mtval
+        srli a4, a4, 16
+        csrr a5, mcause
+        addi a5, a5, -11
+        beqz a5, 3f
+        bnez a4, 3f
+        addi a3, a3, -2
+    3:  csrw mepc, a3
+        mret
         "
     ));
-    assert_eq!(breakpoint.cpu.x(A1), 3);
+    let values = [0, 4, 8, 12].map(|at| machine.mem.peek(RAM_BASE + at, Size::Word).unwrap());
+    assert_eq!(values, [0x0000_0073, 0x0010_0073, 0x9002, 0x47D5]);
 }
 
 /// The program lets interrupts in once it has run two instructions after the
@@ -829,7 +885,7 @@ fn trapped(number: u32) -> [u32; 3] {
 /// TRM register 1.10: 8 is an ECALL from U-mode.
 #[test]
 fn an_ecall_from_u_mode_has_its_own_cause() {
-    assert_eq!(trapped(0), [8, 0, 0]);
+    assert_eq!(trapped(0), [8, 0, 0x73]);
 }
 
 /// TRM section 1.8.3: "any load/store access without valid read/write
@@ -1011,7 +1067,8 @@ fn a_trigger_fires_in_the_modes_it_is_set_to() {
 }
 
 /// TRM register 1.25: with mte clear the triggers "are disabled globally", and
-/// MRET moves mpte to it, so that mpte "becomes 0".
+/// MRET moves mpte to it. The manual has mpte "become 0" then. On an ESP32-C3
+/// of revision 0.4 it is 1.
 #[test]
 fn triggers_are_off_in_a_handler_and_on_again_after_it() {
     let machine = run(asm!(
@@ -1040,7 +1097,7 @@ fn triggers_are_off_in_a_handler_and_on_again_after_it() {
         "
     ));
     assert_eq!(machine.cpu.x(A0), 2, "the ECALL and the second store trap");
-    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A2)), (1 << 3, 3));
+    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A2)), (1 << 3 | 1 << 7, 3));
 }
 
 /// TRM section 1.7.2: a larger index than the last, 7, selects that, and each

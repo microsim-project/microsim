@@ -135,9 +135,12 @@ impl Triggers {
         self.control = if enabled { TCONTROL_MPTE } else { 0 };
     }
 
-    /// Returning from a handler moves mpte to mte, and clears it.
+    /// Returning from a handler moves mpte to mte, and sets it.
+    ///
+    /// Register 1.25 has mpte become 0. On an ESP32-C3 of revision 0.4 it is
+    /// set after an MRET, with mte set or not.
     pub fn trap_return(&mut self) {
         let enabled = self.control & TCONTROL_MPTE != 0;
-        self.control = if enabled { TCONTROL_MTE } else { 0 };
+        self.control = TCONTROL_MPTE | if enabled { TCONTROL_MTE } else { 0 };
     }
 }

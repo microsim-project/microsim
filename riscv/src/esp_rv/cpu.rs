@@ -51,7 +51,8 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 
 use super::csr::{
-    Csrs, MCAUSE_INTERRUPT, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_TW, Refused, Update,
+    Csrs, MCAUSE_INTERRUPT, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_TW, MSTATUS_UIE,
+    Refused, Update,
 };
 use super::pmp::Access;
 use super::{Bus, counter};
@@ -93,7 +94,8 @@ enum Exception {
     Fetch(u32),
     /// With its opcode.
     Illegal(u32),
-    Breakpoint,
+    /// With its opcode.
+    Breakpoint(u32),
     /// With the address of the data.
     Load(u32),
     Store(u32),
@@ -101,12 +103,15 @@ enum Exception {
     MachineCall,
 }
 
+/// The opcode of ECALL.
+const ECALL: u32 = 0x0000_0073;
+
 impl Exception {
     fn code(self) -> u32 {
         match self {
             Exception::Fetch(_) => 1,
             Exception::Illegal(_) => 2,
-            Exception::Breakpoint => 3,
+            Exception::Breakpoint(_) => 3,
             Exception::Load(_) => 5,
             Exception::Store(_) => 7,
             Exception::UserCall => 8,
@@ -115,15 +120,16 @@ impl Exception {
     }
 
     /// The value for mtval. "The value of this register is not valid for other
-    /// exception IDs and interrupts": it is 0 here then.
-    // TODO: measure on hardware what mtval holds then.
+    /// exception IDs and interrupts" than those with an address or an illegal
+    /// instruction. On an ESP32-C3 of revision 0.4 it is the opcode then.
     fn value(self) -> u32 {
         match self {
             Exception::Fetch(value)
             | Exception::Illegal(value)
+            | Exception::Breakpoint(value)
             | Exception::Load(value)
             | Exception::Store(value) => value,
-            Exception::Breakpoint | Exception::UserCall | Exception::MachineCall => 0,
+            Exception::UserCall | Exception::MachineCall => ECALL,
         }
     }
 }
@@ -220,6 +226,8 @@ pub struct Cpu {
     now: u64,
     /// The address of the instruction being executed.
     at: u32,
+    /// The opcode of the instruction being executed.
+    opcode: u32,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
     /// The cycle at which the core went to sleep in WFI, if it sleeps.
@@ -250,6 +258,7 @@ impl Cpu {
             config,
             now: 0,
             at: config.reset_vector,
+            opcode: 0,
             pending: None,
             asleep: None,
             is_user: false,
@@ -364,21 +373,25 @@ impl Cpu {
         }
         if self.interrupt_is_next() {
             let id = self.lines.trailing_zeros();
+            // The chip has the opcode at mepc in mtval. The manual calls it not
+            // valid, and it would take a fetch.
             self.trap_enter(id, MCAUSE_INTERRUPT | id, 0, self.pc);
             return Ok(Progress::Done(self.pass(TRAP)));
         }
         self.at = self.pc;
-        // A trigger fires before the instruction's other exceptions. RISC-V
-        // privileged architecture 20211203, table 3.7.
-        let result =
-            match self.trigger_check(self.at, 1, Access::Fetch).and_then(|()| self.fetch(bus)) {
-                Ok(Answer::Now(op)) => self.run(bus, op),
-                Ok(Answer::Io(io)) => {
-                    self.pending = Some(Pending::Fetch);
-                    return Ok(Progress::Waiting(io));
-                }
-                Err(trap) => Err(trap),
-            };
+        let result = match self.fetch(bus) {
+            Ok(Answer::Now(op)) => self.run(bus, op),
+            Ok(Answer::Io(io)) => {
+                self.pending = Some(Pending::Fetch);
+                return Ok(Progress::Waiting(io));
+            }
+            // A trigger comes before a refused fetch too.
+            Err(trap @ Trap::Exception(_)) => {
+                self.opcode = 0;
+                Err(self.trigger_check(self.at, 1, Access::Fetch).err().unwrap_or(trap))
+            }
+            Err(trap) => Err(trap),
+        };
         match result {
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
@@ -522,6 +535,10 @@ impl Cpu {
 
     /// Run the instruction `fetched`, of 16 or 32 bits.
     fn run<B: Bus>(&mut self, bus: &mut B, fetched: u32) -> Result<Progress<B::Io>, Trap> {
+        // A trigger fires before the instruction's other exceptions. RISC-V
+        // privileged architecture 20211203, table 3.7.
+        self.opcode = fetched;
+        self.trigger_check(self.at, 1, Access::Fetch)?;
         let illegal = Trap::Exception(Exception::Illegal(fetched));
         let split_load = self.split_load.take();
         self.is_compressed = fetched & 3 != 3;
@@ -596,12 +613,12 @@ impl Cpu {
     /// illegal.
     fn system<Io>(&mut self, op: u32, rd: usize, value: u32) -> Result<Progress<Io>, Option<Trap>> {
         match op {
-            0x0000_0073 => {
+            ECALL => {
                 let user = self.is_user;
                 let call = if user { Exception::UserCall } else { Exception::MachineCall };
                 return Err(Some(Trap::Exception(call)));
             }
-            0x0010_0073 => return Err(Some(Trap::Exception(Exception::Breakpoint))),
+            0x0010_0073 => return Err(Some(Trap::Exception(Exception::Breakpoint(self.opcode)))),
             0x3020_0073 if !self.is_user => {
                 self.trap_return();
                 return Ok(self.finish_jump(MRET, 0));
@@ -738,7 +755,7 @@ impl Cpu {
     /// Raise a breakpoint exception if a trigger matches an access.
     fn trigger_check(&mut self, addr: u32, len: u32, access: Access) -> Result<(), Trap> {
         if self.csrs.triggers.fires(access, addr, len, self.is_user) {
-            return Err(Trap::Exception(Exception::Breakpoint));
+            return Err(Trap::Exception(Exception::Breakpoint(self.opcode)));
         }
         Ok(())
     }
@@ -802,7 +819,7 @@ impl Cpu {
         let old = self.csrs.mstatus;
         let previous = if old & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
         let privilege = if self.is_user { 0 } else { MSTATUS_MPP };
-        self.csrs.mstatus = old & MSTATUS_TW | previous | privilege;
+        self.csrs.mstatus = old & (MSTATUS_UIE | MSTATUS_TW) | previous | privilege;
         self.csrs.mepc = mepc;
         self.csrs.mcause = mcause;
         self.csrs.mtval = mtval;
@@ -821,7 +838,7 @@ impl Cpu {
     fn trap_return(&mut self) {
         let old = self.csrs.mstatus;
         let enabled = if old & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
-        self.csrs.mstatus = old & MSTATUS_TW | enabled;
+        self.csrs.mstatus = old & (MSTATUS_UIE | MSTATUS_TW) | enabled;
         self.csrs.triggers.trap_return();
         self.is_user = old & MSTATUS_MPP == 0;
         self.pc = self.csrs.mepc;
