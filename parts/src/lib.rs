@@ -23,6 +23,7 @@
 //! |              | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
 //! |              | [`memory::f189`]: 16 × 4 RAM                                            |
 //! |              | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
+//! |              | [`memory::aps512xxn`]: 512 Mbit one on eight or 16 lines                |
 //! |              | [`memory::as6c62256`]: 32K × 8 static RAM                               |
 //! |              | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! |              | [`memory::mt45w4mw16bcgb`]: 64 Mbit pseudo-static RAM, with bursts      |
@@ -195,6 +196,14 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::ls76::SN74LS76A,
     #[cfg(feature = "logic")]
     &logic::ls86::SN74LS86A,
+    #[cfg(feature = "memory")]
+    &memory::aps512xxn::APS512XXN_OBR_BE,
+    #[cfg(feature = "memory")]
+    &memory::aps512xxn::APS512XXN_OBR_BG,
+    #[cfg(feature = "memory")]
+    &memory::aps512xxn::APS512XXN_OBRX_BE,
+    #[cfg(feature = "memory")]
+    &memory::aps512xxn::APS512XXN_OBRX_BG,
     #[cfg(feature = "memory")]
     &memory::aps6408l::APS6408L_3OBM,
     #[cfg(feature = "memory")]

@@ -119,7 +119,7 @@ impl Board {
 /// without a dummy cycle.
 #[test]
 fn the_registers_of_a_psram_are_read_and_written() {
-    let mut p = psram(Timing::STANDARD);
+    let mut p = psram(aps6408l::STANDARD);
     assert_eq!(p.read(0x40, 0, 2), [0b01001, 0b01101]);
     assert_eq!(p.read(0x40, 2, 2), [0b1001_0011, 0b1110_0000]);
     p.command(INDIRECT_WRITE, 0xC0, 0, 8, 2);
@@ -132,7 +132,7 @@ fn the_registers_of_a_psram_are_read_and_written() {
 /// The PSRAM puts off each read of this test by another number of clocks.
 #[test]
 fn a_psram_holds_what_is_written_in_indirect_mode() {
-    let mut p = psram(Timing::STANDARD);
+    let mut p = psram(aps6408l::STANDARD);
     for n in 0..12 {
         let address = 0x12_3450 + 16 * n;
         let bytes: Vec<u8> = (0..16).map(|at| (address + 7 * at) as u8).collect();
@@ -150,7 +150,7 @@ fn a_psram_holds_what_is_written_in_indirect_mode() {
 /// before tCEM, 8 µs, is over.
 #[test]
 fn the_core_reads_a_psram_in_its_window() {
-    let mut p = psram(Timing::STANDARD);
+    let mut p = psram(aps6408l::STANDARD);
     let bytes: Vec<u8> = (0..128).map(|n: u8| n.wrapping_mul(5)).collect();
     for (chunk, address) in bytes.chunks(16).zip((0x40_0000..).step_by(16)) {
         p.write(address, chunk);
@@ -173,14 +173,14 @@ fn the_core_reads_a_psram_in_its_window() {
 /// be there 0.25 ns after the strobe, without the delay block.
 #[test]
 fn a_psram_with_the_longest_skew_needs_the_delay_block() {
-    let mut p = psram(Timing::STANDARD);
+    let mut p = psram(aps6408l::STANDARD);
     let bytes = [0xFF, 0x00, 0xFF, 0x00];
     p.write(0, &bytes);
     assert_eq!(p.read(READ_LINEAR, 0, 4), bytes);
     let dcr1 = p.b.get(reg::DCR1);
     // The block off, at phase 0, or bypassed (section 28.7.2 DLYBYP).
     for (cr, cfgr, dcr1) in [(0, 1, dcr1), (DEN, 0, dcr1), (DEN, 1, dcr1 | DLYBYP)] {
-        let mut p = psram(Timing::STANDARD);
+        let mut p = psram(aps6408l::STANDARD);
         p.write(0, &bytes);
         let unit = p.b.peek(DLYBOS1 + 4) & UNIT;
         p.b.poke(DLYBOS1, SEN).poke(DLYBOS1 + 4, unit | cfgr).poke(DLYBOS1, cr);

@@ -213,7 +213,7 @@ fn a_read_waits_between_rows_for_no_clock_more_than_it_needs() {
 #[test]
 fn the_refresh_puts_off_a_read_with_a_variable_latency() {
     let clocks = |refresh, mr0| {
-        let mut rig = Rig::with(Timing { refresh, ..Timing::STANDARD });
+        let mut rig = Rig::with(Timing { refresh, ..STANDARD });
         rig.register_write(0, mr0);
         rig.write(WRITE, 0, &[0xC3, 0x3C]);
         let mut waited = Vec::new();
@@ -258,10 +258,10 @@ fn a_command_that_is_not_allowed_stops_the_run() {
         edges.resize(20, Driven::default());
         edges
     };
-    let odd = "an odd address of an APS6408L";
-    let outside = "an address of an APS6408L with bits set that it does not use";
-    let count = "a write of an APS6408L of no byte, or of an odd number";
-    let code = "an instruction that an APS6408L does not have";
+    let odd = "an odd address of a PSRAM";
+    let outside = "an address of a PSRAM with bits set that it does not use";
+    let count = "a write of a PSRAM of no data, or of half a clock";
+    let code = "an instruction that a PSRAM does not have";
     for (edges, what) in [
         (read(1), odd),
         (read(SIZE as u32), outside),

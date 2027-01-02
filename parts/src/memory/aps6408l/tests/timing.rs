@@ -54,11 +54,8 @@ fn the_outputs_follow_the_clock_and_the_strobe() {
 /// Table 29 has no least tDQSQ, so the data may come with the strobe.
 #[test]
 fn the_data_may_come_with_the_strobe() {
-    let mut rig = Rig::with(Timing {
-        strobe_to_data: Time::ZERO,
-        refresh: Refresh::Never,
-        ..Timing::STANDARD
-    });
+    let mut rig =
+        Rig::with(Timing { strobe_to_data: Time::ZERO, refresh: Refresh::Never, ..STANDARD });
     rig.write(WRITE, 0, &[0x55, 0xAA]);
     assert_eq!(rig.read(READ, 0, 2), known(&[0x55, 0xAA]));
 }
@@ -67,8 +64,7 @@ fn the_data_may_come_with_the_strobe() {
 /// rose.
 #[test]
 fn an_edge_before_the_end_does_not_drive_the_released_lines() {
-    let timing =
-        Timing { disable: Time::from_ps(100), refresh: Refresh::Never, ..Timing::STANDARD };
+    let timing = Timing { disable: Time::from_ps(100), refresh: Refresh::Never, ..STANDARD };
     let mut rig = Rig::with(timing);
     rig.write(WRITE, 0, &[1, 2]);
     // The strobe follows the last edge after 5.5 ns, 0.5 ns after CE# rises.
@@ -196,7 +192,7 @@ fn ce_may_be_low_for_no_longer_than_the_refresh_can_wait() {
     let mut rig = Rig::new().lenient();
     rig.sim.drive(rig.ce, Drive::Low);
     rig.wait(Time::from_us(8) + Time::from_ps(1));
-    let by = "CE# low for longer than tCEM, which keeps an APS6408L from its refresh";
+    let by = "CE# low for longer than tCEM, which keeps a PSRAM from its refresh";
     assert_eq!(finding(&rig), (FindingKind::Protocol, by));
 }
 

@@ -339,8 +339,10 @@ fn every_description_places_a_part_that_stops_without_power() {
             };
             sim.run_until(Time::from_us(1)).unwrap();
             let on_a_bus =
-                ["SDA", "DO", "SO", "DQ"].iter().any(|pin| description.pins.contains(pin));
-            let idle = on_a_bus && description.contents.is_some();
+                ["SDA", "DO", "SO", "DQ", "DQS1"].iter().any(|pin| description.pins.contains(pin));
+            // A PSRAM has nothing to begin with, and one on 16 lines no RESET#.
+            let is_memory = description.contents.is_some() || description.pins.contains(&"DQS1");
+            let idle = on_a_bus && is_memory;
             assert_eq!(driven(&sim) == 0, idle, "{name}");
             sim.source_set(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();

@@ -6,9 +6,9 @@ use super::*;
 /// which takes a reset.
 #[test]
 fn a_command_before_the_first_reset_stops_the_run() {
-    let mut rig = Rig::cold(Timing::STANDARD);
+    let mut rig = Rig::cold(STANDARD);
     rig.wait(Time::from_us(200));
-    let what = "a command to an APS6408L before the reset that ends its power-up";
+    let what = "a command to a PSRAM before the reset that ends its power-up";
     let fault = rig.try_transfer(&command(READ, 0));
     assert_eq!(fault, Err(ComponentFault::Undefined { what }));
 }
@@ -17,7 +17,7 @@ fn a_command_before_the_first_reset_stops_the_run() {
 /// initialise the chip.
 #[test]
 fn a_reset_pulse_during_the_power_up_does_not_end_it() {
-    let mut rig = Rig::cold(Timing::STANDARD);
+    let mut rig = Rig::cold(STANDARD);
     rig.wait(Time::from_us(149));
     rig.reset_pulse(Time::from_us(5));
     rig.wait(Time::from_us(2));
@@ -33,7 +33,7 @@ fn global_reset(clocks: usize) -> Vec<Driven> {
 /// "can be left floating" (table 2).
 #[test]
 fn global_reset_ends_the_power_up() {
-    let mut rig = Rig::cold(Timing::STANDARD);
+    let mut rig = Rig::cold(STANDARD);
     rig.wait(Time::from_us(150));
     assert_eq!(rig.sim.nets().level(rig.pins.reset), Level::High);
     rig.transfer(&global_reset(4));
@@ -47,19 +47,19 @@ fn global_reset_ends_the_power_up() {
 /// initialization", and has four clocks.
 #[test]
 fn a_global_reset_that_is_not_allowed_stops_the_run() {
-    let what = "Global Reset (FFh) of an APS6408L after its initialisation";
+    let what = "Global Reset (FFh) of a PSRAM after its initialisation";
     let fault = Rig::new().try_transfer(&global_reset(4));
     assert_eq!(fault, Err(ComponentFault::Undefined { what }));
-    let mut rig = Rig::cold(Timing::STANDARD);
+    let mut rig = Rig::cold(STANDARD);
     rig.wait(Time::from_us(150));
-    let what = "Global Reset (FFh) of an APS6408L with less than four clocks";
+    let what = "Global Reset (FFh) of a PSRAM with less than four clocks";
     assert_eq!(rig.try_transfer(&global_reset(3)), Err(ComponentFault::Undefined { what }));
 }
 
 /// Table 28: tPU before Global Reset, and tRST after it.
 #[test]
 fn a_global_reset_or_a_command_too_soon_is_a_finding() {
-    let mut rig = Rig::cold(Timing::STANDARD).lenient();
+    let mut rig = Rig::cold(STANDARD).lenient();
     rig.wait(Time::from_us(149));
     rig.transfer(&global_reset(4));
     rig.wait(Time::from_ns(1_900));
@@ -98,7 +98,7 @@ fn a_short_reset_is_a_finding_and_one_in_a_command_stops_the_run() {
     rig.sim.drive(rig.ce, Drive::Low);
     rig.wait(ns(100));
     rig.sim.drive(rig.reset, Drive::Low);
-    let what = "RESET# of an APS6408L low while CE# is";
+    let what = "RESET# of a PSRAM low while CE# is";
     assert_eq!(rig.step(ns(1)), Err(ComponentFault::Undefined { what }));
 }
 

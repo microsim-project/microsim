@@ -5,52 +5,40 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{State, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding, param};
 
-use super::{Memory, ROW, Refresh, SIZE, Timing};
+use super::{Kind, Memory, Refresh, Timing};
 use crate::memory::octal::{Bus, Deselected, Edge};
 
-// MR0, tables 3 to 7.
+// The mode registers, by the tables of the APS6408L-3OBMx datasheet, revision
+// 4.0 (3 to 7 for MR0, 15 to 17 for MR4, and 18 and 19 for MR8), and of the
+// APS512XXN-OBRx's, revision 1.3, for what only that has.
 const LT: u8 = 1 << 5;
+const LATENCY: u8 = 0b111 << 2;
 const DRIVE_STRENGTH: u8 = 0b11;
-// MR4, tables 15 to 17.
-const RF: u8 = 1 << 3;
 const PASR: u8 = 0b111;
-// MR8, tables 18 and 19.
+/// Table 19: 16 data lines.
+const X16: u8 = 1 << 6;
 const RBX: u8 = 1 << 3;
 const BT: u8 = 1 << 2;
 const BL: u8 = 0b11;
 
-/// The mode registers after a reset, by the defaults of tables 4, 5, 7 and 15
-/// to 19: latencies of 5, 100 Ω and the hybrid wrap of 32 bytes.
-const MR0: u8 = 0b010 << 2 | 0b01;
+/// MR4 and MR8 after a reset: a latency of 5, and the hybrid wrap of 32 bytes.
 const MR4: u8 = 0b010 << 5;
 const MR8: u8 = BT | 0b01;
-/// MR1: the vendor ID of table 8.
-const MR1: u8 = 0b01101;
-/// MR2: a good die, generation 3 and 64 Mbit, tables 9 to 11.
-const MR2: u8 = 1 << 7 | 0b10 << 3 | 0b011;
-/// MR3: RBX is supported, on 3 V, tables 12 and 13. SRF is with it.
-const MR3: u8 = 1 << 7 | 1 << 6;
-/// MR3's Self Refresh Flag, table 14.
-const SRF: u8 = 1 << 5;
 
-/// The most clocks of table 5 and 15 by latency: 66, 109 and 133 MHz, as
-/// periods, the last from table 28.
-const PERIODS: [(u32, Time); 3] =
-    [(3, Time::from_ps(15_151)), (4, Time::from_ps(9_174)), (5, Time::from_ps(7_500))];
-const SHORTEST: Time = PERIODS[2].1;
-
-const RESERVED: &str = "a reserved value of a mode register of an APS6408L";
-const NO_REGISTER: &str = "a mode register that an APS6408L does not have";
+const RESERVED: &str = "a reserved value of a mode register of a PSRAM";
+const NO_REGISTER: &str = "a mode register that a PSRAM does not have";
 
 /// What a CE# that stays low for longer than tCEM is reported as.
-pub const TOO_LONG: &str = "CE# low for longer than tCEM, which keeps an APS6408L from its refresh";
+pub const TOO_LONG: &str = "CE# low for longer than tCEM, which keeps a PSRAM from its refresh";
 
-/// Where the bytes of a burst are.
+/// Where the data of a burst are. On eight lines an address is of a byte, and
+/// on 16 lines of a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Burst {
     start: usize,
     /// The block that it wraps in.
     block: usize,
+    row: usize,
     /// Whether it goes on after the block, table 18's hybrid wrap.
     is_hybrid: bool,
     /// Whether it goes on in the next row.
@@ -58,9 +46,9 @@ struct Burst {
 }
 
 impl Burst {
-    /// The address of byte `n`.
+    /// The address of the byte or word `n`.
     fn address(self, n: usize) -> usize {
-        let Burst { start, block, is_hybrid, crosses } = self;
+        let Burst { start, block, row, is_hybrid, crosses } = self;
         if crosses {
             return start + n;
         }
@@ -68,13 +56,14 @@ impl Burst {
         if !is_hybrid || n < block {
             return first | (start + n) & (block - 1);
         }
-        start & !(ROW - 1) | (first + n) & (ROW - 1)
+        start & !(row - 1) | (first + n) & (row - 1)
     }
 }
 
 /// The chip while it has power.
 pub struct Chip {
     cx: TaskCx,
+    kind: &'static Kind,
     bus: Bus,
     reset: In,
     ce: In,
@@ -98,6 +87,7 @@ pub struct Chip {
 impl Chip {
     pub fn new(
         cx: TaskCx,
+        kind: &'static Kind,
         bus: Bus,
         [reset, ce]: [In; 2],
         timing: Timing,
@@ -106,6 +96,7 @@ impl Chip {
     ) -> Chip {
         Chip {
             cx,
+            kind,
             bus,
             reset,
             ce,
@@ -117,7 +108,7 @@ impl Chip {
             is_ready: false,
             reset_at: cx.now(),
             began_at: None,
-            registers: [MR0, MR4, MR8],
+            registers: [kind.mr0, MR4, MR8],
         }
     }
 
@@ -127,7 +118,7 @@ impl Chip {
             if self.reset.level() == Level::Low {
                 self.reset_take().await;
             }
-            if self.bus.select(SHORTEST).await {
+            if self.bus.select(self.kind.periods[self.kind.periods.len() - 1]).await {
                 let _: Result<(), Deselected> = self.command().await;
                 self.bus.ignore().await;
                 if self.is_ready && self.bus.clocks() < 3 && self.reset.level() != Level::Low {
@@ -147,7 +138,7 @@ impl Chip {
     /// The registers and the memory after a reset: "Memory content is not
     /// guaranteed", section 7.
     fn forget(&mut self) {
-        self.registers = [MR0, MR4, MR8];
+        self.registers = [self.kind.mr0, MR4, MR8];
         self.memory.with(|memory| *memory = Memory::new(None));
     }
 
@@ -155,7 +146,7 @@ impl Chip {
     async fn reset_take(&mut self) {
         let began = self.cx.now();
         if self.ce.level() == Level::Low {
-            self.undefined("RESET# of an APS6408L low while CE# is");
+            self.undefined("RESET# of a PSRAM low while CE# is");
         }
         self.reset.rising().await;
         let now = self.cx.now();
@@ -170,8 +161,8 @@ impl Chip {
 
     /// Global Reset, which begins as CE# rises. Section 7.2.
     async fn global_reset(&mut self) {
-        if self.is_ready {
-            self.undefined("Global Reset (FFh) of an APS6408L after its initialisation");
+        if self.is_ready && !self.kind.is_reset_again {
+            self.undefined("Global Reset (FFh) of a PSRAM after its initialisation");
         }
         if self.cx.now() - self.powered_at < self.timing.requirements.power_up {
             let by = "Global Reset after power-up (tPU)";
@@ -179,7 +170,7 @@ impl Chip {
         }
         self.bus.ignore().await;
         if self.bus.clocks() < 4 {
-            self.undefined("Global Reset (FFh) of an APS6408L with less than four clocks");
+            self.undefined("Global Reset (FFh) of a PSRAM with less than four clocks");
         }
         (self.is_ready, self.reset_at) = (true, self.cx.now());
         self.forget();
@@ -198,7 +189,7 @@ impl Chip {
             return Ok(());
         }
         if !self.is_ready {
-            self.undefined("a command to an APS6408L before the reset that ends its power-up");
+            self.undefined("a command to a PSRAM before the reset that ends its power-up");
             return Ok(());
         }
         let ce = self.ce.net();
@@ -215,7 +206,7 @@ impl Chip {
             0x40 => self.register_read().await,
             0xC0 => self.register_write().await,
             _ => {
-                self.undefined("an instruction that an APS6408L does not have");
+                self.undefined("an instruction that a PSRAM does not have");
                 Ok(())
             }
         }
@@ -228,13 +219,24 @@ impl Chip {
 
     /// The write latency code of MR4, table 15.
     fn write_latency(&self) -> u32 {
-        write_latency(self.registers[1]).expect("a write checks MR4")
+        self.write_latency_of(self.registers[1]).expect("a write checks MR4")
+    }
+
+    /// The write latency code of `mr4`, unless it is reserved: table 15.
+    fn write_latency_of(&self, mr4: u8) -> Option<u32> {
+        // 000, 100, 010, 110 and 001 from 3 on.
+        let code = (mr4 >> 5).reverse_bits() >> 5;
+        (usize::from(code) < self.kind.periods.len()).then_some(3 + u32::from(code))
+    }
+
+    /// Whether the data are on 16 lines.
+    fn is_wide(&self) -> bool {
+        self.registers[2] & X16 != 0
     }
 
     /// Hold the clock to what table 5 or 15 has for `latency`.
     fn clock_hold(&mut self, latency: u32) {
-        let (_, period) = PERIODS[latency as usize - 3];
-        self.bus.period_set(period);
+        self.bus.period_set(self.kind.periods[latency as usize - 3]);
     }
 
     /// The address at the second and the third clock, A3 first.
@@ -247,24 +249,39 @@ impl Chip {
         }
         // "unused address bits are reserved", and "Memory accesses are required
         // to start on even addresses" (sections 8.4 and 8.1).
-        if address >= SIZE {
-            self.undefined("an address of an APS6408L with bits set that it does not use");
+        let Kind { size, row, .. } = *self.kind;
+        if address >= size {
+            self.undefined("an address of a PSRAM with bits set that it does not use");
         }
         if !address.is_multiple_of(2) {
-            self.undefined("an odd address of an APS6408L");
+            self.undefined("an odd address of a PSRAM");
         }
-        Ok(address % SIZE)
+        let address = address % size;
+        if !self.is_wide() {
+            return Ok(address);
+        }
+        // "CA\[10\] is only used in X8 mode and it is ignored in X16 mode"
+        // (section 7.4 of the APS512XXN's).
+        let words = row / 2;
+        Ok(address / row * words + address % words)
     }
 
     /// The burst from `start` on that MR8 has, or a linear one.
     fn burst(&self, start: usize, is_linear: bool, is_read: bool) -> Burst {
         let mr8 = self.registers[2];
+        let row = if self.is_wide() { self.kind.row / 2 } else { self.kind.row };
         if is_linear {
             let crosses = is_read && mr8 & RBX != 0;
-            return Burst { start, block: ROW, is_hybrid: false, crosses };
+            return Burst { start, block: row, row, is_hybrid: false, crosses };
         }
-        let block = [16, 32, 64, ROW][usize::from(mr8 & BL)];
-        Burst { start, block, is_hybrid: mr8 & BT != 0, crosses: false }
+        let block = [16, 32, 64, row][usize::from(mr8 & BL)];
+        Burst { start, block, row, is_hybrid: mr8 & BT != 0, crosses: false }
+    }
+
+    /// Where in the memory the byte of an address of `burst` is that the lower
+    /// eight lines have. The upper ones have the next one.
+    fn place(&self, address: usize) -> usize {
+        if self.is_wide() { 2 * address } else { address }
     }
 
     /// The clocks by which the refresh puts off a read with `latency`.
@@ -282,10 +299,13 @@ impl Chip {
 
     /// Let the clocks of `latency` pass from the third on, so that the next
     /// rising edge has the first data. The chip drives DQS/DM low from the
-    /// fourth on.
-    async fn read_wait(&mut self, latency: u32) -> Result<(), Deselected> {
+    /// fourth on, and the upper one too if the data are on 16 lines.
+    async fn read_wait(&mut self, latency: u32, is_wide: bool) -> Result<(), Deselected> {
         self.bus.rise().await?;
         self.bus.strobe(false, self.timing.clock_to_strobe_low);
+        if is_wide {
+            self.bus.upper_strobe(false, self.timing.clock_to_strobe_low);
+        }
         self.bus.skip(latency - 2).await
     }
 
@@ -297,20 +317,28 @@ impl Chip {
         self.bus.drive(byte, strobe + self.timing.strobe_to_data);
     }
 
+    /// The same for the upper eight lines.
+    fn upper_show(&mut self, byte: Option<u8>, is_first: bool) {
+        let strobe = self.timing.clock_to_strobe;
+        self.bus.upper_strobe(is_first, strobe);
+        self.bus.upper_drive(None, strobe);
+        self.bus.upper_drive(byte, strobe + self.timing.strobe_to_data);
+    }
+
     /// Section 8.5.
     async fn read(&mut self, is_linear: bool) -> Result<(), Deselected> {
         let (is_fixed, code) = self.latency();
         self.clock_hold(code);
         let start = self.address().await?;
         let latency = code + if is_fixed { code } else { self.pushout(code) };
-        self.read_wait(latency).await?;
+        self.read_wait(latency, self.is_wide()).await?;
         let burst = self.burst(start, is_linear, true);
         let mut rose_at = self.cx.now();
         for n in (0..).step_by(2) {
             self.bus.rise().await?;
             // Figure 6: from the first byte of the last word of a row to that
             // of the next row's.
-            if n > 0 && burst.crosses && burst.address(n).is_multiple_of(ROW) {
+            if n > 0 && burst.crosses && burst.address(n).is_multiple_of(burst.row) {
                 while self.cx.now() - rose_at < self.timing.row_crossing {
                     self.bus.rise().await?;
                 }
@@ -320,8 +348,15 @@ impl Chip {
                 if !is_first {
                     self.bus.fall().await?;
                 }
-                let address = burst.address(byte);
-                self.show(self.memory.get(|memory| memory.get(address)), is_first);
+                let place = self.place(burst.address(byte));
+                // The next die has other data than anybody knows.
+                let is_beyond = place / self.kind.die != self.place(start) / self.kind.die;
+                let held = |place| self.memory.get(|memory| memory.get(place));
+                let [lower, upper] = [place, place + 1].map(|at| held(at).filter(|_| !is_beyond));
+                self.show(lower, is_first);
+                if self.is_wide() {
+                    self.upper_show(upper, is_first);
+                }
             }
         }
         Ok(())
@@ -336,7 +371,7 @@ impl Chip {
         let mut count = 0;
         let result = self.write_data(latency, burst, &mut count).await;
         if count == 0 || count % 2 == 1 {
-            self.undefined("a write of an APS6408L of no byte, or of an odd number");
+            self.undefined("a write of a PSRAM of no data, or of half a clock");
         }
         result
     }
@@ -351,11 +386,18 @@ impl Chip {
         loop {
             let edge = if count.is_multiple_of(2) { Edge::Rose } else { Edge::Fell };
             while self.bus.edge().await? != edge {}
+            let place = self.place(burst.address(*count));
             let is_masked = self.bus.strobe_take();
             if is_masked != Some(true) {
                 let byte = self.bus.take().filter(|_| is_masked.is_some());
-                let address = burst.address(*count);
-                self.memory.with(|memory| memory.set(address, byte));
+                self.memory.with(|memory| memory.set(place, byte));
+            }
+            if self.is_wide() {
+                let is_masked = self.bus.upper_strobe_take();
+                if is_masked != Some(true) {
+                    let byte = self.bus.upper_take().filter(|_| is_masked.is_some());
+                    self.memory.with(|memory| memory.set(place + 1, byte));
+                }
             }
             *count += 1;
         }
@@ -375,9 +417,8 @@ impl Chip {
         let [mr0, mr4, mr8] = self.registers;
         match address {
             0 => mr0,
-            1 => MR1,
-            2 => MR2,
-            3 => MR3 | if mr4 & RF == 0 { SRF } else { 0 },
+            1 | 2 => self.kind.identity[usize::from(address) - 1],
+            3 => (self.kind.mr3)(mr4),
             4 => mr4,
             _ => mr8,
         }
@@ -394,12 +435,16 @@ impl Chip {
             0..=3 => address + 1,
             4 => 8,
             8 => 0,
+            6 if self.kind.is_wide => {
+                self.undefined("a read of the write-only mode register MR6 of a PSRAM");
+                return Ok(());
+            }
             _ => {
                 self.undefined(NO_REGISTER);
                 return Ok(());
             }
         };
-        self.read_wait(latency).await?;
+        self.read_wait(latency, false).await?;
         loop {
             self.bus.rise().await?;
             self.show(Some(self.register(address)), true);
@@ -415,8 +460,13 @@ impl Chip {
             0 => 0,
             4 => 1,
             8 => 2,
+            6 if self.kind.is_wide => {
+                let what = "the Halfsleep and Deep Power Down modes of a PSRAM (MR6)";
+                self.cx.fault(ComponentFault::Unmodelled { what });
+                return Ok(());
+            }
             1..=3 => {
-                self.undefined("a write to a read-only mode register of an APS6408L");
+                self.undefined("a write to a read-only mode register of a PSRAM");
                 return Ok(());
             }
             _ => {
@@ -425,33 +475,27 @@ impl Chip {
             }
         };
         if self.bus.rise().await.is_err() {
-            self.undefined("a mode register write of an APS6408L without its byte");
+            self.undefined("a mode register write of a PSRAM without its byte");
             return Ok(());
         }
         let Some(value) = self.bus.take() else { return Ok(()) };
+        let latencies = self.kind.periods.len() as u8;
+        let x16 = if self.kind.is_wide { X16 } else { 0 };
         let is_allowed = match address {
-            0 => value & !(LT | 0b111 << 2 | DRIVE_STRENGTH) == 0 && value >> 2 & 0b111 <= 0b010,
-            4 => value & 1 << 4 == 0 && write_latency(value).is_some(),
-            _ => value & !(RBX | BT | BL) == 0,
+            0 => {
+                value & !(LT | LATENCY | DRIVE_STRENGTH) == 0 && (value & LATENCY) >> 2 < latencies
+            }
+            4 => value & self.kind.mr4_reserved == 0 && self.write_latency_of(value).is_some(),
+            _ => value & !(x16 | RBX | BT | BL) == 0,
         };
         if !is_allowed {
             self.undefined(RESERVED);
         }
         if address == 4 && value & PASR != 0 {
-            let what = "the partial array self refresh of an APS6408L (MR4 PASR)";
+            let what = "the partial array self refresh of a PSRAM (MR4 PASR)";
             self.cx.fault(ComponentFault::Unmodelled { what });
         }
         self.registers[which] = value;
         Ok(())
-    }
-}
-
-/// The write latency code of `mr4`, unless it is reserved: table 15.
-fn write_latency(mr4: u8) -> Option<u32> {
-    match mr4 >> 5 {
-        0b000 => Some(3),
-        0b100 => Some(4),
-        0b010 => Some(5),
-        _ => None,
     }
 }

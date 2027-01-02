@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, SourceI
 use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
-use super::{APS6408L_3OBM, APS6408L_3OBMX, Pins, Psram, Refresh, SIZE, Timing, add};
+use super::{APS6408L_3OBM, APS6408L_3OBMX, Pins, Psram, Refresh, SIZE, STANDARD, Timing, add};
 use crate::description::testing::Bench;
 
 mod commands;
@@ -115,7 +115,7 @@ impl Rig {
 
     /// The chip that no refresh puts off, after its power-up.
     fn new() -> Rig {
-        Rig::with(Timing { refresh: Refresh::Never, ..Timing::STANDARD })
+        Rig::with(Timing { refresh: Refresh::Never, ..STANDARD })
     }
 
     /// This rig, whose run goes on after a finding about timing.

@@ -301,6 +301,7 @@ const LABELS: octal::Labels = octal::Labels {
     clock: "SCLK",
     data: ["SIO0", "SIO1", "SIO2", "SIO3", "SIO4", "SIO5", "SIO6", "SIO7"],
     strobe: "DQS",
+    upper: None,
     select_setup: "CS# before SCLK↑ (tSLCH)",
     data_setup: "SIO before SCLK (tDVCH, tDVCL)",
     deselect: "CS# high (tSHSL)",
@@ -338,6 +339,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, image: &[u8]) -> Flash
         clock: pins.sclk,
         data: pins.sio,
         strobe: pins.dqs,
+        upper: None,
         error: pins.ecs,
     };
     let required = timing.requirements;

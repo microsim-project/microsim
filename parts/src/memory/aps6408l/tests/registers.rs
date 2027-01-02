@@ -29,7 +29,7 @@ fn the_registers_have_the_defaults_of_the_tables() {
 /// types, and no refresh puts it off.
 #[test]
 fn a_register_read_has_the_plain_latency() {
-    let mut rig = Rig::with(Timing { refresh: Refresh::Most, ..Timing::STANDARD });
+    let mut rig = Rig::with(Timing { refresh: Refresh::Most, ..STANDARD });
     for (mr0, latency) in [(0b1001, 5), (0b0010_1001, 5), (0b0101, 4)] {
         rig.register_write(0, mr0);
         assert_eq!(rig.read_after(latency, REGISTER_READ, 0, 1), [Some(mr0)]);
@@ -73,9 +73,9 @@ fn a_register_command_ignores_the_rest_of_the_address() {
 /// reserved latency codes.
 #[test]
 fn a_register_access_that_is_not_allowed_stops_the_run() {
-    let reserved = "a reserved value of a mode register of an APS6408L";
-    let missing = "a mode register that an APS6408L does not have";
-    let read_only = "a write to a read-only mode register of an APS6408L";
+    let reserved = "a reserved value of a mode register of a PSRAM";
+    let missing = "a mode register that a PSRAM does not have";
+    let read_only = "a write to a read-only mode register of a PSRAM";
     let mut read = command(REGISTER_READ, 5);
     read.resize(20, Driven::default());
     let short = command(REGISTER_WRITE, 0);
@@ -94,7 +94,7 @@ fn a_register_access_that_is_not_allowed_stops_the_run() {
         (register_write_edges(5, 0), missing),
         (register_write_edges(9, 0), missing),
         (read, missing),
-        (short, "a mode register write of an APS6408L without its byte"),
+        (short, "a mode register write of a PSRAM without its byte"),
     ] {
         let fault = Rig::new().try_transfer(&edges);
         assert_eq!(fault, Err(ComponentFault::Undefined { what }));
@@ -105,6 +105,6 @@ fn a_register_access_that_is_not_allowed_stops_the_run() {
 #[test]
 fn a_partial_refresh_has_no_model() {
     let fault = Rig::new().try_transfer(&register_write_edges(4, 0x41));
-    let what = "the partial array self refresh of an APS6408L (MR4 PASR)";
+    let what = "the partial array self refresh of a PSRAM (MR4 PASR)";
     assert_eq!(fault, Err(ComponentFault::Unmodelled { what }));
 }

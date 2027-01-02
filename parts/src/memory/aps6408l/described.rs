@@ -6,7 +6,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
 
-use super::{OUTPUT, Pins, Timing, add};
+use super::{EXTENDED, OUTPUT, Pins, STANDARD, Timing, add};
 use crate::description::{Column, Description, Second, Supply, UNCONNECTED};
 
 /// The balls of the package BA, section 2, row by row: A2 to A5, B1 to B5, and
@@ -50,11 +50,11 @@ const SUPPLY: Supply = Supply {
 /// The delays of tables 28 and 29.
 const PARAMETERS: Table = Table {
     rows: &[
-        Row::between("tDQSCK", Time::from_ns(2), Timing::STANDARD.clock_to_strobe),
-        Row::at_most("tDQSQ", Timing::STANDARD.strobe_to_data),
-        Row::between("tCQLZ", Time::from_ns(1), Timing::STANDARD.clock_to_strobe_low),
-        Row::at_most("tHZ", Timing::STANDARD.disable),
-        Row::between("tRBXwait", Time::from_ns(10), Timing::STANDARD.row_crossing),
+        Row::between("tDQSCK", Time::from_ns(2), STANDARD.clock_to_strobe),
+        Row::at_most("tDQSQ", STANDARD.strobe_to_data),
+        Row::between("tCQLZ", Time::from_ns(1), STANDARD.clock_to_strobe_low),
+        Row::at_most("tHZ", STANDARD.disable),
+        Row::between("tRBXwait", Time::from_ns(10), STANDARD.row_crossing),
     ],
 };
 
@@ -103,7 +103,7 @@ pub static APS6408L_3OBM: Description = Description {
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,
-        add: |sim, pin, parameters, _| place(sim, pin, parameters, Timing::STANDARD),
+        add: |sim, pin, parameters, _| place(sim, pin, parameters, STANDARD),
     }],
 };
 
@@ -119,6 +119,6 @@ pub static APS6408L_3OBMX: Description = Description {
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,
-        add: |sim, pin, parameters, _| place(sim, pin, parameters, Timing::EXTENDED),
+        add: |sim, pin, parameters, _| place(sim, pin, parameters, EXTENDED),
     }],
 };

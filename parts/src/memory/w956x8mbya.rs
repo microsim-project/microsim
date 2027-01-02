@@ -233,6 +233,7 @@ const LABELS: octal::Labels = octal::Labels {
     clock: "CK",
     data: ["DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7"],
     strobe: "RWDS",
+    upper: None,
     select_setup: "CS# before CK↑ (tCSS)",
     data_setup: "DQ and RWDS before CK (tIS)",
     deselect: "CS# high (tCSHI)",
@@ -261,6 +262,7 @@ fn place(sim: &mut Builder, pins: Pins, timing: Timing, output: &'static Output)
         clock: pins.ck,
         data: pins.dq,
         strobe: pins.rwds,
+        upper: None,
         error: None,
     };
     let required = timing.requirements;

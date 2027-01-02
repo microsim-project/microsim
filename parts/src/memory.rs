@@ -1,5 +1,6 @@
 //! Memories.
 
+pub mod aps512xxn;
 pub mod aps6408l;
 pub mod as6c62256;
 pub mod at27c1024;
@@ -19,3 +20,4 @@ mod sparse;
 pub mod w25q16jv;
 pub mod w29n01hv;
 pub mod w956x8mbya;
+mod xccela;
