@@ -141,6 +141,7 @@ fn function(
             let taken = match pid {
                 TokenPid::Setup => function.setup(endpoint).await,
                 TokenPid::Out => function.out(endpoint, out).await,
+                TokenPid::Ping => unreachable!("full speed has no PING"),
                 TokenPid::In => {
                     function.r#in(endpoint, r#in.clone()).await;
                     None

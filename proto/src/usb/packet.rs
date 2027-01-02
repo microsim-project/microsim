@@ -1,5 +1,5 @@
-//! The packets of USB at full speed, from their fields to the J and K
-//! states they are sent as.
+//! The packets of USB, from their fields to the J and K states they are sent
+//! as.
 //!
 //! Written from the USB 2.0 specification, sections 7.1.8 to 7.1.10 and
 //! 8.1 to 8.4. A packet is a PID, the packet identifier, and the fields
@@ -12,11 +12,17 @@
 //! bit times and [`decode`] does the opposite. Neither has the end of
 //! packet, which is no J or K but SE0.
 //!
+//! High speed has more kinds of packets, and sends them another way:
+//! [`Packet::from_bytes_at`] takes them, and [`high_speed`] has the symbols.
+//!
 //! The bytes are the raw interface: what [`Packet::to_bytes`] would not
 //! make, such as a wrong CRC, [`encode`] sends all the same.
 
 use std::fmt;
 
+use super::Speed;
+
+pub mod high_speed;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +37,9 @@ pub const MAX_FRAME: u16 = 0x7FF;
 
 /// The most bytes a data packet carries at full speed (section 8.4.4).
 pub const MAX_DATA: usize = 1023;
+
+/// The most bytes a data packet carries at high speed (section 8.4.4).
+pub const HIGH_SPEED_MAX_DATA: usize = 1024;
 
 /// The SYNC field, as the byte that is sent least significant bit first:
 /// seven zeros and a one, KJKJKJKK on the bus (section 7.1.10).
@@ -142,11 +151,15 @@ impl Pid {
         Pid::ALL.into_iter().find(|pid| pid.code() == byte & 0xF).ok_or(PacketError::Pid)
     }
 
-    /// What a PID that full speed has no use for is, for a fault: the
-    /// high-speed PIDs, and PRE, which only hubs take to reach low-speed
-    /// devices.
-    fn unmodelled(self) -> Option<&'static str> {
+    /// What a PID that `speed` has no use for, or that only hubs take, is, for
+    /// a fault.
+    fn unmodelled(self, speed: Speed) -> Option<&'static str> {
         Some(match self {
+            Pid::Data2 | Pid::MData | Pid::Nyet | Pid::Ping if speed == Speed::High => {
+                return None;
+            }
+            Pid::Pre if speed == Speed::High => "a USB ERR handshake of a split transaction",
+            Pid::Split if speed == Speed::High => "a USB split transaction",
             Pid::Data2 => "a USB DATA2 packet, which only high speed uses",
             Pid::MData => "a USB MDATA packet, which only high speed uses",
             Pid::Nyet => "a USB NYET handshake, which only high speed uses",
@@ -164,6 +177,8 @@ pub enum TokenPid {
     Out,
     In,
     Setup,
+    /// At high speed: whether an endpoint has space for an OUT (section 8.5.1).
+    Ping,
 }
 
 impl TokenPid {
@@ -172,24 +187,35 @@ impl TokenPid {
             TokenPid::Out => Pid::Out,
             TokenPid::In => Pid::In,
             TokenPid::Setup => Pid::Setup,
+            TokenPid::Ping => Pid::Ping,
         }
     }
 }
 
-/// The PIDs of data packets at full speed: the two values of the data
-/// toggle.
+/// The PIDs of data packets: the two values of the data toggle, and two that
+/// only isochronous transfers at high speed have (section 5.9.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataPid {
     Data0,
     Data1,
+    /// The first of three IN packets of a microframe, and the last of three OUT
+    /// packets.
+    Data2,
+    /// An OUT packet that another follows in the microframe.
+    MData,
 }
 
 impl DataPid {
     /// The other value of the toggle.
+    ///
+    /// # Panics
+    ///
+    /// For DATA2 and MDATA, which are not values of a toggle.
     pub fn other(self) -> DataPid {
         match self {
             DataPid::Data0 => DataPid::Data1,
             DataPid::Data1 => DataPid::Data0,
+            DataPid::Data2 | DataPid::MData => panic!("a data toggle is DATA0 or DATA1"),
         }
     }
 
@@ -197,16 +223,21 @@ impl DataPid {
         match self {
             DataPid::Data0 => Pid::Data0,
             DataPid::Data1 => Pid::Data1,
+            DataPid::Data2 => Pid::Data2,
+            DataPid::MData => Pid::MData,
         }
     }
 }
 
-/// The PIDs of handshakes at full speed.
+/// The PIDs of handshakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HandshakePid {
     Ack,
     Nak,
     Stall,
+    /// At high speed: the endpoint took the data of an OUT, and has no space
+    /// for more yet (section 8.5.1).
+    Nyet,
 }
 
 impl HandshakePid {
@@ -215,14 +246,15 @@ impl HandshakePid {
             HandshakePid::Ack => Pid::Ack,
             HandshakePid::Nak => Pid::Nak,
             HandshakePid::Stall => Pid::Stall,
+            HandshakePid::Nyet => Pid::Nyet,
         }
     }
 }
 
-/// A packet that full speed uses, by its fields (section 8.4).
+/// A packet, by its fields (section 8.4).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Packet {
-    /// An OUT, IN or SETUP token, to an endpoint of a function.
+    /// An OUT, IN, SETUP or PING token, to an endpoint of a function.
     Token {
         pid: TokenPid,
         address: u8,
@@ -255,7 +287,8 @@ impl Packet {
     ///
     /// If a field does not fit: an address over [`MAX_ADDRESS`], an
     /// endpoint over [`MAX_ENDPOINT`], a frame over [`MAX_FRAME`], or more
-    /// than [`MAX_DATA`] bytes of data.
+    /// than [`HIGH_SPEED_MAX_DATA`] bytes of data. Full speed has one byte
+    /// less, which the receiver checks.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![self.pid().byte()];
         match self {
@@ -270,8 +303,8 @@ impl Packet {
             }
             Packet::Data { data, .. } => {
                 assert!(
-                    data.len() <= MAX_DATA,
-                    "a full-speed USB data packet has 1023 bytes at most"
+                    data.len() <= HIGH_SPEED_MAX_DATA,
+                    "a USB data packet has 1024 bytes at most"
                 );
                 bytes.extend_from_slice(data);
                 let crc = CRC16.generate(bits(data));
@@ -282,16 +315,25 @@ impl Packet {
         bytes
     }
 
-    /// The packet that `bytes` are, from its PID to its CRC.
+    /// The packet that `bytes` are at full or low speed, from its PID to its
+    /// CRC.
     ///
     /// Fails if the PID is not one, if the packet is not as long as its
     /// kind is (section 8.4), or if its CRC finds an error. Table 8-8 has
     /// what a receiver does with each. A PID that full speed has no use for
     /// is [`PacketError::Unmodelled`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Packet, PacketError> {
+        Packet::from_bytes_at(Speed::Full, bytes)
+    }
+
+    /// The packet that `bytes` are at `speed`, as [`Packet::from_bytes`] takes
+    /// it. At high speed there are the PIDs PING, DATA2, MDATA and NYET too,
+    /// and one more byte of data. Those of split transactions are not modelled.
+    pub fn from_bytes_at(speed: Speed, bytes: &[u8]) -> Result<Packet, PacketError> {
+        let max_data = if speed == Speed::High { HIGH_SPEED_MAX_DATA } else { MAX_DATA };
         let (&first, fields) = bytes.split_first().ok_or(PacketError::Length)?;
         let pid = Pid::from_byte(first)?;
-        if let Some(what) = pid.unmodelled() {
+        if let Some(what) = pid.unmodelled(speed) {
             return Err(PacketError::Unmodelled(what));
         }
         let token = |fields: &[u8]| {
@@ -300,22 +342,28 @@ impl Packet {
             Ok(u16::from_le_bytes([low, high]) & 0x7FF)
         };
         Ok(match pid {
-            Pid::Out | Pid::In | Pid::Setup => {
+            Pid::Out | Pid::In | Pid::Setup | Pid::Ping => {
                 let field = token(fields)?;
                 let pid = match pid {
                     Pid::Out => TokenPid::Out,
                     Pid::In => TokenPid::In,
+                    Pid::Ping => TokenPid::Ping,
                     _ => TokenPid::Setup,
                 };
                 Packet::Token { pid, address: (field & 0x7F) as u8, endpoint: (field >> 7) as u8 }
             }
             Pid::Sof => Packet::Sof { frame: token(fields)? },
-            Pid::Data0 | Pid::Data1 => {
-                let Some(length) = fields.len().checked_sub(2).filter(|&n| n <= MAX_DATA) else {
+            Pid::Data0 | Pid::Data1 | Pid::Data2 | Pid::MData => {
+                let Some(length) = fields.len().checked_sub(2).filter(|&n| n <= max_data) else {
                     return Err(PacketError::Length);
                 };
                 CRC16.check(bits(fields))?;
-                let pid = if pid == Pid::Data0 { DataPid::Data0 } else { DataPid::Data1 };
+                let pid = match pid {
+                    Pid::Data0 => DataPid::Data0,
+                    Pid::Data1 => DataPid::Data1,
+                    Pid::Data2 => DataPid::Data2,
+                    _ => DataPid::MData,
+                };
                 Packet::Data { pid, data: fields[..length].to_vec() }
             }
             _ => {
@@ -325,6 +373,7 @@ impl Packet {
                 Packet::Handshake(match pid {
                     Pid::Ack => HandshakePid::Ack,
                     Pid::Nak => HandshakePid::Nak,
+                    Pid::Nyet => HandshakePid::Nyet,
                     _ => HandshakePid::Stall,
                 })
             }
@@ -353,15 +402,19 @@ pub enum PacketError {
     Pid,
     /// It is not as long as its kind is: a token not three bytes, a
     /// handshake not one, a data packet without its CRC or with more than
-    /// [`MAX_DATA`] bytes (sections 8.4.1, 8.4.4 and 8.4.5).
+    /// [`MAX_DATA`] bytes, or [`HIGH_SPEED_MAX_DATA`] (sections 8.4.1, 8.4.4
+    /// and 8.4.5).
     Length,
     /// Its CRC found an error (section 8.3.5).
     Crc,
     /// It does not end with SE0 and then J (section 7.1.7.4.1).
     Eop,
+    /// It does not end with the EOP of high speed (section 7.1.13.2.2).
+    HighSpeedEop,
     /// It has an SE1, which full-speed drivers never send (section 7.1.1).
     Se1,
-    /// A PID that full speed has no use for, which is not modelled.
+    /// A PID that the speed of the bus has no use for, or a hub, which is not
+    /// modelled.
     Unmodelled(&'static str),
 }
 
@@ -376,6 +429,7 @@ impl PacketError {
             PacketError::Length => "a USB packet of the wrong length for its PID",
             PacketError::Crc => "a USB packet whose CRC finds an error",
             PacketError::Eop => "a USB packet that does not end with SE0 and then J",
+            PacketError::HighSpeedEop => "a high-speed USB packet without its EOP",
             PacketError::Se1 => "a USB packet with an SE1",
             PacketError::Unmodelled(what) => what,
         }
@@ -390,8 +444,8 @@ impl fmt::Display for PacketError {
 
 impl std::error::Error for PacketError {}
 
-/// The symbols of a packet on the bus, from the first bit time of its SYNC
-/// field to its last before the end of packet.
+/// The symbols of a packet at full or low speed, from the first bit time of its
+/// SYNC field to its last before the end of packet.
 ///
 /// `bytes` follow the SYNC field, least significant bit first. A zero is
 /// stuffed after six ones in a row, counting from the one at the end of
@@ -399,6 +453,11 @@ impl std::error::Error for PacketError {}
 /// a change of state and a one no change, starting from the idle J
 /// (section 7.1.8).
 pub fn encode(bytes: &[u8]) -> Vec<Symbol> {
+    encode_bits(bits(&[SYNC]).chain(bits(bytes)))
+}
+
+/// The symbols of `sent`, stuffed and from the idle J on.
+fn encode_bits(sent: impl Iterator<Item = bool>) -> Vec<Symbol> {
     let mut symbols = Vec::new();
     let mut state = Symbol::J;
     let mut send = |bit: bool| {
@@ -408,7 +467,7 @@ pub fn encode(bytes: &[u8]) -> Vec<Symbol> {
         symbols.push(state);
     };
     let mut ones = 0;
-    for bit in bits(&[SYNC]).chain(bits(bytes)) {
+    for bit in sent {
         send(bit);
         ones = if bit { ones + 1 } else { 0 };
         if ones == 6 {
@@ -451,10 +510,15 @@ pub fn decode(symbols: &[Symbol]) -> Result<Vec<u8>, PacketError> {
         [whole @ .., true] if whole.len() % 8 == 0 => whole,
         _ => rest,
     };
-    if rest.len() % 8 != 0 {
+    bytes_of(rest)
+}
+
+/// The bytes that `received` are, each least significant bit first.
+fn bytes_of(received: &[bool]) -> Result<Vec<u8>, PacketError> {
+    if !received.len().is_multiple_of(8) {
         return Err(PacketError::Bytes);
     }
-    Ok(rest
+    Ok(received
         .chunks(8)
         .map(|byte| byte.iter().rev().fold(0, |value, &bit| value << 1 | u8::from(bit)))
         .collect())

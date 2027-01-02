@@ -11,6 +11,7 @@ use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, Tok
 use super::{BIT_RATE, Connection, Event, LineState, Pins, RESET, Role, SUSPEND, Transceiver};
 use crate::Context;
 
+mod high_speed;
 mod low_speed;
 
 /// When the host starts to send, long after the bus has settled as idle.

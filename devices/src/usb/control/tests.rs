@@ -108,6 +108,7 @@ fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, script: Script) -> St
                 TokenPid::In if read => Some(Stage::Data),
                 TokenPid::Out if !read => Some(Stage::Data),
                 TokenPid::In | TokenPid::Out => Some(Stage::Status),
+                TokenPid::Ping => unreachable!("full speed has no PING"),
             };
             if stage == Some(Stage::Status) && status_at.is_none() {
                 status_at = Some(now);
@@ -127,6 +128,7 @@ fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, script: Script) -> St
                         (setup_at, status_at, sent, stalled) = (now, None, 0, false);
                     }
                 }
+                TokenPid::Ping => unreachable!("full speed has no PING"),
                 TokenPid::In if stage == Some(Stage::Data) && script.silent => {}
                 TokenPid::In => {
                     let reply = script.in_reply(stage, stalled, busy, sent);

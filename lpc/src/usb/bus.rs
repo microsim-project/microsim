@@ -409,7 +409,8 @@ async fn transact(
     cx.access(|bus, cx| bus.block.answer_check(cx))?;
     match pid {
         TokenPid::Setup if endpoint == 0 => setup(cx, line).await,
-        TokenPid::Setup => Ok(()),
+        // Full speed has no PING.
+        TokenPid::Setup | TokenPid::Ping => Ok(()),
         TokenPid::Out => out(cx, line, 2 * endpoint).await,
         TokenPid::In => r#in(cx, line, 2 * endpoint + 1).await,
     }

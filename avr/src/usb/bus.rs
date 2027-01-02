@@ -366,7 +366,8 @@ async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n:
         TokenPid::Setup if control => setup(cx, bus, n).await,
         TokenPid::Out if !is_in => out(cx, bus, n).await,
         TokenPid::In if control || is_in => r#in(cx, bus, n).await,
-        TokenPid::Setup | TokenPid::Out | TokenPid::In => {}
+        // Full speed has no PING.
+        TokenPid::Setup | TokenPid::Out | TokenPid::In | TokenPid::Ping => {}
     }
 }
 

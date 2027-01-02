@@ -87,7 +87,7 @@ impl Device {
         let pads = [self.pins.dp, self.pins.dm];
         let drivers = pads.map(|pad| part.driver_add(pad, Electrical::PLACEHOLDER));
         let k = match self.speed {
-            Speed::Full => [Drive::Low, Drive::High],
+            Speed::Full | Speed::High => [Drive::Low, Drive::High],
             Speed::Low => [Drive::High, Drive::Low],
         };
         iter::zip(drivers, k).for_each(|(driver, level)| part.drive(driver, level));

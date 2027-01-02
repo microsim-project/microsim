@@ -96,7 +96,7 @@ pub async fn reset_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, are: impl Fn(
 /// device with the strobe that keeps it awake.
 pub async fn frame_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, speed: Speed, frame: u16) {
     match speed {
-        Speed::Full => send(cx, phy, bus, speed, &Packet::Sof { frame }).await,
+        Speed::Full | Speed::High => send(cx, phy, bus, speed, &Packet::Sof { frame }).await,
         Speed::Low => {
             phy.noe_drive(cx, Drive::Low);
             bus.keep_alive_send().await;

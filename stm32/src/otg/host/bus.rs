@@ -67,7 +67,7 @@ pub(in crate::otg) async fn wakes(cx: Cx<Regs>, phy: Phy) {
     let wakes = move || {
         let port = cx.regs(|regs| regs.host.port);
         let k = match port.speed {
-            Some(Speed::Full) => [Level::Low, Level::High],
+            Some(Speed::Full | Speed::High) => [Level::Low, Level::High],
             Some(Speed::Low) => [Level::High, Level::Low],
             None => return false,
         };

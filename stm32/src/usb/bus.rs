@@ -165,6 +165,8 @@ async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, to: (u8, u8)) {
             TokenPid::Out if it.endpoint.is_isochronous() => it.isochronous_out(cx, bus).await,
             TokenPid::Out => it.out(cx, bus).await,
             TokenPid::In => it.r#in(cx, bus).await,
+            // Full speed has no PING.
+            TokenPid::Ping => Ok(()),
         },
         Err(fault) => Err(fault),
     };

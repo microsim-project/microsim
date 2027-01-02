@@ -575,7 +575,7 @@ impl Usb {
     fn idle_levels(&self) -> Idle {
         let Pads { dp, dm, .. } = self.pads;
         match self.speed() {
-            Speed::Full => Idle { high: dp, low: dm },
+            Speed::Full | Speed::High => Idle { high: dp, low: dm },
             Speed::Low => Idle { high: dm, low: dp },
         }
     }

@@ -106,7 +106,8 @@ fn error_note(cx: Cx, error: PacketError, crc: u32) {
 async fn transact(cx: Cx, bus: &mut Bus, pid: TokenPid, number: usize) {
     match pid {
         TokenPid::Setup if number == 0 => setup(cx, bus).await,
-        TokenPid::Setup => {}
+        // Full speed has no PING.
+        TokenPid::Setup | TokenPid::Ping => {}
         TokenPid::Out => out(cx, bus, number).await,
         TokenPid::In => r#in(cx, bus, number).await,
     }

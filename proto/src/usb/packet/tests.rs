@@ -291,7 +291,7 @@ fn a_token_to_an_address_over_127_does_not_fit() {
 }
 
 #[test]
-#[should_panic(expected = "a full-speed USB data packet has 1023 bytes at most")]
-fn a_data_packet_of_more_than_1023_bytes_does_not_fit() {
-    data0(&[0; MAX_DATA + 1]).to_bytes();
+#[should_panic(expected = "a USB data packet has 1024 bytes at most")]
+fn a_data_packet_of_more_than_1024_bytes_does_not_fit() {
+    data0(&[0; HIGH_SPEED_MAX_DATA + 1]).to_bytes();
 }

@@ -538,7 +538,7 @@ impl Regs {
     fn status(&self) -> u32 {
         let connection = match self.host.speed {
             None => 0,
-            Some(Speed::Full) => DCON_STAT,
+            Some(Speed::Full | Speed::High) => DCON_STAT,
             Some(Speed::Low) => DCON_STAT | LS_DCON,
         };
         let istr = self.istr | connection;

@@ -132,6 +132,8 @@ async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, n: usize) {
         }),
         TokenPid::Out => out(cx, bus, n).await,
         TokenPid::In => r#in(cx, bus, n).await,
+        // Full speed has no PING.
+        TokenPid::Ping => Ok(()),
     };
     if let Err(fault) = result {
         cx.fault(fault);

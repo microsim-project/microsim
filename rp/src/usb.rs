@@ -1064,7 +1064,7 @@ impl Usb {
         let speed = match self.speed_shown {
             None => 0,
             Some(Speed::Low) => LOW_SPEED,
-            Some(Speed::Full) => FULL_SPEED,
+            Some(Speed::Full | Speed::High) => FULL_SPEED,
         };
         self.status | lines | speed | if self.vbus_detected() { VBUS_DETECTED } else { 0 }
     }

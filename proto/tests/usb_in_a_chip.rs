@@ -75,6 +75,7 @@ async fn answer(cx: Cx<Controller>, connection: Connection, taken: Arc<Mutex<Tak
                 function.r#in(endpoint, reply).await;
                 None
             }
+            TokenPid::Ping => unreachable!("full speed has no PING"),
         };
         taken.lock().unwrap().push((pid, endpoint, data));
     }

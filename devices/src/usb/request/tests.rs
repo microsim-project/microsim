@@ -109,6 +109,7 @@ pub(crate) fn device_at(
                         sent = 0;
                     }
                 }
+                TokenPid::Ping => unreachable!("full speed has no PING"),
                 TokenPid::In if read => {
                     let reply = match &answer {
                         None => InReply::Stall,

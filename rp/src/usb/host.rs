@@ -453,7 +453,7 @@ async fn frame_start(cx: Cx<Controller>, bus: &mut Bus, wires: Wires, speed: Spe
         act(cx, Usb::host_awake);
     }
     match speed {
-        Speed::Full => {
+        Speed::Full | Speed::High => {
             let frame = cx.regs(|controller| controller.usb.block.frame_next);
             bus.send_next(&Packet::Sof { frame }).await;
             act(cx, |usb| usb.frame_sent(frame));

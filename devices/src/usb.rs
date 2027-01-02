@@ -289,7 +289,7 @@ impl Host {
     /// [`LOW_SPEED_MAX_PACKET`].
     pub async fn out(&mut self, endpoint: &mut Endpoint, data: &[u8]) -> Result<(), Failure> {
         match self.speed {
-            Speed::Full => {
+            Speed::Full | Speed::High => {
                 assert!(
                     data.len() <= MAX_PACKET,
                     "a full-speed data packet carries at most 64 bytes"

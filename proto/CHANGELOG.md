@@ -35,6 +35,13 @@ What changes for users of `microsim-proto`.
 - SPI: a `Target` with four data lines takes and sends bytes on two of them,
   with `dual_receive` and `dual_send`. `clocks` counts the clocks of a transfer,
   and `deselect_set` has /CS stay high for longer after one.
+- USB: high speed, 480 Mb/s. `Connection::with_high_speed` makes an end capable
+  of it. `Transceiver::reset_send` of a host and `Transceiver::chirp` of a device
+  then agree on it during a reset, and `Transceiver::speed` says what the bus is
+  at. `packet::high_speed` has the symbols, and `Packet::from_bytes_at` takes the
+  packets of a speed.
+- Breaking: `usb::Speed` has `High`, `usb::packet::TokenPid` `Ping`, `DataPid`
+  `Data2` and `MData`, `HandshakePid` `Nyet`, and `PacketError` `HighSpeedEop`.
 
 ## 0.2.0
 

@@ -285,6 +285,8 @@ async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, to: (u8, u8)) {
                 TokenPid::Setup => setup(cx, bus).await,
                 TokenPid::Out => out(cx, bus, n).await,
                 TokenPid::In => r#in(cx, bus, n).await,
+                // Full speed has no PING.
+                TokenPid::Ping => Ok(()),
             }
         }
         Err(fault) => Err(fault),

@@ -161,7 +161,7 @@ impl Host {
     pub async fn sof(&mut self, frame: u16) {
         self.quiet().await;
         match self.speed {
-            Speed::Full => self.transceiver.send_next(&Packet::Sof { frame }).await,
+            Speed::Full | Speed::High => self.transceiver.send_next(&Packet::Sof { frame }).await,
             Speed::Low => self.transceiver.keep_alive_send().await,
         }
     }

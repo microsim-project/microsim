@@ -114,7 +114,7 @@ pub async fn wakes(cx: Cx<Regs>, wires: Wires) {
             return false;
         }
         let idle = match cx.regs(|regs| regs.host.speed) {
-            Some(Speed::Full) => [true, false],
+            Some(Speed::Full | Speed::High) => [true, false],
             Some(Speed::Low) => [false, true],
             None => [false, false],
         };
