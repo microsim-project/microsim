@@ -63,8 +63,11 @@ What changes for users of `microsim-stm32`.
 - Adds the STM32U599 and the STM32U5A9, in `stm32u599` and `stm32u5a9`, in all
   packages of the datasheets: the STM32U595 and STM32U5A5 with peripherals for a
   display. What the entries below say of the STM32U575 and STM32U585 holds for
-  them too. The LTDC, the DSI, the GPU2D with DCACHE2 and the GFXMMU are a
-  fault.
+  them too. The LTDC, the DSI and the GPU2D with DCACHE2 are a fault.
+- STM32U599 and STM32U5A9: the GFXMMU has a model, in `gfxmmu`: its four virtual
+  buffers, the look-up table and the interrupts, for the core, the DMA2D and the
+  other bus masters that reach it. Its cache is a fault where it would give
+  something else than the memory has.
 - STM32U599 and STM32U5A9: the HSPI has a model, in `octospi::hspi`. It is an
   OCTOSPI with data on up to 16 lines for the memories of AP Memory, a FIFO of 64
   bytes, and a CLK of up to 160 MHz, which may be the kernel clock itself. 16

@@ -2,11 +2,10 @@
 # 21.6.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
-# them.
+# ST's STM32U5A9.svd, with the manual's names.
 #
 # Not described: the look-up table from 0x1000 on, GFXMMU_LUTxL and GFXMMU_LUTxH
-# for 1024 lines.
+# for 1024 lines, which the model has.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]

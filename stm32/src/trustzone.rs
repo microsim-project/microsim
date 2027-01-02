@@ -46,7 +46,7 @@ use crate::gtzc::{self, Source};
 use crate::memory_map::{SRAM1_PAGE, SRAM1_PAGES, SRAM2_PAGE_1, sram3_pages, sram5_pages};
 use crate::ramcfg::access::{SRAM1, SRAM2, SRAM3, SRAM4, SRAM5, regions};
 use crate::ramcfg::ecc;
-use crate::{Context, Description, PeripheralDescription, Shared, backup_sram};
+use crate::{Context, Description, PeripheralDescription, Shared, backup_sram, gfxmmu};
 
 pub(crate) mod aware;
 
@@ -139,6 +139,9 @@ enum Policy {
     Securable(Source),
     /// The same, and it has a memory, which the GTZC protects too.
     WithMemory(Source),
+    /// The same, and it has the virtual buffers of the GFXMMU, which the TZSC
+    /// secures on their own.
+    WithBuffers(Source),
     /// It is the model of an SRAM, which the GTZC protects.
     Memory,
     /// It has rules for each of its bits: see [`aware`].
@@ -159,6 +162,7 @@ fn policy(peripheral: &PeripheralDescription, has_trustzone: bool) -> Policy {
     let securable = gtzc::securable(&peripheral.name);
     match peripheral.kind.as_str() {
         "octospi" | "hspi" => securable.map_or(Policy::Open, Policy::WithMemory),
+        "gfxmmu" => securable.map_or(Policy::Open, Policy::WithBuffers),
         "dlyb" if has_trustzone => Policy::Trusted,
         _ => securable.map_or(Policy::Open, Policy::Securable),
     }
@@ -207,7 +211,12 @@ impl Firewall {
                 }
                 Ok(passes)
             }
-            Policy::Securable(source) | Policy::WithMemory(source) => {
+            Policy::Securable(source)
+            | Policy::WithMemory(source)
+            | Policy::WithBuffers(source) => {
+                let is_buffer =
+                    matches!(self.policy, Policy::WithBuffers(_)) && gfxmmu::is_virtual(addr);
+                let source = if is_buffer { gtzc::GFXMMU_MEMORY } else { source };
                 let verdict = cx.shared::<Shared>().u5.gtzc.peripheral(source, rights);
                 Ok(gtzc::passes(verdict, source, cx))
             }

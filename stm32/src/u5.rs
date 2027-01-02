@@ -19,10 +19,10 @@ use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
-    dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, fsmc, gate, gpio, gtzc, hash, hsi, i2c,
-    icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, otg, pka, pwr, ramcfg, rcc,
-    reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf,
-    wwdg,
+    dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, fsmc, gate, gfxmmu, gpio, gtzc, hash, hsi,
+    i2c, icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, otg, pka, pwr, ramcfg,
+    rcc, reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb,
+    vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -192,6 +192,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "fdcan" => (fdcan::add, fdcan::REGISTERS),
         "fmac" => (fmac::add, fmac::REGISTERS),
         "fsmc" => (fsmc::add, fsmc::REGISTERS),
+        "gfxmmu" => (gfxmmu::add, gfxmmu::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "gtzc1_mpcbb" => (gtzc::mpcbb::add, gtzc::mpcbb::REGISTERS_1),
         "gtzc1_tzic" => (gtzc::tzic::add, gtzc::tzic::REGISTERS_1),

@@ -200,6 +200,8 @@ mod full_speed;
 pub mod g0;
 #[doc(hidden)]
 pub mod gate;
+#[cfg(feature = "stm32u5")]
+pub mod gfxmmu;
 #[doc(hidden)]
 pub mod gpio;
 #[doc(hidden)]

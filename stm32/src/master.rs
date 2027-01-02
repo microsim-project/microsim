@@ -1,5 +1,5 @@
 //! The accesses of a peripheral that is a master on the bus to the data
-//! memories: RM0456 rev 7 sections 2.1.6 and 2.1.10.
+//! memories: RM0456 rev 7 sections 2.1.6, 2.1.9 and 2.1.10.
 
 use std::ops::Range;
 
@@ -9,11 +9,11 @@ use microsim_core::peripheral::task::Cx;
 use crate::gtzc::Source;
 use crate::{Shared, trustzone};
 
-/// Where the bus of an SDMMC's IDMA or of the OTG_HS goes: "internal flash
-/// memory, internal SRAMs (SRAM1, SRAM2, SRAM3, SRAM5, and SRAM6) and external
-/// memories through FSMC, HSPI1, or OCTOSPIs".
+/// Where the bus of an SDMMC's IDMA, of the OTG_HS or of the GFXMMU goes:
+/// "internal flash memory, internal SRAMs (SRAM1, SRAM2, SRAM3, SRAM5, and
+/// SRAM6) and external memories through FSMC, HSPI1, or OCTOSPIs".
 const TARGETS: [Range<u32>; 3] =
-    [0x0800_0000..0x0A00_0000, 0x2000_0000..0x2800_0000, 0x6000_0000..0xB000_0000];
+    [0x0800_0000..0x0A00_0000, 0x2000_0000..0x2400_0000, 0x6000_0000..0xB000_0000];
 
 /// The address outside the secure aliases, which a chip with TrustZone on has.
 fn target_of<R: 'static>(address: u32, cx: &Cx<R>) -> u32 {

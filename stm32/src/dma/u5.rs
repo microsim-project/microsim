@@ -107,7 +107,8 @@ use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::exti_pin;
 use crate::trustzone::canonical;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc, u5,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc,
+    gfxmmu, u5,
 };
 
 mod arbiter;
@@ -631,6 +632,9 @@ async fn behaviour(cx: Cx<Regs>) {
             let Some(due) = due else { return };
             let Some(beat) = due else { continue };
             let answer = match beat.value {
+                // Section 2.1.5 does not have the GFXMMU among what its bus
+                // reaches.
+                _ if gfxmmu::is_virtual(canonical(beat.addr)) => Err(BusError { addr: beat.addr }),
                 None => cx.bus_read_as(beat.rights, beat.addr, beat.size).await,
                 Some(value) => {
                     cx.bus_write_as(beat.rights, beat.addr, beat.size, value).await.map(|()| 0)

@@ -83,7 +83,7 @@ const fn source(register: usize, bit: u32) -> Source {
 pub(crate) const FLASH_REGISTERS: Source = source(3, 1);
 pub(crate) const FLASH_MEMORY: Source = source(3, 2);
 /// The virtual buffers.
-const GFXMMU_MEMORY: Source = source(2, 24);
+pub(crate) const GFXMMU_MEMORY: Source = source(2, 24);
 const OCTOSPI1_MEMORY: Source = source(3, 16);
 /// For MPCWM2 and MPCWM3.
 const FSMC_MEMORY: Source = source(3, 17);
