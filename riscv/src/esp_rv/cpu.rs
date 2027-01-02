@@ -65,15 +65,14 @@ use crate::{Answer, Cycles, Progress, Size, alu};
 pub struct Config {
     /// The address of the first instruction after reset.
     pub reset_vector: u32,
-    /// The first and last address of the instruction bus, if data can be stored
-    /// on it as aligned words only. Another store there, or a misaligned load,
-    /// stops the run.
+    /// The first and last address of the instruction bus, if data on it takes
+    /// other cycles. See the module.
     ///
-    /// The ESP32-C3 has it so from 0x4000_0000 to 0x4FFF_FFFF (TRM 1.4, section
-    /// 3.3.1). The manual has loads only as aligned words too. But the
-    /// interrupt handler of esp-hal 1.3.0 loads a byte from the SRAM there each
-    /// time (`INTERRUPT_TO_PRIORITY`), and works on the chip.
-    // TODO: measure on hardware, also for stores and the flash.
+    /// The ESP32-C3 has it from 0x4000_0000 to 0x4FFF_FFFF (TRM 1.4, section
+    /// 3.3.1). The manual has the CPU access data there "only in 4-byte aligned
+    /// manner". On a chip of revision 0.4 loads and stores of each size work in
+    /// its SRAM at each address, and loads of a byte and a halfword in the
+    /// flash, so the core takes them.
     pub instruction_bus: Option<(u32, u32)>,
 }
 
@@ -665,7 +664,6 @@ impl Cpu {
         self.trigger_check(load.addr, load.size.bytes(), Access::Load)?;
         self.data_check(load.addr, load.size, Access::Load)
             .map_err(|addr| Trap::Exception(Exception::Load(addr)))?;
-        self.bus_check(load.addr, load.size, false)?;
         if load.is_split() {
             self.split_load = Some((load.addr & !3) + 4);
         }
@@ -730,7 +728,6 @@ impl Cpu {
         self.trigger_check(addr, size.bytes(), Access::Store)?;
         self.data_check(addr, size, Access::Store)
             .map_err(|addr| Trap::Exception(Exception::Store(addr)))?;
-        self.bus_check(addr, size, true)?;
         self.access_leaves(addr, 0);
         if addr.is_multiple_of(size.bytes()) {
             if let Answer::Io(io) = bus.write(addr, size, value, self.waited)? {
@@ -777,18 +774,6 @@ impl Cpu {
             return Err(second);
         }
         Ok(())
-    }
-
-    /// Stop at an access to data that the instruction bus does not take. See
-    /// [`Config::instruction_bus`].
-    fn bus_check(&self, addr: u32, size: Size, stores: bool) -> Result<(), ComponentFault> {
-        let Some((first, last)) = self.config.instruction_bus else { return Ok(()) };
-        let is_taken = addr.is_multiple_of(size.bytes()) && (size == Size::Word || !stores);
-        if !(first..=last).contains(&addr) || is_taken {
-            return Ok(());
-        }
-        let what = "a misaligned load, or a store of less than a word, on the instruction bus";
-        Err(ComponentFault::Unpredictable { pc: self.at, what })
     }
 
     /// Stop at a store right after a load that was split, if the load's second

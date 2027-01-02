@@ -532,28 +532,27 @@ fn an_edge_interrupt_is_cleared_in_the_controller() {
     assert_eq!(mcu.cpu.x(A2), 1);
 }
 
-/// ESP32-C3 TRM 1.4, section 3.3.1: "The CPU can also access data via the
-/// instruction bus, but only in 4-byte aligned manner." The interrupt handler
-/// of esp-hal 1.3.0 loads bytes there all the same, which works on the chip.
+/// ESP32-C3 TRM 1.4, section 3.3.1, has the CPU access data via the instruction
+/// bus "only in 4-byte aligned manner". On a chip of revision 0.4 loads and
+/// stores of each size and at each address work there, in its SRAM.
 #[test]
-fn the_instruction_bus_takes_aligned_loads_and_stores_of_words() {
-    let stored =
-        asm!("lui a0, 0x40380\nlui a1, 0x12345\nsw a1, 4(a0)\nlbu a2, 7(a0)\nlhu a3, 6(a0)\nj .");
-    let (mut mcu, _) = chip_with_matrix(stored);
+fn the_instruction_bus_takes_each_load_and_store() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+        lui a0, 0x40380
+        li a1, 0x44332211
+        sw a1, 1(a0)
+        sb a1, 6(a0)
+        sh a1, 7(a0)
+        lw a2, 2(a0)
+        lhu a3, 7(a0)
+        lbu a4, 4(a0)
+        j .
+        "
+    ));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!((mcu.cpu.x(A2), mcu.cpu.x(A3)), (0x12, 0x1234));
-    let others = [
-        asm!("lui a0, 0x40380\nlhu a1, 1(a0)"),
-        asm!("lui a0, 0x40380\nsh a1, 2(a0)"),
-        asm!("lui a0, 0x40380\nlw a1, 2(a0)"),
-        asm!("lui a0, 0x40380\nsb a1, 0(a0)"),
-        asm!("lui a0, 0x40380\nsw a1, 1(a0)"),
-    ];
-    let what = "a misaligned load, or a store of less than a word, on the instruction bus";
-    for elf in others {
-        let fault = ComponentFault::Unpredictable { pc: FLASH + 4, what };
-        assert_eq!(chip_with_matrix(elf).0.run(10), Err(in_u1(fault)));
-    }
+    let read = [A2, A3, A4].map(|n| mcu.cpu.x(n));
+    assert_eq!(read, [0x0044_3322, 0x2211, 0x44]);
 }
 
 #[test]

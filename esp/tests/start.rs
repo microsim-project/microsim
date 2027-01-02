@@ -64,21 +64,14 @@ fn sram_0_and_the_rtc_memory_have_their_sizes() {
     }
 }
 
-/// Section 3.3.1: "The CPU can also access data via the instruction bus, but
-/// only in 4-byte aligned manner."
+/// Section 3.3.1 has the CPU access data via the instruction bus "only in
+/// 4-byte aligned manner". On a chip of revision 0.4 a store of a byte works
+/// too.
 #[test]
-fn the_instruction_bus_takes_no_store_of_a_byte() {
-    let mut mcu = chip(iram!("lui a0, 0x40380\nlw a1, 0(a0)\nsb a1, 0(a0)"));
-    let Err(Fault::Component { fault: ComponentFault::Unpredictable { pc, .. }, .. }) =
-        mcu.run(100)
-    else {
-        panic!("the run stops");
-    };
-    assert_eq!(pc, IRAM + 6);
-    // The data bus has.
-    let mut mcu = chip(iram!("lui a0, 0x3FC80\nlbu a1, 1(a0)\nj .\n"));
+fn the_instruction_bus_takes_a_store_of_a_byte() {
+    let mut mcu = chip(iram!("lui a0, 0x40380\nli a1, 0x5A\nsb a1, 0x101(a0)\nj ."));
     assert_eq!(mcu.run(100), Ok(Stop::Deadline));
-    assert_eq!(mcu.cpu.x(A1), mcu.mem.peek(DRAM + 1, Size::Byte).unwrap());
+    assert_eq!(mcu.mem.peek(DRAM + 0x101, Size::Byte), Some(0x5A));
 }
 
 #[test]
