@@ -90,14 +90,17 @@ fn an_stm32_wired_by_pin_number_runs_its_firmware() {
 }
 
 /// The firmware toggles PA5 every 100 ms, as the STM32C031's does: see
-/// `f411_firmware` and `u545_firmware` of `microsim-stm32`.
+/// `f411_firmware` and `u545_firmware` of `microsim-stm32`. The STM32F411 boots
+/// from its main flash with BOOT0 low (RM0383 rev 4 table 2).
 #[test]
 fn an_stm32f411_and_an_stm32u545_built_by_name_run_their_firmware() {
     for (name, path) in [("STM32F411RET", "f411"), ("STM32U545RETQ", "u545")] {
         let (mut sim, rails, led) = board();
         let path = format!("stm32/tests/firmware/{path}/blink.elf");
+        let has_boot0 = name == "STM32F411RET";
         part(name)
             .and_then(|part| part.pad("PA5", led))
+            .and_then(|part| if has_boot0 { part.pad("BOOT0", rails.gnd) } else { Ok(part) })
             .and_then(|part| part.firmware(&firmware(&path)))
             .and_then(|part| part.rails(rails).build("U1", &mut sim))
             .unwrap_or_else(|error| panic!("{error}"));
@@ -108,13 +111,15 @@ fn an_stm32f411_and_an_stm32u545_built_by_name_run_their_firmware() {
 }
 
 /// `echo.elf` toggles PA5 every 100 ms too, and listens on USART2, whose line
-/// is idle when it is high.
+/// is idle when it is high. With BOOT0 low, the chip boots from its main flash
+/// (RM0316 rev 10 table 6).
 #[test]
 fn an_stm32f303_built_by_name_runs_its_firmware() {
     let (mut sim, rails, led) = board();
     part("STM32F303RET")
         .and_then(|part| part.pad("PA5", led))
         .and_then(|part| part.pad("PA3", rails.vcc))
+        .and_then(|part| part.pad("BOOT0", rails.gnd))
         .and_then(|part| part.firmware(&firmware("stm32/tests/firmware/f303/echo.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));

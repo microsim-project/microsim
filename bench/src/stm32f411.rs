@@ -25,7 +25,8 @@ pub const BENCHMARKS: &[Benchmark] = &[
 /// The arithmetic program, run to its end with `acr` in FLASH_ACR.
 fn arith(acr: u32) -> Run {
     let config = Config::new(device()).skip_start_up();
-    let mut mcu = Standalone::new(config).unwrap();
+    let mcu = Standalone::wired(config, |_, rails, chip| chip.pad("BOOT0", rails.gnd));
+    let mut mcu = mcu.unwrap();
     let elf = firmware("arm/tests/firmware/arith-m4f-O2.elf");
     mcu.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     mcu.write(ACR, Size::Word, acr).unwrap();
