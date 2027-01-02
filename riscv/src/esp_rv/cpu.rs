@@ -31,8 +31,8 @@
 //! | Instruction | Cycles |
 //! |---|---|
 //! | Loads and stores | 1, or 2 if they cross a boundary between words |
-//! | JAL | 2 |
-//! | JALR and a branch that is taken | 3 |
+//! | JAL and JALR | 2 |
+//! | A branch that is taken | 3 |
 //! | MULH, MULHSU, MULHU | 5 |
 //! | DIV, DIVU, REM, REMU | 3, and 1 for each leading zero of the divisor's magnitude |
 //! | FENCE, FENCE.I | 4 |
@@ -41,11 +41,12 @@
 //! | All others | 1 |
 //!
 //! One more passes before an instruction that uses what the one before it
-//! loaded, and before one that is jumped to if it has 32 bits and crosses a
-//! boundary between words. After a load or store on the instruction bus two
-//! more pass, if no other comes right after it, as the next instructions are
-//! fetched over that bus. Eight in a row took four cycles more than that on the
-//! chip, for which there is no rule here.
+//! loaded, before a JALR to an address that the one before it computed, and
+//! before one that is jumped to if it has 32 bits and crosses a boundary
+//! between words. After a load or store on the instruction bus two more pass,
+//! if no other comes right after it, as the next instructions are fetched over
+//! that bus. Eight in a row took four cycles more than that on the chip, for
+//! which there is no rule here.
 //!
 //! A load or store leaves the core for its memory stage, which keeps it for as
 //! long as the [`Bus`] says: see [`Bus::occupancy`]. The next instruction can
@@ -201,9 +202,10 @@ enum Before {
 
 /// The cycles of most instructions, and of a load or store.
 const BASE: Cycles = 1;
-const JAL: Cycles = 2;
-/// The cycles of JALR, and of a branch that is taken.
-const JUMP: Cycles = 3;
+/// The cycles of JAL, and of JALR.
+const JUMP: Cycles = 2;
+/// The cycles of a branch that is taken.
+const BRANCH: Cycles = 3;
 const MULH: Cycles = 5;
 const FENCE: Cycles = 4;
 /// The cycles of WFI without the time asleep, which mpccr does not count. Which
@@ -250,6 +252,8 @@ pub struct Cpu {
     is_user: bool,
     /// What the next instruction can have to wait for.
     before: Before,
+    /// The register that the last instruction computed, or x0.
+    computed: usize,
     /// The cycle at which the memory stage is free of the last instruction, and
     /// of the one before that, for which the next one waits.
     free: u64,
@@ -285,6 +289,7 @@ impl Cpu {
             asleep: None,
             is_user: false,
             before: Before::Nothing,
+            computed: 0,
             free: 0,
             free_before: 0,
             store_end: 0,
@@ -365,7 +370,7 @@ impl Cpu {
     /// The cycles that the jump to itself which was just executed takes each
     /// time.
     pub(super) fn spin_period(&self) -> Cycles {
-        JAL + Cycles::from(self.crosses_words())
+        JUMP + Cycles::from(self.crosses_words())
     }
 
     /// Go round a jump to itself, of `period` cycles each time, until `cycle`.
@@ -595,8 +600,10 @@ impl Cpu {
             fetched
         };
         let before = std::mem::replace(&mut self.before, Before::Nothing);
+        let computed = std::mem::take(&mut self.computed);
         self.waited = self.wait_of(before, op);
         self.free_before = self.free;
+        let base = rs1(op);
         let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
         let result = match op & 0x7F {
             opcode::LUI => imm_u(op),
@@ -604,19 +611,21 @@ impl Cpu {
             opcode::JAL => {
                 self.set_x(rd, self.pc);
                 self.pc = self.at.wrapping_add(imm_j(op));
-                return Ok(self.finish_jump(JAL, counter::JMP_UNCOND));
+                return Ok(self.finish_jump(JUMP, counter::JMP_UNCOND));
             }
             opcode::JALR if funct3(op) == 0 => {
+                let waits = base != 0 && base == computed;
                 self.set_x(rd, self.pc);
                 self.pc = rs1.wrapping_add(imm_i(op)) & !1;
-                return Ok(self.finish_jump(JUMP, counter::JMP_UNCOND));
+                let cycles = JUMP + Cycles::from(waits);
+                return Ok(self.finish_jump(cycles, counter::JMP_UNCOND));
             }
             opcode::BRANCH => {
                 let Some(is_taken) = alu::branch_taken(op, rs1, rs2) else { return Err(illegal) };
                 if is_taken {
                     self.pc = self.at.wrapping_add(imm_b(op));
                     let events = counter::BRANCH | counter::BRANCH_TAKEN;
-                    return Ok(self.finish_jump(JUMP, events));
+                    return Ok(self.finish_jump(BRANCH, events));
                 }
                 return Ok(self.finish(BASE, counter::BRANCH));
             }
@@ -652,6 +661,7 @@ impl Cpu {
             _ => return Err(illegal),
         };
         self.set_x(rd, result);
+        self.computed = rd;
         Ok(self.finish(BASE, 0))
     }
 
@@ -861,6 +871,7 @@ impl Cpu {
         self.is_user = false;
         self.split_load = None;
         self.before = Before::Jump;
+        self.computed = 0;
         self.waited = 0;
         self.pc = self.csrs.mtvec + 4 * id;
     }

@@ -261,6 +261,24 @@ fn an_instruction_waits_for_what_the_one_before_it_loads() {
     assert_cycles(elf, &[1, 1, 2, 1, 1, 1, 1, 4, 1, 1]);
 }
 
+/// Measured as AUIPC and a JALR from what it has, four cycles, and as a JALR
+/// from a register set before to a RET, four too.
+#[test]
+fn a_jalr_waits_for_an_address_that_was_just_computed() {
+    let elf = asm!(
+        "
+        auipc a3, 0
+        jalr t0, 8(a3)
+        addi a3, a3, 20
+        nop
+        jalr a3
+        j .
+        ret
+        "
+    );
+    assert_cycles(elf, &[1, 3, 1, 1, 2, 2]);
+}
+
 /// The NOP of 32 bits is at 6, and no other is in two words.
 #[test]
 fn a_jump_to_an_instruction_in_two_words_costs_one_more() {
