@@ -16,9 +16,9 @@ What changes for users of `microsim-core`.
   which a part of a memory loses its supply, `Hide`, with which pages of a
   flash cannot be read for a while, and `WaitStates`, with which it sets the wait
   states of one.
-- `chip::layout::Layout::wait_states` has a memory answer the core after wait
+- `chip::layout::Layout::wait_states` has memories answer the core after wait
   states, as a `chip::wait_states::WaitStates` says. Only the ARMv7-M cores of
-  `microsim-arm` wait for it.
+  `microsim-arm` wait for them.
 - `layout::Builder::claim_part` and `AddressMap::claim_part` give a peripheral
   addresses as a part with a name of its own, which the fault of an access there
   has.

@@ -109,7 +109,7 @@ What changes for users of `microsim-arm`.
   a single store of 2 cycles or more, and a store with a register offset holds up
   no access to another bus, as on an STM32F411RET6.
 - ISB takes 3 cycles on an ARMv7-M core, as on an STM32F411RET6. It took 2.
-- `Layout::wait_states` has a memory answer an ARMv7-M core after wait states, as
+- `Layout::wait_states` has memories answer an ARMv7-M core after wait states, as
   a `wait_states::WaitStates` says, and `bare::Memory::wait_states` does so on
   the bare machine. The core then models its fetches, which run ahead of the
   instructions.

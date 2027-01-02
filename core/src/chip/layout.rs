@@ -252,8 +252,8 @@ pub struct Memory {
     /// exclusive monitor, and whether any has.
     reservations: [Option<(u32, u32)>; CORES],
     is_reserved: bool,
-    /// The region with wait states, if one has them.
-    waits: Option<(usize, Box<dyn WaitStates>)>,
+    /// The regions with wait states, if any has them, and when they answer.
+    waits: Option<(Vec<usize>, Box<dyn WaitStates>)>,
     /// The cores that have lost theirs to a bus master since the chip last
     /// asked.
     reservations_lost: [bool; CORES],
@@ -535,7 +535,7 @@ impl Memory {
         Ok(())
     }
 
-    /// The model of the region with wait states, if one has them: see
+    /// The model of the regions with wait states, if any has them: see
     /// [`Layout::wait_states`].
     pub fn wait_states(&mut self) -> Option<&mut dyn WaitStates> {
         match &mut self.waits {
@@ -544,10 +544,10 @@ impl Memory {
         }
     }
 
-    /// Whether `addr` is in that region.
+    /// Whether `addr` is in one of those regions.
     pub fn has_wait_states(&self, addr: u32) -> bool {
-        self.waits.as_ref().is_some_and(|&(waiting, _)| {
-            self.locate(addr, Size::Byte).is_some_and(|(region, _)| region == waiting)
+        self.waits.as_ref().is_some_and(|(waiting, _)| {
+            self.locate(addr, Size::Byte).is_some_and(|(region, _)| waiting.contains(&region))
         })
     }
 
@@ -670,7 +670,7 @@ impl super::Memory for Memory {
             }
             MemoryRequest::WaitStates { addr, control } => {
                 let region = self.region_at(addr)?;
-                let waits = self.waits.as_mut().filter(|&&mut (waiting, _)| waiting == region);
+                let waits = self.waits.as_mut().filter(|(waiting, _)| waiting.contains(&region));
                 let (_, waits) = waits.ok_or(ComponentFault::BadDataAddress { addr })?;
                 waits.control(control);
                 return Ok(());
@@ -886,12 +886,13 @@ impl Layout {
         self
     }
 
-    /// Have the region called `name` answer the core as `waits` says, and not
+    /// Have the regions called `names` answer the core as `waits` says, and not
     /// in the cycle after it asks. [`MemoryRequest::WaitStates`] sets how many
-    /// wait states it has. Only an ARMv7-M core waits for it, and no bus master
-    /// does. Only one region has wait states.
-    pub fn wait_states(&mut self, name: &str, waits: impl WaitStates + 'static) -> &mut Self {
-        self.mem.waits = Some((self.region(name), Box::new(waits)));
+    /// wait states they have. Only an ARMv7-M core waits for them, and no bus
+    /// master does. A later call replaces an earlier one.
+    pub fn wait_states(&mut self, names: &[&str], waits: impl WaitStates + 'static) -> &mut Self {
+        let regions = names.iter().map(|name| self.region(name)).collect();
+        self.mem.waits = Some((regions, Box::new(waits)));
         self
     }
 

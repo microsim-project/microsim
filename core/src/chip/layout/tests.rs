@@ -4,6 +4,7 @@
 use super::*;
 use crate::PeripheralFault;
 use crate::chip::Memory as _;
+use crate::chip::wait_states::DataRead;
 use crate::peripheral::{BusCx, MemoryMapped};
 
 const FLASH: u32 = 0x0800_0000;
@@ -408,4 +409,42 @@ fn each_core_has_a_reservation_of_its_own() {
     assert_eq!([0, 1].map(|core| mem.has_reservation(core)), [false, true]);
     mem.reservation_set(1, None);
     assert!(!mem.has_reservation(1));
+}
+
+/// A model that has the cycles of a fetch set.
+struct Waits(u32);
+
+impl WaitStates for Waits {
+    fn control(&mut self, control: u32) {
+        self.0 = control;
+    }
+
+    fn fetch(&mut self, _: u32, at: i64, _: i64) -> i64 {
+        at + i64::from(self.0)
+    }
+
+    fn read(&mut self, _: u32, at: i64) -> DataRead {
+        DataRead { arrives: at + 1, delays_fetch: 0 }
+    }
+
+    fn misses(&self, _: u32) -> bool {
+        true
+    }
+}
+
+#[test]
+fn several_memories_share_a_model_of_their_wait_states() {
+    let mut builder = builder();
+    builder.memory("other", 0x1000_0000, 16, true, 0);
+    builder.wait_states(&["flash", "ram"], Waits(1));
+    let mut mem = memory(builder);
+    let waiting = [FLASH, 0, RAM, 0x1000_0000].map(|addr| mem.has_wait_states(addr));
+    assert_eq!(waiting, [true, true, true, false]);
+    for (addr, control) in [(FLASH, 3), (RAM, 5)] {
+        mem.request(MemoryRequest::WaitStates { addr, control }).unwrap();
+        assert_eq!(mem.wait_states().unwrap().fetch(0, 10, 10), 10 + i64::from(control));
+    }
+    let request = MemoryRequest::WaitStates { addr: 0x1000_0000, control: 1 };
+    let fault = ComponentFault::BadDataAddress { addr: 0x1000_0000 };
+    assert_eq!(mem.request(request), Err(fault));
 }

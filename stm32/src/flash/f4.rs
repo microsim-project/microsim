@@ -245,7 +245,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let peripheral = Async::new(regs, behaviour);
     let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
     cx.builder.programs(id, "flash");
-    cx.builder.wait_states("flash", art::Accelerator::default());
+    cx.builder.wait_states(&["flash"], art::Accelerator::default());
     cx.builder.claim(id, OTP, OTP + (OTP_SIZE as u32 - 1));
     cx.builder.claim(id, OPTION_BYTES, OPTION_BYTES + 15);
 }
