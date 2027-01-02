@@ -630,8 +630,8 @@ impl Regs {
                     channel.flags |= ACK;
                     channel.pid ^= DATA1;
                 }
-                let toggle = pid == DATA1;
-                self.receive.push(Entry { toggle, data, ..Entry::of(Status::Data, n) });
+                let pid = crate::full_speed::pid(pid == DATA1);
+                self.receive.push(Entry { pid, data, ..Entry::of(Status::Data, n) });
                 if is_short || channel.packets == 0 {
                     channel.is_over = true;
                     self.receive.push(Entry::of(Status::DataDone, n));

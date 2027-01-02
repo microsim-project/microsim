@@ -3,10 +3,11 @@
 //!
 //! The test reads and writes registers as a debugger would, while the core
 //! sleeps. SYSCLK is the HSI16, and the OTG has the HSI48. Those of the OTG_HS
-//! are in `hs`.
+//! are in `hs`, and as a device at high speed in `high_speed`.
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::Electrical;
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::usb::Host;
@@ -24,6 +25,7 @@ use crate::stm32u585::{Config, Param, Standalone, device};
 mod clocks;
 mod control;
 mod errata;
+mod high_speed;
 mod host;
 mod hs;
 mod isochronous;
@@ -127,10 +129,18 @@ impl Bench {
     }
 
     /// The bench of `mcu` as it is.
-    fn around(mut mcu: Standalone) -> Bench {
+    fn around(mcu: Standalone) -> Bench {
+        Bench::around_with(mcu, Host::new)
+    }
+
+    /// The same with the host that `host` adds.
+    fn around_with(
+        mut mcu: Standalone,
+        host: impl FnOnce(&mut Builder, Pins, &'static str) -> Host,
+    ) -> Bench {
         let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
         let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
-        let host = Host::new(&mut j1, pins, "a USB host");
+        let host = host(&mut j1, pins, "a USB host");
         Bench { mcu, host }
     }
 

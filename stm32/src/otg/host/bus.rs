@@ -120,7 +120,8 @@ impl Regs {
 
 /// Talk to the device at `speed`. Returns if a reset finds it gone.
 async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
-    let mut bus = Transceiver::connect(cx, phy.connection.with_speed(speed), Role::Host);
+    let mut bus =
+        Transceiver::connect(cx, phy.connection.without_high_speed().with_speed(speed), Role::Host);
     loop {
         let written = cx.written();
         let now = Context::now(&cx);

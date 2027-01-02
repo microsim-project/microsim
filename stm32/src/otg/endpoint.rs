@@ -24,6 +24,9 @@ pub const MPSIZ: u32 = 0x7FF;
 /// EPTYP of an isochronous endpoint.
 pub const ISOCHRONOUS: u32 = 0b01 << 18;
 
+/// That of an interrupt endpoint.
+const INTERRUPT: u32 = 0b11 << 18;
+
 // OTG_DIEPINTx and OTG_DOEPINTx, whose masks have the same places.
 pub const XFRC: u32 = 1 << 0;
 pub const EPDISD: u32 = 1 << 1;
@@ -39,6 +42,8 @@ pub const B2BSTUP: u32 = 1 << 6;
 pub const TXFE: u32 = 1 << 7;
 pub const BERR: u32 = 1 << 12;
 pub const NAK: u32 = 1 << 13;
+/// Of an OUT endpoint of the OTG_HS.
+pub const NYET: u32 = 1 << 14;
 
 /// The way of its data, from the host's point of view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +84,9 @@ pub struct Endpoint {
     /// Its transfer is over by a SETUP or a reset of the USB, which do not
     /// clear EPENA: see the docs of [`otg`](super).
     pub is_stale: bool,
+    /// The frame that a part of its isochronous transfer has gone in, which the
+    /// rest has to be in too.
+    pub part_in: Option<u16>,
     /// The cycle at which it was enabled.
     pub enabled_at: u64,
 }
@@ -86,6 +94,10 @@ pub struct Endpoint {
 impl Endpoint {
     pub fn is_isochronous(&self) -> bool {
         self.config & EPTYP == ISOCHRONOUS
+    }
+
+    pub fn is_interrupt(&self) -> bool {
+        self.config & EPTYP == INTERRUPT
     }
 
     /// The maximum packet size in bytes, for endpoint `n`.
@@ -121,6 +133,7 @@ impl Endpoint {
         self.count = value >> 29 & counts;
         self.packets = value >> 19 & packets;
         self.bytes = value & bytes;
+        self.part_in = None;
         if let Some(fifo) = fifo
             && self.is_enabled
             && !self.is_stale
@@ -133,7 +146,7 @@ impl Endpoint {
 
     /// Whether the transfer of an isochronous endpoint is for frame `number`.
     pub fn is_for_frame(&self, number: u16) -> bool {
-        self.odd != number.is_multiple_of(2)
+        self.odd != number.is_multiple_of(2) && self.part_in.is_none_or(|part| part == number)
     }
 
     /// Whether it depends on the core if an OUT endpoint takes a packet: see
@@ -145,7 +158,7 @@ impl Endpoint {
     /// End its transfer, and say why by `flag`.
     pub fn finish(&mut self, flag: u32) {
         (self.is_enabled, self.is_disabling) = (false, false);
-        (self.is_stale, self.sends_empty) = (false, false);
+        (self.is_stale, self.sends_empty, self.part_in) = (false, false, None);
         self.flags |= flag;
     }
 }

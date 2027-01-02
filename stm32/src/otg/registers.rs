@@ -3,6 +3,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::Level;
+use microsim_proto::usb::TestMode;
 
 use super::endpoint::{
     CNAK, EPDIS, EPDISD, EPENA, EPTYP, Endpoint, INEPNE, MPSIZ, SET_EVEN, SET_ODD, SNAK, SNPM,
@@ -195,7 +196,7 @@ pub const CGONAK: u32 = 1 << 10;
 pub const SGONAK: u32 = 1 << 9;
 pub const CGINAK: u32 = 1 << 8;
 pub const SGINAK: u32 = 1 << 7;
-const TCTL: u32 = 0b111 << 4;
+pub const TCTL: u32 = 0b111 << 4;
 pub const GONSTS: u32 = 1 << 3;
 pub const GINSTS: u32 = 1 << 2;
 pub const SDIS: u32 = 1 << 1;
@@ -563,7 +564,8 @@ impl Regs {
         let [dp, dm] = self.wires.phy.connection.levels(cx.nets, cx.time());
         let suspended = if self.bus.quiet == Quiet::Suspended { SUSPSTS } else { 0 };
         let frame = u32::from(self.bus.frame) << 8;
-        let speed = self.variant.full_speed << ENUMSPD_SHIFT;
+        // 00 is high speed.
+        let speed = if self.bus.is_high { 0 } else { self.variant.full_speed << ENUMSPD_SHIFT };
         // Section 72.15.35: bit 23 for D+, and bit 22 for D-.
         line(dp, 1 << 23) | line(dm, 1 << 22) | frame | speed | suspended
     }
@@ -713,6 +715,9 @@ impl Regs {
     fn dcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let known = self.known(ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG, PERSCHIVL);
         known_check(value, known, "a reserved bit of OTG_DCFG")?;
+        if self.variant.is_hs && self.is_attached && (self.dcfg ^ value) & DSPD != 0 {
+            return undefined("DSPD of OTG_DCFG changed while the OTG_HS is attached");
+        }
         self.dcfg = value;
         self.bus.is_address_stale = false;
         if !self.bus.is_in_control || value & DAD == 0 {
@@ -822,8 +827,31 @@ impl Regs {
         Ok(())
     }
 
+    /// Check TCTL in a `value` for OTG_DCTL. A device leaves a test mode only
+    /// with its power (USB 2.0 section 7.1.20), or here with a detach.
+    fn test_check(&self, value: u32) -> Result<(), PeripheralFault> {
+        let (old, new) = (self.dctl & TCTL, value & TCTL);
+        if new == old {
+            return Ok(());
+        }
+        if !self.variant.is_hs {
+            return unmodelled("a test mode of the OTG (TCTL of OTG_DCTL)");
+        }
+        if old != 0 && self.is_attached && value & SDIS == 0 {
+            return undefined("a test mode of the OTG_HS (TCTL of OTG_DCTL) left while attached");
+        }
+        if new != 0 && test_mode(new).is_none() {
+            return unmodelled("Test_Force_Enable of the OTG_HS, or a reserved TCTL of OTG_DCTL");
+        }
+        if new != 0 && !self.is_at_high_speed() {
+            return undefined("a test mode (TCTL of OTG_DCTL) on a bus that is not at high speed");
+        }
+        Ok(())
+    }
+
     /// CSRST of OTG_GRSTCTL.
     fn soft_reset(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.test_check(self.dctl & SDIS)?;
         self.gotgctl = 0;
         self.gotgint = 0;
         self.gahbcfg = 0;
@@ -852,8 +880,16 @@ impl Regs {
         };
         self.host = self.host.reset(self.variant);
         (self.host.is_on, self.host.mode_due) = (is_host, mode_due);
-        let (heard, is_resetting) = (cx.time(), self.bus.is_resetting);
-        self.bus = super::BusState { heard, is_resetting, ..super::BusState::default() };
+        let super::BusState { is_resetting, is_high, is_reverted, .. } = self.bus;
+        let heard = cx.time();
+        // The PHY stays as it is.
+        self.bus = super::BusState {
+            heard,
+            is_resetting,
+            is_high,
+            is_reverted,
+            ..super::BusState::default()
+        };
         self.vbus_follow(cx)
     }
 
@@ -868,14 +904,12 @@ impl Regs {
     }
 
     fn dctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & TCTL != 0 {
-            return unmodelled("a test mode of the OTG (TCTL of OTG_DCTL)");
-        }
+        self.test_check(value)?;
         if value & DSBESLRJCT != 0 {
             return unmodelled("link power management of the OTG (DSBESLRJCT of OTG_DCTL)");
         }
         let naks = CGONAK | SGONAK | CGINAK | SGINAK | GONSTS | GINSTS;
-        known_check(value, POPRGDNE | naks | SDIS | RWUSIG, "a reserved bit of OTG_DCTL")?;
+        known_check(value, POPRGDNE | naks | SDIS | RWUSIG | TCTL, "a reserved bit of OTG_DCTL")?;
         if value & CGINAK != 0 {
             self.naks_in = false;
         }
@@ -889,7 +923,7 @@ impl Regs {
             self.naks_out = true;
             self.receive.push(Entry::of(Status::GlobalNak, 0));
         }
-        let old = std::mem::replace(&mut self.dctl, value & (POPRGDNE | SDIS | RWUSIG));
+        let old = std::mem::replace(&mut self.dctl, value & (POPRGDNE | SDIS | RWUSIG | TCTL));
         if value & !old & RWUSIG != 0 {
             if !self.is_attached || !self.is_suspended() {
                 return undefined("RWUSIG of OTG_DCTL on a device that is not suspended");
@@ -1031,8 +1065,8 @@ impl Regs {
         if n != 0 && it.config & EPTYP == 0 {
             return unmodelled("a control endpoint of the OTG other than endpoint 0");
         }
-        if it.is_isochronous() && (it.packets > 1 || way == Way::In && it.count > 1) {
-            return unmodelled("more than one isochronous packet in a transfer of the OTG");
+        if it.is_isochronous() {
+            self.isochronous_check(way, &it)?;
         }
         fifo::receive_check(&self.receive, self.variant.words)?;
         if way == Way::In {
@@ -1050,6 +1084,24 @@ impl Regs {
         (endpoint.is_enabled, endpoint.is_stale) = (true, false);
         endpoint.sends_empty = way == Way::In && it.bytes == 0;
         (endpoint.room, endpoint.enabled_at) = (it.bytes, cycle);
+        Ok(())
+    }
+
+    /// Check the packets of an isochronous transfer, which has one, or at high
+    /// speed up to three in a microframe. "The application can only schedule
+    /// data transfers one frame at a time" and "PKTCNT = MCNT" (RM0456 rev 7
+    /// section 73.15.6).
+    fn isochronous_check(&self, way: Way, it: &Endpoint) -> Result<(), PeripheralFault> {
+        let count = if way == Way::In { it.count.max(1) } else { it.packets };
+        if !self.bus.is_high && (it.packets > 1 || count > 1) {
+            return unmodelled("more than one isochronous packet in a transfer of the OTG");
+        }
+        if it.packets > 3 {
+            return undefined("more isochronous packets in a transfer than in a microframe");
+        }
+        if it.packets != count {
+            return undefined("an isochronous transfer whose PKTCNT is not its MCNT");
+        }
         Ok(())
     }
 
@@ -1094,5 +1146,16 @@ impl Regs {
             endpoint.finish(EPDISD);
         }
         Ok(())
+    }
+}
+
+/// The test mode that TCTL of OTG_DCTL is.
+pub fn test_mode(dctl: u32) -> Option<TestMode> {
+    match (dctl & TCTL) >> TCTL.trailing_zeros() {
+        0b001 => Some(TestMode::J),
+        0b010 => Some(TestMode::K),
+        0b011 => Some(TestMode::Se0Nak),
+        0b100 => Some(TestMode::Packet),
+        _ => None,
     }
 }

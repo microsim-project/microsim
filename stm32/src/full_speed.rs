@@ -1,4 +1,4 @@
-//! What the USB peripherals of the STM32U5 series have in common at full speed:
+//! What the USB peripherals of the STM32U5 series have in common:
 //! the transceiver on D+ and D-, which are PA12 and PA11, its clock and its
 //! supply, and the packets that it sends and receives. They are the USB, the
 //! OTG_FS and the OTG_HS, whose transceiver is a PHY with a PLL of its own.
@@ -15,8 +15,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
-use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError};
-use microsim_proto::usb::{BIT_RATE, Connection, Event, Pins, Transceiver};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, Pid};
+use microsim_proto::usb::{Connection, Event, HIGH_SPEED_BIT_RATE, Pins, Transceiver};
 
 use crate::pwr::u5::USV_SET;
 use crate::pwr::u5::usb::phy_check;
@@ -33,7 +33,11 @@ const PADS: [&str; 2] = ["PA12", "PA11"];
 /// Section 71.4.3: "USB_ker_ck (48 MHz) for the main protocol logic".
 pub const CLOCK_HZ: u64 = 48_000_000;
 
-/// The clock's edges in a millisecond.
+/// The clock of the OTG_HS, from the PLL of its PHY: the bits of high speed,
+/// of which those of full speed are a multiple.
+const HIGH_SPEED_CLOCK_HZ: u64 = HIGH_SPEED_BIT_RATE;
+
+/// The edges of the 48 MHz clock in a millisecond.
 const EDGES: u64 = CLOCK_HZ / 1000;
 
 /// How far from that they may be for the device to answer: USB 2.0 section
@@ -68,13 +72,6 @@ const LEAST_VDDUSB_HS: Voltage = Voltage::from_mv(3000);
 /// How far the reference clock of that PHY may be from what it expects, in a
 /// millisecond: RM0456 rev 7 section 11.4.19, "with an accuracy of ± 400 ppm".
 const REFERENCE: Time = Time::from_ns(400);
-
-/// The PIDs of data with their check fields (USB 2.0 section 8.3.1, table 8-1).
-const DATA0: u8 = 0xC3;
-const DATA1: u8 = 0x4B;
-
-/// The least time between two packets (USB 2.0 section 7.1.18.1).
-const GAP: Time = Time::from_ps(2 * (1_000_000_000_000 / BIT_RATE) + 1);
 
 pub type Bus<R> = Transceiver<Cx<R>>;
 pub type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -121,15 +118,29 @@ impl Phy {
     fn with(kind: Kind, clock: &str, noe: Option<DriverId>, cx: &mut Context) -> Phy {
         let [dp, dm] = PADS.map(|pad| cx.pin(pad));
         let pins = Pins { dp, dm };
+        let connection = Connection::new(cx.sim, pins, "the USB device");
+        let pull_up = cx.sim.driver_add(dp, PULL_UP);
+        let connection = match kind {
+            Kind::FullSpeed => connection,
+            Kind::HighSpeed(_) => connection.with_high_speed(cx.sim, Some(pull_up)),
+        };
         Phy {
             pins,
-            connection: Connection::new(cx.sim, pins, "the USB device"),
-            pull_up: cx.sim.driver_add(dp, PULL_UP),
+            connection,
+            pull_up,
             clock: cx.signal(clock),
             kind,
             usv: cx.signal(USV_SET),
             supply: cx.sim.rails(cx.sim.component()).map(|rails| (rails.vcc, rails.gnd)),
             noe,
+        }
+    }
+
+    /// The clock that the protocol runs on, in hertz.
+    fn protocol_hz(&self) -> u64 {
+        match self.kind {
+            Kind::FullSpeed => CLOCK_HZ,
+            Kind::HighSpeed(_) => HIGH_SPEED_CLOCK_HZ,
         }
     }
 
@@ -246,13 +257,13 @@ impl Phy {
         Err(PeripheralFault::Undefined { what })
     }
 
-    /// The levels of D+ and D-, as the receivers see them.
+    /// The levels of D+ and D-, as the receivers of full speed see them.
     pub fn levels<R>(&self, cx: Cx<R>) -> [Level; 2] {
         let now = time(cx);
         cx.nets(|nets, _| self.connection.levels(nets, now))
     }
 
-    /// Whether the bus is idle, at J.
+    /// Whether the bus is idle at full speed, at J.
     pub fn is_idle<R>(&self, cx: Cx<R>) -> bool {
         let [dp, dm] = self.levels(cx);
         dp == Level::High && dm != Level::High
@@ -282,9 +293,9 @@ pub struct KernelClock {
 }
 
 impl KernelClock {
-    /// The clock of a peripheral, which does not run yet.
-    pub fn add(description: &PeripheralDescription, cx: &mut Context) -> KernelClock {
-        KernelClock { place: cx.own_clock(&description.name, CLOCK_HZ), runs: false }
+    /// The clock of a peripheral with `phy`, which does not run yet.
+    pub fn add(description: &PeripheralDescription, phy: &Phy, cx: &mut Context) -> KernelClock {
+        KernelClock { place: cx.own_clock(&description.name, phy.protocol_hz()), runs: false }
     }
 
     /// Start or stop the clock as RCC gives `phy` one, or say what is wrong
@@ -295,7 +306,8 @@ impl KernelClock {
             match first {
                 Ok(first) => {
                     let domain = cx.shared::<Shared>().own_clocks[self.place];
-                    cx.oscillator_switch(domain, OscillatorSource::Own { hz: CLOCK_HZ, first });
+                    let hz = phy.protocol_hz();
+                    cx.oscillator_switch(domain, OscillatorSource::Own { hz, first });
                 }
                 Err(_) => self.stop(cx),
             }
@@ -398,23 +410,30 @@ pub async fn response_receive<R>(
         Some(Err(_)) => return Ok(Response::Broken),
         Some(Ok(bytes)) => bytes,
     };
-    match Packet::from_bytes(&bytes) {
+    match Packet::from_bytes_at(bus.speed(), &bytes) {
         Ok(Packet::Data { pid, data }) => {
             Ok(Response::Data(Data { pid, bytes: data, is_intact: true }))
         }
         Ok(packet) => Ok(Response::Other(packet)),
         Err(PacketError::Unmodelled(what)) => Err(PeripheralFault::Unmodelled { what }),
-        Err(PacketError::Crc) if matches!(bytes[0], DATA0 | DATA1) => {
-            report(cx, phy, PacketError::Crc.describe());
-            let pid = pid(bytes[0] == DATA1);
-            let bytes = bytes[1..bytes.len() - 2].to_vec();
-            Ok(Response::Data(Data { pid, bytes, is_intact: false }))
-        }
         Err(other) => {
             report(cx, phy, other.describe());
-            Ok(Response::Broken)
+            let pid = data_pid(bytes[0]).filter(|_| other == PacketError::Crc);
+            let data = |pid| {
+                let bytes = bytes[1..bytes.len() - 2].to_vec();
+                Response::Data(Data { pid, bytes, is_intact: false })
+            };
+            Ok(pid.map_or(Response::Broken, data))
         }
     }
+}
+
+/// The PID that `byte` is with its check field, if it is one of data (USB 2.0
+/// section 8.3.1, table 8-1).
+fn data_pid(byte: u8) -> Option<DataPid> {
+    let pid = Pid::from_byte(byte).ok()?;
+    let all = [DataPid::Data0, DataPid::Data1, DataPid::Data2, DataPid::MData];
+    all.into_iter().find(|data| data.pid() == pid)
 }
 
 /// Take the data packet that follows a token, if there is one without an error
@@ -445,9 +464,7 @@ pub async fn handshake<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, pid: Handshake
 
 /// Send a packet, with NOE low.
 pub async fn send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, packet: &Packet) {
-    if let Some(end) = bus.last_end() {
-        microsim_proto::Context::until(&cx, end + GAP).await;
-    }
+    microsim_proto::Context::until(&cx, bus.next_start()).await;
     phy.noe_drive(cx, Drive::Low);
     bus.send(packet).await;
     phy.noe_drive(cx, Drive::High);

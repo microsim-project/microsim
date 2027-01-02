@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use microsim_core::PeripheralFault;
+use microsim_proto::usb::packet::DataPid;
 
 /// The least size of a FIFO in words, by OTG_GRXFSIZ and OTG_DIEPTXFx.
 const LEAST: u32 = 16;
@@ -42,13 +43,23 @@ pub enum Status {
     Halted = 0b0111,
 }
 
+/// DPID of OTG_GRXSTSR, and RXDPID of OTG_DOEPTSIZx.
+pub(super) fn pid_code(pid: DataPid) -> u32 {
+    match pid {
+        DataPid::Data0 => 0b00,
+        DataPid::Data2 => 0b01,
+        DataPid::Data1 => 0b10,
+        DataPid::MData => 0b11,
+    }
+}
+
 /// An entry of the receive FIFO.
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub status: Status,
     pub endpoint: usize,
-    /// The data has come as DATA1.
-    pub toggle: bool,
+    /// What the data has come as.
+    pub pid: DataPid,
     /// The number of the frame that it has come in.
     pub frame: u16,
     pub data: Vec<u8>,
@@ -57,16 +68,15 @@ pub struct Entry {
 impl Entry {
     /// An entry without data.
     pub fn of(status: Status, endpoint: usize) -> Entry {
-        Entry { status, endpoint, toggle: false, frame: 0, data: Vec::new() }
+        Entry { status, endpoint, pid: DataPid::Data0, frame: 0, data: Vec::new() }
     }
 
     /// Its status word, as in OTG_GRXSTSR.
     pub fn word(&self) -> u32 {
-        let data_pid = if self.toggle { 0b10 } else { 0 };
         let count = self.data.len() as u32;
         u32::from(self.frame & 0xF) << 21
             | (self.status as u32) << 17
-            | data_pid << 15
+            | pid_code(self.pid) << 15
             | count << 4
             | self.endpoint as u32
     }
@@ -123,6 +133,11 @@ impl Receive {
         // Of a packet of data there may be the word of the end of its transfer.
         let (reserved, end) = if is_setup { (0, 0) } else { (SETUP_WORDS, 1) };
         self.free() >= reserved + 1 + words(bytes) + end
+    }
+
+    /// Whether there is space for two packets of data, of `bytes` bytes.
+    pub fn has_space_for_both(&self, bytes: [usize; 2]) -> bool {
+        self.free() > SETUP_WORDS + bytes.map(|bytes| 1 + words(bytes)).iter().sum::<u32>()
     }
 
     /// Whether there is space for a packet of `bytes` bytes to the host, and

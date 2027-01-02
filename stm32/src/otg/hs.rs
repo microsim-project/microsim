@@ -1,5 +1,5 @@
-//! The OTG_HS of the STM32U595 and the STM32U5A5, at full speed: RM0456 rev 7
-//! chapter 73.
+//! The OTG_HS of the STM32U595 and the STM32U5A5, as a device at high or full
+//! speed, or as a host at full or low speed: RM0456 rev 7 chapter 73.
 //!
 //! It is the OTG_FS with nine endpoints in each direction, sixteen channels and
 //! 4 Kbytes of RAM for the FIFOs, and with a PHY on the chip that is not a part
@@ -12,10 +12,28 @@
 //!   to run from the HSE.
 //! - CLKSEL in SYSCFG_OTGHSPHYCR, which says what that clock is, and then EN.
 //!
-//! High speed, which DSPD of OTG_DCFG resets to, is not modelled, and neither
-//! are the DMA of the OTG_HS, split transactions, SRP, battery charging
-//! detection, link power management and the gating of its clock. They are
-//! faults. The registers of the DMA read 0 and take only 0.
+//! With DSPD of OTG_DCFG at 00 the device asks the host for high speed in each
+//! reset, and ENUMSPD of OTG_DSTS says what came of that. On a bus at high
+//! speed:
+//!
+//! - A packet of data gets a NYET, and sets that flag, if it is the last of its
+//!   transfer, or the receive FIFO has no space for another one. An interrupt
+//!   endpoint sends an ACK. A PING gets what an OUT would.
+//! - FNSOF has the number of the microframe in its lowest three bits, and EONUM
+//!   and the time of EOPF are for microframes.
+//! - An isochronous transfer has up to three packets, all in one microframe.
+//!   What is left of one that was cut short goes in no other.
+//! - ESUSP comes after 3 ms without a packet, in a reset too, as the two look
+//!   the same until then. USBSUSP comes 3 ms later.
+//! - TCTL of OTG_DCTL has the four test modes of USB 2.0, which last until the
+//!   device detaches.
+// TODO: measure these on hardware.
+//!
+//! High speed as a host is not modelled, and neither are the DMA of the OTG_HS,
+//! split transactions, SRP, battery charging detection, link power management
+//! and the gating of its clock. They are faults. The registers of the DMA read
+//! 0 and take only 0. A device that is capable of high speed stays at full
+//! speed on this host, as with FSLSS of OTG_HCFG.
 //!
 //! The host counts frames with the clock of the PHY, which is 60 MHz, or 48 MHz
 //! with PHYLPC in OTG_GUSBCFG set. OTG_HFIR resets to a frame of the former.

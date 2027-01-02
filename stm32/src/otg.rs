@@ -127,6 +127,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
+use microsim_proto::usb::packet::DataPid;
 
 use crate::full_speed::host::PULL_DOWN;
 use crate::full_speed::{KernelClock, Phy, Request, output_add};
@@ -147,7 +148,7 @@ use fifo::{Entry, Receive, Status, Transmit};
 use host::Host;
 use registers::{
     BVALOEN, BVALOVAL, CIDSCHG, DAD, DSPD, ENUMDNE, EOPF, ESUSP, FDMOD, FHMOD, IISOIXFR,
-    INCOMPISOOUT, PFIVL, PHYLPC, PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TRDT,
+    INCOMPISOOUT, PFIVL, PHYLPC, PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TCTL, TRDT,
     USBRST, USBSUSP, VBDEN, VBVALOVAL, VBVALOVEN, WKUPINT,
 };
 pub use registers::{REGISTERS, reg};
@@ -263,8 +264,15 @@ struct BusState {
     heard: Time,
     /// The host holds the reset.
     is_resetting: bool,
-    /// FNSOF.
+    /// The last reset has taken the bus to high speed.
+    is_high: bool,
+    /// Such a bus is at full speed again, as it is while it is suspended.
+    is_reverted: bool,
+    /// FNSOF, which at high speed has the number of the microframe in its last
+    /// three bits.
     frame: u16,
+    /// The number of the frame in the last SOF since the reset.
+    sof: Option<u16>,
     /// When EOPF comes in this frame.
     period_end: Option<Time>,
     /// The SOFs so far, for the pulses of SOF.
@@ -380,7 +388,7 @@ fn add_as(
         gate: cx.gate(name),
         irq,
         wires,
-        clock: KernelClock::add(description, cx),
+        clock: KernelClock::add(description, &phy, cx),
         gotgctl: 0,
         gotgint: 0,
         gahbcfg: 0,
@@ -525,11 +533,8 @@ impl Regs {
                 return undefined("the OTG attached with STPPCLK of OTG_PCGCCTL set");
             }
             let speed = self.dcfg & DSPD;
-            if self.variant.is_hs && speed == 0 {
-                return unmodelled("high speed of the OTG_HS (DSPD of OTG_DCFG at 00)");
-            }
-            if speed != self.variant.full_speed {
-                return undefined("the OTG attached without DSPD of OTG_DCFG at full speed");
+            if speed != self.variant.full_speed && !self.is_high_speed_capable() {
+                return undefined("the OTG attached with a reserved DSPD of OTG_DCFG");
             }
         }
         cx.drive(self.wires.phy.pull_up, if is_attached { Drive::PullUp } else { Drive::HighZ });
@@ -539,6 +544,17 @@ impl Regs {
         };
         gate::hold_tell(self.gate, hold, cx);
         Ok(())
+    }
+
+    /// Whether firmware has it ask the host for high speed: section 73.14.38 of
+    /// DSPD.
+    fn is_high_speed_capable(&self) -> bool {
+        self.variant.is_hs && self.dcfg & DSPD == 0
+    }
+
+    /// Whether the bus is at high speed now.
+    fn is_at_high_speed(&self) -> bool {
+        self.bus.is_high && !self.bus.is_reverted
     }
 
     /// Whether the ID pin says that it is the host.
@@ -589,10 +605,11 @@ impl Regs {
         (self.setup_ends, self.is_status_out) = (false, false);
     }
 
-    /// The host has let go of the reset at `now`.
-    fn reset_end(&mut self, now: Time) {
+    /// The reset is over at `now`, or the host's chirps in it, which `is_high`
+    /// says.
+    fn reset_end(&mut self, is_high: bool, now: Time) {
         self.gintsts |= ENUMDNE;
-        (self.bus.is_resetting, self.bus.heard) = (false, now);
+        (self.bus.is_resetting, self.bus.is_high, self.bus.heard) = (false, is_high, now);
     }
 
     /// There is something on the bus at `now`.
@@ -617,7 +634,8 @@ impl Regs {
             Quiet::Early => EARLY * 2,
             Quiet::Suspended => return None,
         };
-        (self.is_attached && !self.bus.is_resetting).then_some(self.bus.heard + span)
+        let may_be = self.is_attached && !self.bus.is_resetting && self.dctl & TCTL == 0;
+        may_be.then_some(self.bus.heard + span)
     }
 
     fn is_suspended(&self) -> bool {
@@ -632,11 +650,18 @@ impl Regs {
 
     fn start_of_frame(&mut self, number: u16, now: Time) {
         self.gintsts |= SOF;
-        self.bus.frame = number;
+        // "The start-of-frame packets of the eight microframes in a frame have
+        // the same number" (USB 2.0 section 8.4.3.1).
+        self.bus.frame = match self.bus.sof.replace(number) {
+            _ if !self.bus.is_high => number,
+            Some(last) if last == number => number << 3 | (self.bus.frame + 1) & 0b111,
+            _ => number << 3,
+        };
         self.bus.sofs = self.bus.sofs.wrapping_add(1);
         // In shares of 5%, from 80%.
         let share = 16 + u64::from((self.dcfg & PFIVL) >> PFIVL.trailing_zeros());
-        self.bus.period_end = Some(now + Time::from_us(50) * share);
+        let step = Time::from_ns(if self.bus.is_high { 6_250 } else { 50_000 });
+        self.bus.period_end = Some(now + step * share);
     }
 
     /// The end of the time for periodic transactions in this frame.
@@ -715,7 +740,7 @@ impl Regs {
     }
 
     /// Put a packet of OUT endpoint `n` in the receive FIFO.
-    fn store(&mut self, n: usize, toggle: bool, data: Vec<u8>) -> Result<(), PeripheralFault> {
+    fn store(&mut self, n: usize, pid: DataPid, data: Vec<u8>) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.outs[n];
         let count = data.len() as u32;
         let Some(room) = endpoint.room.checked_sub(count) else {
@@ -726,7 +751,8 @@ impl Regs {
         let is_last = endpoint.packets == 0 || count < endpoint.most(n);
         endpoint.naks |= is_last;
         let frame = self.bus.frame;
-        self.receive.push(Entry { toggle, frame, data, ..Entry::of(Status::Data, n) });
+        endpoint.part_in = (endpoint.is_isochronous() && !is_last).then_some(frame);
+        self.receive.push(Entry { pid, frame, data, ..Entry::of(Status::Data, n) });
         if is_last {
             self.receive.push(Entry::of(Status::DataDone, n));
         }
@@ -739,6 +765,7 @@ impl Regs {
         endpoint.sends_empty = false;
         self.transmit[endpoint.fifo()].take();
         endpoint.packets -= 1;
+        endpoint.part_in = endpoint.is_isochronous().then_some(self.bus.frame);
         if endpoint.packets == 0 {
             endpoint.finish(XFRC);
         }
@@ -794,7 +821,7 @@ impl Regs {
     fn packet_read(endpoint: &mut Endpoint, entry: &Entry) {
         endpoint.bytes = endpoint.bytes.saturating_sub(entry.data.len() as u32);
         if endpoint.is_isochronous() {
-            endpoint.count = if entry.toggle { 0b10 } else { 0 };
+            endpoint.count = fifo::pid_code(entry.pid);
         }
     }
 

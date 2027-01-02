@@ -307,7 +307,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gate: cx.gate(name),
         irq,
         wires,
-        clock: KernelClock::add(description, cx),
+        clock: KernelClock::add(description, &phy, cx),
         cntr: CNTR_RESET,
         istr: 0,
         daddr: 0,

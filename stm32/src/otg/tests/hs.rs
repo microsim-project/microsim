@@ -1,4 +1,4 @@
-//! The OTG_HS, as a device at full speed on a whole STM32U595: RM0456 rev 7
+//! The OTG_HS, as a device at full speed, on a whole STM32U595: RM0456 rev 7
 //! chapter 73. What it shares with the OTG_FS has its tests there.
 
 use super::*;
@@ -41,13 +41,17 @@ pub fn chip(program: &[u8]) -> Standalone {
 /// `mcu` with what the OTG_HS and its PHY need: the HSE at 32 MHz as SYSCLK and
 /// for the PHY, a quarter of it for the booster, and range 1.
 pub fn bring_up(mcu: Standalone) -> Bench {
-    bring_up_at(mcu, 32_000_000)
+    bring_up_at(mcu, 32_000_000, Host::new)
 }
 
-/// The same with a crystal of `hz`.
-fn bring_up_at(mut mcu: Standalone, hz: u64) -> Bench {
+/// The same with a crystal of `hz` and the host that `host` adds.
+pub fn bring_up_at(
+    mut mcu: Standalone,
+    hz: u64,
+    host: impl FnOnce(&mut Builder, Pins, &'static str) -> Host,
+) -> Bench {
     crystal_place(&mut mcu, ["PH0", "PH1"], hz, US(100));
-    let mut b = Bench::around(mcu);
+    let mut b = Bench::around_with(mcu, host);
     b.modify(RCC + rcc::AHB2ENR1, 0, 1).modify(RCC + rcc::AHB3ENR, 0, 1 << 2);
     b.modify(RCC + rcc::APB3ENR, 0, 1 << 1).modify(PWR + VOSR, 0, 0b11 << 16).pass(US(100));
     b.modify(RCC + rcc::CR, 0, HSEON).pass(MS(1));
@@ -78,7 +82,7 @@ fn without_session() -> Bench {
     b
 }
 
-fn device_set_up(b: &mut Bench) {
+pub fn device_set_up(b: &mut Bench) {
     b.set(reg::GUSBCFG, FDMOD | TURNAROUND).set(reg::DCFG, RSVD_DCFG | FULL);
     b.set(reg::GINTSTS, u32::MAX).set(reg::DCTL, 0);
 }
@@ -173,18 +177,16 @@ fn what_is_not_modelled_is_a_fault_by_name() {
     }
 }
 
-/// Section 73.14.38: DSPD is 01 for full speed. 00, which it resets to, is high
-/// speed, and the others are reserved.
+/// Section 73.14.38: DSPD is 01 for full speed and 00 for high speed. The
+/// others are reserved.
 #[test]
-fn only_full_speed_can_be_attached() {
-    for (speed, why) in
-        [(0b00, "high speed of the OTG_HS"), (0b10, "DSPD"), (0b11, "DSPD"), (FULL, "")]
-    {
+fn a_reserved_speed_cannot_be_attached() {
+    for (speed, is_ok) in [(0b00, true), (0b10, false), (0b11, false), (FULL, true)] {
         let mut b = without_session();
         b.set(reg::DCFG, RSVD_DCFG | speed);
         let result = b.write(reg::GOTGCTL, BVALOEN | BVALOVAL).map_err(|fault| fault.to_string());
-        assert_eq!(result.is_ok(), speed == FULL, "{speed:#b}");
-        assert!(result.err().is_none_or(|fault| fault.contains(why)), "{speed:#b}");
+        assert_eq!(result.is_ok(), is_ok, "{speed:#b}");
+        assert!(result.err().is_none_or(|fault| fault.contains("DSPD")), "{speed:#b}");
     }
 }
 
@@ -314,7 +316,7 @@ fn a_reference_more_than_400_ppm_off_is_a_fault() {
     {
         let mut mcu = chip(SLEEP);
         Bench::pulls_add(&mut mcu);
-        let mut b = bring_up_at(mcu, hz);
+        let mut b = bring_up_at(mcu, hz, Host::new);
         device_set_up(&mut b);
         let result = b.write(reg::GOTGCTL, BVALOEN | BVALOVAL).map_err(|fault| fault.to_string());
         assert_eq!(result.is_ok(), answers, "{hz} {result:?}");
