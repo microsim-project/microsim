@@ -83,9 +83,13 @@ impl Assist {
     }
 
     /// The instruction at `pc` has left the SP at `sp`. Section 17.3.2.
+    ///
+    /// An interrupt that is cleared while the SP is out of its bounds comes
+    /// again, as on an ESP32-C3 of revision 0.4. There it came a few
+    /// instructions later than here.
     // TODO: measure on hardware how long after the instruction the interrupt
-    // comes, and whether a monitor that is turned on, or an interrupt that is
-    // cleared, while the SP is out of its bounds requests one at once, as here.
+    // comes, and whether a monitor that is turned on while the SP is out of its
+    // bounds requests one at once, as here.
     #[inline]
     pub fn sp_check(&mut self, sp: u32, pc: u32) {
         if self.monitors == 0 {
