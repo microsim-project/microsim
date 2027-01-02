@@ -61,6 +61,12 @@
 //! The DORMANT state stops the crystal or the ring oscillator until a pin or
 //! the always-on timer wakes the chip.
 //!
+//! From revision A3 on the boot ROM leaves the ring oscillator at four times
+//! its frequency after reset. As the chip leaves DORMANT, the Pico SDK 2.3.1
+//! runs `clk_ref` from it undivided, at some 44 MHz, where 25 MHz is the limit
+//! (section 8.2.2). That is a fault. Firmware that sets DIV of ROSC to 8 before
+//! has none.
+//!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
 //! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART, an
 //! I2C, the PWM or a PIO block: the function select, the overrides of the

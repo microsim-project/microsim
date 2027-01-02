@@ -4,6 +4,8 @@
 //! The images of the ROM are Raspberry Pi's, see `bootrom/README.md`. Sections
 //! are those of the RP2350 datasheet, build f6dffdf503a8.
 
+use std::sync::{Arc, Mutex};
+
 use microsim_asm::{riscv_asm, thumb_asm};
 use microsim_core::Fault;
 use microsim_core::chip::oscillator::{self, Pins};
@@ -35,6 +37,8 @@ const SENSORS: &[u8] = include_bytes!("firmware/pico2-sensors.elf");
 const SENSORS_ARM: &[u8] = include_bytes!("firmware/pico2-sensors-arm.elf");
 const CORES: &[u8] = include_bytes!("firmware/pico2-cores.elf");
 const CORES_ARM: &[u8] = include_bytes!("firmware/pico2-cores-arm.elf");
+const NAPS: &[u8] = include_bytes!("firmware/pico2-naps.elf");
+const NAPS_ARM: &[u8] = include_bytes!("firmware/pico2-naps-arm.elf");
 const DOUBLE_ARM: &[u8] = include_bytes!("firmware/pico2-double-arm.elf");
 
 const FLASH: u32 = 0x1000_0000;
@@ -343,5 +347,57 @@ fn the_boot_rom_starts_the_boot_vector_of_the_power_manager_after_a_power_down()
         assert_eq!(mcu.cpu.architecture(), architecture);
         let read = [SEEN, POWMAN + 0xD0].map(|addr| mcu.read(addr, Size::Word).unwrap());
         assert_eq!(read, [0x2004_0000, 0]);
+    }
+}
+
+/// The program of `firmware/sdk2350/naps.c`, which sleeps, goes dormant and has
+/// the power manager power the cores down through the Pico SDK. The always-on
+/// timer wakes them, which is bit 6 of LAST_SWCORE_PWRUP, and then a rising
+/// edge at GPIO2, which is bit 1.
+#[test]
+fn a_program_with_the_pico_sdk_powers_the_cores_down_until_the_timer_or_a_pin_wakes_them() {
+    let programs = [
+        (Architecture::RiscV, image(NAPS, EM_RISCV)),
+        (Architecture::Arm, image(NAPS_ARM, EM_ARM)),
+    ];
+    for (architecture, program) in programs {
+        let mut mcu = board_with(A4, architecture, &program);
+        let (rails, [tx, rx]) = (mcu.rails, ["GPIO0", "GPIO1"].map(|pin| mcu.pad(pin).unwrap()));
+        let mut port = {
+            let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
+            SerialPort::new(&mut adapter, rx, tx, 115_200)
+        };
+        let button = mcu.pad("GPIO2").unwrap();
+        let mut bench = mcu.sim.component_build("bench", None).on(rails);
+        let driver = bench.driver_add(button, Electrical::PLACEHOLDER);
+        let printed = Arc::new(Mutex::new(Vec::new()));
+        let received = printed.clone();
+        let _session = bench.spawn(|_| async move {
+            loop {
+                let byte = port.bytes_receive(1).await;
+                received.lock().unwrap().extend(byte);
+            }
+        });
+        let mut offs = Vec::new();
+        for step in 0..400 {
+            run(&mut mcu, 1).unwrap();
+            if step == 300 {
+                mcu.sim.drive(driver, Drive::High);
+            }
+            if mcu.chip.held_in_reset() != (offs.len() % 2 == 1) {
+                offs.push(step);
+            }
+        }
+        // The SDK starts the crystal again after DORMANT, for which it waits
+        // 6 ms.
+        let expected = "start 1, resumed 0, by 1\r\nslept 5 ms\r\ndormant for 37 ms, 0\r\n\
+                        start 2, resumed 1, by 40\r\noff for 1\r\n\
+                        start 3, resumed 2, by 2\r\ndone\r\n";
+        assert_eq!(String::from_utf8_lossy(&printed.lock().unwrap()), expected);
+        // The cores are off for the alarm's 20 ms, and then until the pin
+        // rises.
+        let [off, on, off_again, on_again] = offs[..] else { panic!("{offs:?}") };
+        assert!((18..=21).contains(&(on - off)), "{offs:?}");
+        assert!(off_again < 300 && (300..=302).contains(&on_again), "{offs:?}");
     }
 }

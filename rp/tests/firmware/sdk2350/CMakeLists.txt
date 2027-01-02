@@ -8,7 +8,7 @@ include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
 project(sdk2350 C CXX ASM)
 pico_sdk_init()
 
-foreach(program pico2 serial sensors double cores blocks)
+foreach(program pico2 serial sensors double cores blocks naps)
     add_executable(${program} ${program}.c)
     target_link_libraries(${program} pico_stdlib)
     # No debugging information, which has the paths of the machine that built it.
@@ -16,6 +16,7 @@ foreach(program pico2 serial sensors double cores blocks)
 endforeach()
 target_link_libraries(sensors hardware_adc hardware_i2c hardware_spi)
 target_link_libraries(cores hardware_riscv_platform_timer pico_multicore)
+target_link_libraries(naps pico_aon_timer pico_low_power)
 pico_generate_pio_header(blocks ${CMAKE_CURRENT_LIST_DIR}/blocks.pio)
 target_link_libraries(blocks hardware_dma hardware_pio)
 
