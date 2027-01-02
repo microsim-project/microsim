@@ -11,7 +11,7 @@ use microsim_core::sim::net::Drive::{High, HighZ, Low, Unknown};
 
 use crate::attiny1624;
 use crate::xt::chip::Config;
-use crate::xt::testing::{Bench, assert_fault, config_of_32_kb, volts};
+use crate::xt::testing::{Bench, assert_fault, config_of_32_kb, config_two, volts};
 
 const CTRLA: u32 = 0x600;
 const CTRLB: u32 = 0x601;
@@ -345,12 +345,10 @@ fn each_pin_is_an_input() {
 /// PB4 and PB5.
 #[test]
 fn other_inputs_fault() {
-    for (input, text) in
-        [(0x10, "a reserved input"), (0x34, "a reserved input"), (0x32, "the temperature sensor")]
-    {
+    for input in [0x10, 0x34] {
         let mut mcu = bench();
         mcu.put(MUXPOS, input).unwrap();
-        conversion_fault(&mut mcu, SINGLE, text);
+        conversion_fault(&mut mcu, SINGLE, "a reserved input");
     }
     let mut mcu = bench();
     mcu.put(MUXNEG, 0x32).unwrap();
@@ -1270,4 +1268,67 @@ fn a_free_running_adc_runs_on_in_standby_mode_without_its_interrupt() {
     mcu.run_for(LONG);
     assert!(mcu.sleeps());
     assert_eq!((mcu.get(INTFLAGS), mcu.r(20)), (READY, 0));
+}
+
+// ---- temperature sensor ----
+
+const TEMPSENSE: u8 = 0x32;
+/// SAMPDUR for 32 us at a CLK_ADC of 1.67 MHz.
+const SAMPDUR: u8 = 54;
+
+/// An idle chip at `celsius` whose ADC is set up by the steps of section
+/// 30.3.3.7, with SAMPDUR at `sampdur`.
+fn thermometer(celsius: f64, sampdur: u8) -> Bench {
+    let mut mcu = started(Bench::with(config_two().temperature(celsius), IDLE));
+    mcu.set(&[(CTRLC, INTERNAL), (MUXPOS, TEMPSENSE), (CTRLE, sampdur)]);
+    mcu
+}
+
+/// Section 30.3.3.7: the ten upper bits of the result and the calibration in
+/// the signature row give the temperature in kelvin, by the code there.
+#[test]
+fn the_temperature_sensor_gives_the_temperature_with_its_calibration() {
+    for celsius in [-40.0, 0.0, 25.0, 85.0, 125.0] {
+        let mut mcu = thermometer(celsius, SAMPDUR);
+        let reading = (convert(&mut mcu, SINGLE).0 >> 2) as i32;
+        let (gain, offset) = (mcu.get(0x1120), mcu.get(0x1121) as i8);
+        let mut temp = (reading - i32::from(offset)) as u32;
+        temp *= u32::from(gain);
+        temp += 0x80;
+        temp >>= 8;
+        let error = f64::from(temp) - (celsius + 273.15);
+        assert!(error.abs() < 0.8, "{celsius}: {error}");
+    }
+}
+
+/// Section 30.3.3.6: "Selecting Tempsense as input and using VDD as the
+/// reference will give a 35 us initialization time. Using the Tempsense with
+/// the 1.024V internal reference will result in a 60 us initialization time."
+#[test]
+fn the_temperature_sensor_is_initialised_first() {
+    for (reference, us) in [(VDD, 35), (INTERNAL, 60)] {
+        let mut mcu = thermometer(25.0, SAMPDUR);
+        mcu.put(CTRLC, reference).unwrap();
+        let expected = us * u64::from(TIMEBASE) + CONVERSION + 2 * u64::from(SAMPDUR);
+        assert_eq!(events(&mut mcu, SINGLE, 700), [expected]);
+    }
+}
+
+/// Section 30.3.3.7: SAMPDUR is to be "a value >= 32 us x fCLK_ADC". A sample
+/// has half a cycle more (section 30.3.3.6), so that 53 are enough.
+#[test]
+fn a_short_sample_of_the_temperature_sensor_is_a_finding() {
+    for (sampdur, findings) in [(52, 1), (53, 0)] {
+        let mut mcu = thermometer(25.0, sampdur);
+        mcu.sim.allow(FindingKind::SetupTime);
+        convert(&mut mcu, SINGLE);
+        assert_eq!(mcu.sim.findings().len(), findings);
+    }
+}
+
+#[test]
+fn the_temperature_sensor_without_a_temperature_faults() {
+    let mut mcu = bench();
+    mcu.set(&[(MUXPOS, TEMPSENSE), (CTRLE, SAMPDUR)]);
+    conversion_fault(&mut mcu, SINGLE, "without a temperature for it to read");
 }

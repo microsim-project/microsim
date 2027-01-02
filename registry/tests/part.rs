@@ -360,16 +360,19 @@ fn an_msp430fr2433_built_by_name_measures_the_temperature_of_its_die() {
     assert!(error.contains("without a temperature") && error.contains("Die"), "{error}");
 }
 
-/// Every PY32 model has the temperature sensor, and of the STM32s those of the
-/// STM32F411 and the STM32U5s.
+/// Every PY32 model has the temperature sensor, and so have those of the
+/// tinyAVR 0-, 1- and 2-series. Of the STM32s, those of the STM32F411 and the
+/// STM32U5s have it.
 #[test]
 fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
     let py32 =
         ["PY32F002AW15S6", "PY32F002BF15P6", "PY32F002BW15S7-C", "PY32F003W16S6", "PY32F030F18P6"];
     let stm32 =
         ["STM32F411RET", "STM32U535RETQ", "STM32U585AIIQ", "STM32U5A5ZJTQ", "STM32U5A9NJHQ"];
+    let avr = ["ATtiny202-SSN", "ATtiny1614-SSN", "ATtiny1624-SSU"];
     let without = ["STM32C031C6T", "STM32G071RBT", "STM32F303RET"];
-    for (names, has) in [(&py32[..], true), (&stm32[..], true), (&without[..], false)] {
+    let with = [&py32[..], &stm32, &avr].concat();
+    for (names, has) in [(&with[..], true), (&without[..], false)] {
         for name in names {
             let (mut sim, rails, _) = board();
             let u1 = part(name).unwrap().rails(rails).build("U1", &mut sim).unwrap();

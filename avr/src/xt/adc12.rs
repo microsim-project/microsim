@@ -29,7 +29,9 @@
 //! # Result
 //!
 //! Section 30.3.3.3. The codes are rounded down. Neither the ADC nor the
-//! amplifier has an error, and its input has no resistance or capacitance.
+//! amplifier has an error, and its input has no resistance or capacitance. The
+//! [temperature sensor](super::sensor) is converted against any reference, but
+//! its calibration is for 1.024 V.
 //!
 //! A sample or a result that is replaced sets its overwrite flag unless its
 //! lowest byte has been read. Clearing the ready flag does not count as a read,
@@ -54,8 +56,6 @@
 //!
 //! What no document says, or a model cannot know, faults:
 //!
-//! - The temperature sensor, whose calibration in the signature row differs
-//!   from chip to chip.
 //! - Standby mode without RUNSTDBY during a conversion. The ADC finishes it
 //!   first, but not how the chip then sleeps.
 //! - DACREF0 as an input while the comparator is disabled.
@@ -73,6 +73,7 @@ use super::description::ModelledRegister;
 use super::errata::{Errata, Erratum};
 use super::events::{Generators, USED};
 use super::pins::Shared;
+use super::sensor::{self, Sensor};
 use super::slpctrl::Mode;
 use super::vref::{Levels, References, Source, User};
 
@@ -194,11 +195,12 @@ pub const PINS: usize = 16;
 
 /// The modules that take their time to initialise, by their bits, with that in
 /// microseconds. Table 30-5. The first takes at least [`LEAST_CYCLES`].
-const MODULES: [u64; 4] = [10, 20, 60, 35];
+const MODULES: [u64; 5] = [10, 20, 60, 35, 35];
 const CONVERTER: u8 = 1 << 0;
 const AMPLIFIER: u8 = 1 << 1;
 const REFERENCE: u8 = 1 << 2;
 const DIVIDER: u8 = 1 << 3;
+const SENSOR: u8 = 1 << 4;
 
 /// The cycles of CLK_PER that the ADC takes below 2 MHz. Table 30-5.
 const LEAST_CYCLES: u64 = 20;
@@ -240,6 +242,7 @@ pub struct Regs {
     /// Its own references, and that of DACREF.
     levels: Levels,
     dacref: Levels,
+    sensor: Sensor,
     ctrla: u8,
     ctrlb: u8,
     ctrlc: u8,
@@ -293,6 +296,7 @@ pub fn new(
     wires: Wires,
     levels: Levels,
     dacref: Levels,
+    sensor: Sensor,
     errata: Errata,
 ) -> Adc {
     let regs = Regs {
@@ -301,6 +305,7 @@ pub fn new(
         wires,
         levels,
         dacref,
+        sensor,
         ctrla: 0,
         ctrlb: 0,
         ctrlc: 0,
@@ -511,6 +516,7 @@ impl Regs {
             | if self.uses_amplifier() { AMPLIFIER } else { 0 }
             | if is_internal { REFERENCE } else { 0 }
             | if self.has_input(DACREF0) { DIVIDER } else { 0 }
+            | if self.has_input(TEMPSENSE) { SENSOR } else { 0 }
     }
 
     /// The cycles that the module `module` takes to initialise.
@@ -610,10 +616,12 @@ impl Regs {
         if late > start {
             let by = match self.ctrla & LOWLAT {
                 0 => {
-                    "a conversion through the ADC's amplifier, which does not wait for its start                       without LOWLAT,"
+                    "a conversion through the ADC's amplifier, which does not wait for its start \
+                     without LOWLAT,"
                 }
                 _ => {
-                    "a conversion of the ADC, which does not wait for what was selected before                       LOWLAT,"
+                    "a conversion of the ADC, which does not wait for what was selected before \
+                     LOWLAT,"
                 }
             };
             let (kind, time) = (FindingKind::Erratum, cx.time());
@@ -623,8 +631,15 @@ impl Regs {
             if uses_amplifier { 2 * sampdur + 2 } else { 2 * sampdur + 1 },
             if uses_amplifier { 2 * (sampdur + hold.0) + 31 } else { 2 * sampdur + 30 },
         );
+        // Section 30.3.3.7.
+        let half = division / 2;
+        if self.inputs[0] == TEMPSENSE && sensor::is_short(half * taken, cx.clock.nominal_hz()) {
+            let (kind, time) = (FindingKind::SetupTime, cx.time());
+            let by = "a sample of the temperature sensor of less than 32 us";
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
         Ok(Plan {
-            half: division / 2,
+            half,
             start,
             taken,
             ready: if self.mode() == 0 { ready - 8 } else { ready },
@@ -723,11 +738,9 @@ impl Regs {
                 self.voltage(net, cx)
             }
             0x31 => Some(self.supply(cx)? / 10.0),
-            TEMPSENSE if !is_negative => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a conversion of the temperature sensor (ADC.MUXPOS)",
-                });
-            }
+            // The formula is for the ten upper bits of a result against 1.024
+            // V.
+            TEMPSENSE if !is_negative => Some(self.sensor.volts(self.levels.volts[0], cx)?),
             DACREF0 => {
                 let Some(dacref) = cx.shared::<Shared>().dacref else {
                     return Err(PeripheralFault::Unmodelled {

@@ -42,9 +42,9 @@
 //!
 //! # Not modelled
 //!
-//! The temperature sensor, whose calibration in the signature row differs from
-//! chip to chip, and changes of what else a conversion in progress depends on.
-//! Both fault.
+//! Changes of what else a conversion in progress depends on, and a conversion
+//! of the [temperature sensor](super::sensor) against another reference than
+//! 1.1 V. Both fault.
 // TODO: measure on an ATtiny1614 when RESRDY is set, where the codes change,
 // and how long INITDLY takes.
 
@@ -57,6 +57,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use super::description::ModelledRegister;
 use super::errata::{Errata, Erratum};
 use super::pins::Shared;
+use super::sensor::{self, Sensor};
 use super::slpctrl::Mode;
 use super::temp::Temp;
 use super::vref::{Levels, References, Source, User};
@@ -135,6 +136,11 @@ pub const PINS: usize = 12;
 const SAMPLING: u64 = 2;
 const CONVERTING: u64 = 11;
 
+/// MUXPOS for the temperature sensor of ADC0, and the setting of the reference
+/// that it needs, 1.1 V. Sections 30.5.7 and 18.5.1.
+const TEMPSENSE: u8 = 0x1E;
+const INT11V: u8 = 1;
+
 /// What reads the input, in findings.
 const BY: &str = "the ADC";
 
@@ -145,6 +151,7 @@ enum Input {
     Net(NetId),
     /// The ADC's own reference from VREF.
     Internal,
+    Temperature,
     Ground,
 }
 
@@ -177,6 +184,9 @@ pub struct Regs {
     interrupts: Interrupts,
     wires: Wires,
     levels: Levels,
+    sensor: Sensor,
+    /// From which cycle the temperature sensor is on.
+    sensor_since: Option<u64>,
     ctrla: u8,
     ctrlb: u8,
     ctrlc: u8,
@@ -222,6 +232,7 @@ pub fn new(
     interrupts: Interrupts,
     wires: Wires,
     levels: Levels,
+    sensor: Sensor,
     errata: Errata,
 ) -> Adc {
     let regs = Regs {
@@ -231,6 +242,8 @@ pub fn new(
         interrupts,
         wires,
         levels,
+        sensor,
+        sensor_since: None,
         ctrla: 0,
         ctrlb: 0,
         ctrlc: 0,
@@ -347,12 +360,14 @@ impl Regs {
         mode.is_none_or(|mode| self.ctrla & RUNSTBY != 0 && mode == Mode::Standby.code())
     }
 
-    /// Request the ADC's own reference while something needs it.
-    fn reference_follow(&self, cx: &mut BusCx) {
+    /// Request the ADC's own reference while something needs it, and have the
+    /// temperature sensor on while it is selected.
+    fn sources_follow(&mut self, cx: &mut BusCx) {
+        let is_on = self.is_enabled() && self.runs_in(self.asleep);
+        let has_sensor = is_on && self.number == 0 && self.muxpos == TEMPSENSE;
+        self.sensor_since = has_sensor.then(|| self.sensor_since.unwrap_or(cx.cycle));
         let is_input = self.muxpos == 0x1D;
-        let uses = self.is_enabled()
-            && self.runs_in(self.asleep)
-            && (self.ctrlc & REFSEL == INTERNAL || is_input);
+        let uses = is_on && (self.ctrlc & REFSEL == INTERNAL || is_input);
         References::request(Source::Adc(self.number), User::Converter, uses, cx);
     }
 
@@ -370,6 +385,11 @@ impl Regs {
         }
     }
 
+    /// How many cycles of CLK_PER one of CLK_ADC has.
+    fn division(&self) -> u64 {
+        2 << (self.ctrlc & PRESC)
+    }
+
     /// Check the settings of a conversion that begins. How many cycles CLK_ADC
     /// has.
     fn check(&mut self, cx: &mut BusCx) -> Result<u64, PeripheralFault> {
@@ -385,7 +405,7 @@ impl Regs {
         if is_external && cx.shared::<Shared>().references.is_forced(source) {
             return undefined("a conversion against VREFA with ADCnREFEN set (VREF.CTRLB)");
         }
-        let division = 2 << (self.ctrlc & PRESC);
+        let division = self.division();
         let hz = cx.clock.nominal_hz() / division;
         let level = cx.shared::<Shared>().references.level(source);
         let is_lowest = self.ctrlc & REFSEL == INTERNAL && level == 0;
@@ -462,17 +482,40 @@ impl Regs {
             (0x1B, 1) => self.wires.dacs[2],
             (0x1C, _) => self.wires.dacs[0],
             (0x1D, _) => return Ok(Input::Internal),
-            (0x1E, 1) => self.wires.dacs[1],
-            (0x1E, _) => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a conversion of the temperature sensor (ADC.MUXPOS)",
-                });
-            }
+            (TEMPSENSE, 1) => self.wires.dacs[1],
+            (TEMPSENSE, _) => return Ok(Input::Temperature),
             (0x1F, _) => return Ok(Input::Ground),
             _ => return undefined("a reserved input of the ADC (ADC.MUXPOS)"),
         };
         let missing = "an input of the ADC that the package has no pin for (ADC.MUXPOS)";
         net.map(Input::Net).ok_or(PeripheralFault::Undefined { what: missing })
+    }
+
+    /// The voltage of the temperature sensor against the reference `reference`
+    /// of REFSEL, with a finding if it has started too late, or if its sample,
+    /// which ends now, is too short.
+    fn temperature(&self, reference: u8, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+        let level = cx.shared::<Shared>().references.level(Source::Adc(self.number));
+        if reference != INTERNAL || level != INT11V {
+            return undefined(
+                "a conversion of the temperature sensor against another reference than that of \
+                 1.1 V (ADC.CTRLC.REFSEL and VREF.CTRLA)",
+            );
+        }
+        let length = (SAMPLING + u64::from(self.sampctrl)) * self.division();
+        let sampled = cx.cycle - length;
+        let running = sampled.saturating_sub(self.sensor_since.unwrap_or(sampled));
+        let hz = cx.clock.nominal_hz();
+        for (cycles, by) in [
+            (running, "a sample of the temperature sensor within 32 us of its start"),
+            (length, "a sample of the temperature sensor of less than 32 us"),
+        ] {
+            if sensor::is_short(cycles, hz) {
+                let (kind, time) = (FindingKind::SetupTime, cx.time());
+                cx.report(Finding { kind, net: None, time, by, component: () });
+            }
+        }
+        self.sensor.volts(self.levels.volts[usize::from(INT11V)], cx)
     }
 
     /// Convert the input that `muxpos` selects against the reference
@@ -483,7 +526,9 @@ impl Regs {
         reference: u8,
         cx: &mut BusCx,
     ) -> Result<Option<u16>, PeripheralFault> {
-        let reference = match reference {
+        let input = self.input(muxpos)?;
+        let refsel = reference;
+        let reference = match refsel {
             INTERNAL => Some(self.internal(cx)?),
             VDD => Some(self.supply(cx)?),
             VREFA => {
@@ -494,9 +539,10 @@ impl Regs {
             }
             _ => return undefined("a reserved reference of the ADC (ADC.CTRLC.REFSEL)"),
         };
-        let volts = match self.input(muxpos)? {
+        let volts = match input {
             Input::Net(net) => self.voltage(net, cx),
             Input::Internal => Some(self.internal(cx)?),
+            Input::Temperature => Some(self.temperature(refsel, cx)?),
             Input::Ground => Some(0.0),
         };
         let code = volts.zip(reference).map(|(volts, reference)| {
@@ -724,7 +770,7 @@ impl MemoryMapped for Regs {
             }
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
-        self.reference_follow(cx);
+        self.sources_follow(cx);
         Ok(())
     }
 }
@@ -752,7 +798,7 @@ impl Registers for Regs {
         if new != users {
             cx.shared_mut::<Shared>().clock_users = new;
         }
-        self.reference_follow(cx);
+        self.sources_follow(cx);
         Ok(true)
     }
 

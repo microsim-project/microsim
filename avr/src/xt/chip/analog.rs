@@ -8,10 +8,12 @@ use microsim_core::sim::{Builder, Sim, Time};
 use microsim_desc::PadDrivers;
 
 use super::super::description::Series;
+use super::super::sensor::Sensor;
 use super::super::vref::{self, Levels, MOST_LEVELS, Source, Vref};
 use super::super::{ac, adc, adc12, dac};
 use super::{
-    Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId, Peripherals,
+    Config, Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId,
+    Peripherals,
 };
 
 /// The most DACs that a chip has.
@@ -79,13 +81,16 @@ pub struct Analog<'a> {
     pads: &'a Pads<'a>,
     drivers: &'a PadDrivers,
     values: &'a Values,
+    sensor: Sensor,
     /// The outputs of the DACs on nets inside the chip.
     dacs: [Option<(NetId, DriverId)>; DACS],
 }
 
 impl<'a> Analog<'a> {
-    /// Add the nets between the peripherals of the device that `pads` are of.
+    /// Add the nets between the peripherals of the device that `pads` are of,
+    /// a chip of `config`.
     pub fn new(
+        config: &Config,
         pads: &'a Pads<'a>,
         drivers: &'a PadDrivers,
         values: &'a Values,
@@ -97,7 +102,8 @@ impl<'a> Analog<'a> {
             let net = sim.net_add(format!("{name}.OUT"));
             Some((net, sim.driver_add(net, INTERNAL)))
         });
-        Analog { pads, drivers, values, dacs }
+        let sensor = Sensor::new(config.temperature.clone());
+        Analog { pads, drivers, values, sensor, dacs }
     }
 
     /// The net of the pad that has the signal `signal` of `peripheral`.
@@ -214,7 +220,8 @@ impl<'a> Analog<'a> {
             sample: peripheral.interrupt("SAMPRDY")?,
         };
         let Values { adc, dac, .. } = *self.values;
-        Ok(adc12::new(peripheral.base, interrupts, wires, adc, dac, self.pads.errata))
+        let sensor = self.sensor.clone();
+        Ok(adc12::new(peripheral.base, interrupts, wires, adc, dac, sensor, self.pads.errata))
     }
 
     /// The ADC of the 0- and 1-series that `peripheral` describes.
@@ -238,8 +245,8 @@ impl<'a> Analog<'a> {
             window: peripheral.interrupt("WCOMP")?,
         };
         let number = number(peripheral)?;
-        let errata = self.pads.errata;
-        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc, errata))
+        let (levels, sensor, errata) = (self.values.adc, self.sensor.clone(), self.pads.errata);
+        Ok(adc::new(peripheral.base, number, interrupts, wires, levels, sensor, errata))
     }
 }
 

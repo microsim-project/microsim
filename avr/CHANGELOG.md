@@ -107,8 +107,11 @@ What changes for users of `microsim-avr`.
 - Adds the chips of the tinyAVR 2-series, the ATtiny424, ATtiny426, ATtiny427,
   ATtiny824, ATtiny826, ATtiny827, ATtiny1624, ATtiny1626, ATtiny1627,
   ATtiny3224, ATtiny3226 and ATtiny3227, each in a module of its name, with their
-  peripherals, among them the differential 12-bit ADC and its amplifier. UPDI and
-  the ADC's temperature sensor are not modelled.
+  peripherals, among them the differential 12-bit ADC and its amplifier. UPDI is
+  not modelled.
+- The ADC of the tinyAVR 0-, 1- and 2-series reads its temperature sensor, whose
+  temperature `xt::chip::Config::temperature` gives, or the `Die` of a part built
+  by name. The signature row has a calibration for it.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

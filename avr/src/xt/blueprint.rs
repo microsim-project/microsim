@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
+use microsim_core::part::{self, Blueprint, Handle, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_AVR, Segment};
@@ -94,6 +94,7 @@ impl Blueprint for Tiny {
         }
     }
 
+    /// The part's handle is its [`Die`], for the ADC's temperature sensor.
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -101,6 +102,9 @@ impl Blueprint for Tiny {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        part::place::<Processor>(self.config, reference, wiring, firmware, sim)
+        let die = Die::new(sim);
+        let config = self.config.temperature(die.temperature().clone());
+        let part = part::place::<Processor>(config, reference, wiring, firmware, sim)?;
+        Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

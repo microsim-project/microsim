@@ -2,13 +2,16 @@
 //! signature row, with the device ID, the serial number and what production
 //! measured. DS40002204A sections 6.10.2 and 7.3.
 //!
-//! What production measured differs from chip to chip, so a read of it faults.
+//! What production measured differs from chip to chip, so a read of it faults,
+//! but for the calibration of the temperature sensor, which is made up
+//! ([`sensor::CALIBRATION`]).
 //! No document says what a write to any of this does, so that faults too.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use super::description::{ModelledRegister, PeripheralDescription};
+use super::sensor;
 
 /// The revision ID. Section 7.3.2.1.
 pub const SYSCFG: &[ModelledRegister] =
@@ -38,13 +41,15 @@ pub const SIGROW: &[ModelledRegister] = &[
     at("OSCCAL16M1", 0x19),
     at("OSCCAL20M0", 0x1A),
     at("OSCCAL20M1", 0x1B),
-    at("TEMPSENSE0", 0x20),
-    at("TEMPSENSE1", 0x21),
+    at("TEMPSENSE0", TEMPSENSE),
+    at("TEMPSENSE1", TEMPSENSE + 1),
     at("OSC16ERR3V", 0x22),
     at("OSC16ERR5V", 0x23),
     at("OSC20ERR3V", 0x24),
     at("OSC20ERR5V", 0x25),
 ];
+
+const TEMPSENSE: u32 = 0x20;
 
 /// The bytes of a serial number, SERNUM0 to SERNUM9. Section 6.10.2.2.
 pub const SERIAL_NUMBER: usize = 10;
@@ -53,19 +58,17 @@ pub const SERIAL_NUMBER: usize = 10;
 #[derive(Clone, Debug)]
 pub struct Identity {
     base: u32,
-    /// What the addresses from the base read as, up to the last that is known.
-    bytes: Vec<u8>,
-    /// What a read past them is.
-    beyond: &'static str,
-    /// The first of `bytes` that there is.
-    first: u32,
+    /// What the addresses from the base read as, where it is known.
+    bytes: Vec<Option<u8>>,
+    /// What a read of another is, if there is a register.
+    other: Option<&'static str>,
 }
 
 impl Identity {
     /// SYSCFG as `description` has it, of a chip whose REVID reads `revision`.
     pub fn syscfg(description: &PeripheralDescription, revision: u8) -> Identity {
         let base = description.base.into();
-        Identity { base, bytes: vec![0, revision], beyond: "", first: 1 }
+        Identity { base, bytes: vec![None, Some(revision)], other: None }
     }
 
     /// The signature row as `description` has it, with the device ID
@@ -75,21 +78,22 @@ impl Identity {
         signature: [u8; 3],
         serial: [u8; SERIAL_NUMBER],
     ) -> Identity {
-        let bytes = signature.into_iter().chain(serial).collect();
-        let beyond = "a read of the signature row past the serial number, where it has what \
-                      production measured of the chip";
-        Identity { base: description.base.into(), bytes, beyond, first: 0 }
+        let mut bytes: Vec<_> = signature.into_iter().chain(serial).map(Some).collect();
+        bytes.resize(TEMPSENSE as usize, None);
+        bytes.extend(sensor::CALIBRATION.map(Some));
+        let other = "a read of the signature row past the serial number, where it has what \
+                     production measured of the chip";
+        Identity { base: description.base.into(), bytes, other: Some(other) }
     }
 }
 
 impl MemoryMapped for Identity {
     fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = addr - self.base;
-        if offset < self.first {
-            return Err(PeripheralFault::BadDataAddress { addr });
+        match (self.bytes.get((addr - self.base) as usize), self.other) {
+            (Some(&Some(byte)), _) => Ok(byte.into()),
+            (_, Some(what)) => Err(PeripheralFault::Unmodelled { what }),
+            (_, None) => Err(PeripheralFault::BadDataAddress { addr }),
         }
-        let byte = self.bytes.get(offset as usize);
-        byte.map(|&byte| byte.into()).ok_or(PeripheralFault::Unmodelled { what: self.beyond })
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {

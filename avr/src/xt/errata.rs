@@ -14,6 +14,8 @@
 //! - The drift of the 16/20 MHz oscillator "at High Supply and High
 //!   Temperature", as the simulation has no temperature.
 //! - "IDD Power-Down Current Consumption", as the simulation has no currents.
+//! - "The Temperature Sensor is Not Calibrated on Parts with Date Code 727, 728
+//!   and 1728", as no document says what TEMPSENSE0 and TEMPSENSE1 read there.
 //! - "ADC Wake-Up with WCMP": the ADC starts anew after standby mode whatever
 //!   wakes the chip.
 

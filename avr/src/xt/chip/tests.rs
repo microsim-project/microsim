@@ -222,10 +222,12 @@ fn the_chip_reads_its_identity() {
     assert_eq!(old.get(0x1103), SERIAL[0]);
 }
 
-/// What production measured is different in every chip.
+/// Section 6.10.1: what production measured of the oscillators and the supply
+/// is different in every chip. So is the calibration of the temperature
+/// sensor, but the model has one.
 #[test]
 fn a_calibration_value_in_the_signature_row_faults() {
-    let program = avr_asm!(mcu = "attiny1614", "lds r16, SIGROW_TEMPSENSE0\n rjmp .-2");
+    let program = avr_asm!(mcu = "attiny1614", "lds r16, SIGROW_OSC20ERR3V\n rjmp .-2");
     assert_fault(&Bench::new(program).fault(), "SIGROW", "what production measured");
 }
 

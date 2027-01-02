@@ -36,8 +36,8 @@ of the 2-series.
 - **RTC**: a clock from a crystal or a pin, and the correction of the crystal's
   error with CORREN and a CALIB other than 0.
 - **BOD**: sampled mode, and a detector that is on in sleep alone.
-- **ADC0**: the temperature sensor, DACREF0 as an input while AC0 is disabled,
-  and standby mode without RUNSTDBY during a conversion.
+- **ADC0**: DACREF0 as an input while AC0 is disabled, and standby mode without
+  RUNSTDBY during a conversion.
 - **USARTs**: RS-485 mode other than in asynchronous mode, multi-processor mode
   in master SPI mode, a write of TXDATA with the transmitter off, a wait for a
   break while the receiver is off or at work, sleep modes that stop the clock in
@@ -57,14 +57,18 @@ of the 2-series.
 - **CPUINT**: round robin scheduling with the compact vector table.
 - **NVMCTRL**: the command CHER, and a reset while flash or the EEPROM is
   written.
-- **Signature row**: what production measured, such as the calibration of the
-  temperature sensor.
+- **Signature row**: what production measured of the oscillators and their
+  supply.
 
 The chip is not built with fuses that ask for the brown-out detector in sampled
 mode or in sleep alone, or for OSCLOCK.
 
 With the fuse CRCSRC, a flash without its checksum keeps the program from
 starting, which is a finding.
+
+The temperature sensor reads the temperature that a test gives with
+`Config::temperature`. Without one, a conversion of it is a fault. The
+calibration in TEMPSENSE0 and TEMPSENSE1 is made up, and the same in every chip.
 
 These do not show in the run, and are no fault:
 

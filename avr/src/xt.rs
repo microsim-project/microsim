@@ -33,6 +33,7 @@ mod pins;
 mod port;
 mod rstctrl;
 mod rtc;
+mod sensor;
 mod slpctrl;
 mod spi;
 mod storage;

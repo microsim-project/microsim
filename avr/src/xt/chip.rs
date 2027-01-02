@@ -64,7 +64,7 @@ use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
-use microsim_core::sim::{Builder, Rate, Sim, Time};
+use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId, Lines, PeripheralFault};
 use microsim_desc::{PadDrivers, param_set};
 
@@ -156,6 +156,8 @@ pub struct Config {
     /// What SYSCFG.REVID reads.
     revision: u8,
     serial: [u8; SERIAL_NUMBER],
+    /// The temperature that the ADC's temperature sensor reads, in °C.
+    temperature: Option<Measured<f64>>,
     /// The errata that it has, if not those of its revision, for tests.
     errata: Option<Errata>,
 }
@@ -172,6 +174,7 @@ impl Config {
             skip_start_up: false,
             revision: newest.1,
             serial: SERIAL,
+            temperature: None,
             errata: None,
         }
     }
@@ -232,6 +235,19 @@ impl Config {
             given: id.len(),
         })?;
         Ok(self)
+    }
+
+    /// The temperature that the ADC's temperature sensor reads, in °C, its
+    /// errors included. It is one value for the whole run, or a
+    /// [`Quantity`](microsim_core::sim::Quantity) that changes. Without it,
+    /// converting the sensor faults.
+    ///
+    /// Firmware gets it back with the calibration in SIGROW.TEMPSENSE0 and
+    /// TEMPSENSE1, which is the same in every chip.
+    #[must_use]
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
+        self
     }
 
     /// Set the parameter `symbol` of the chip's description, such as
@@ -1473,7 +1489,7 @@ fn peripherals(
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
     let bonded = Pads::new(device, config.errata()?, &drivers, pins, sim);
     let events = EventNets::new(device, sim);
-    let analog = Analog::new(&bonded, &drivers, &values.analog, sim);
+    let analog = Analog::new(config, &bonded, &drivers, &values.analog, sim);
     let time_out = Time::from_ps(TIME_OUT_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
     let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());

@@ -11,7 +11,7 @@ use microsim_core::sim::net::Drive::{self, High, HighZ, Low, Unknown};
 use microsim_core::units::Voltage;
 
 use crate::xt::errata::Erratum;
-use crate::xt::testing::{Bench, assert_fault};
+use crate::xt::testing::{Bench, assert_fault, config};
 
 const CTRLA: u32 = 0x600;
 const CTRLB: u32 = 0x601;
@@ -662,7 +662,7 @@ fn reserved_settings_fault() {
     assert_fault(&mcu.put(COMMAND, 1).unwrap_err(), "ADC0", "with the ADC disabled");
     // Table 5-1: neither AIN8 nor AIN9 has a pin, and ADC0 has no DAC2.
     let inputs = [(8, "no pin"), (9, "no pin"), (0x10, "reserved input"), (0x1B, "reserved input")];
-    for (muxpos, text) in inputs.into_iter().chain([(0x1E, "temperature sensor")]) {
+    for (muxpos, text) in inputs {
         let mut mcu = bench();
         set(&mut mcu, &[(MUXPOS, muxpos), (COMMAND, 1)]);
         assert_fault(&mcu.fault(), "ADC0", text);
@@ -778,4 +778,114 @@ fn a_reset_ends_a_conversion() {
     mcu.run_for(2_000);
     let read = [CTRLA, CTRLC, MUXPOS, COMMAND, INTFLAGS, WINHT, CALIB].map(|addr| mcu.get(addr));
     assert_eq!(read, [0, 0, 0, 0, 0, 0, 1]);
+}
+
+// ---- temperature sensor ----
+
+const TEMPSENSE: u8 = 0x1E;
+/// VREF.CTRLA for 1.1 V, and CTRLC for it, SAMPCAP and a CLK_ADC of 833 kHz,
+/// of which 32 us are 27 cycles.
+const INT11V: u8 = 1 << 4;
+const SAMPCAP: u8 = 1 << 6;
+const INITDLY: u8 = 2 << 5;
+const SAMPLEN: u8 = 27;
+
+/// An idle chip at `celsius` whose ADC0 is set up by the steps of section
+/// 30.3.2.6, but for what `others` writes after them.
+fn thermometer(celsius: f64, others: &[(u32, u8)]) -> Bench {
+    let mut mcu = Bench::with(config().temperature(celsius), IDLE);
+    mcu.volts_set(3.0);
+    mcu.run_for(10);
+    set(&mut mcu, &[(VREF_CTRLA, INT11V), (CTRLC, SAMPCAP | INTERNAL), (MUXPOS, TEMPSENSE)]);
+    set(&mut mcu, &[(CTRLD, INITDLY), (SAMPCTRL, SAMPLEN)]);
+    set(&mut mcu, others);
+    mcu.put(CTRLA, ENABLE).unwrap();
+    mcu
+}
+
+/// The temperature in kelvin that the code of section 30.3.2.6 makes of a
+/// result.
+fn kelvin(mcu: &mut Bench, reading: u16) -> u32 {
+    let (gain, offset) = (mcu.get(0x1120), mcu.get(0x1121) as i8);
+    let mut temp = (i32::from(reading) - i32::from(offset)) as u32;
+    temp *= u32::from(gain);
+    temp += 0x80;
+    temp >> 8
+}
+
+/// Section 30.3.2.6: the result and the calibration in the signature row give
+/// the temperature in kelvin. Table 36-28: the resolution is 0.55 °C.
+#[test]
+fn the_temperature_sensor_gives_the_temperature_with_its_calibration() {
+    for celsius in [-40.0, 0.0, 24.85, 25.0, 85.0, 125.0] {
+        let mut mcu = thermometer(celsius, &[]);
+        let (_, reading) = convert(&mut mcu, 0);
+        let error = f64::from(kelvin(&mut mcu, reading)) - (celsius + 273.15);
+        assert!(error.abs() < 0.8, "{celsius}: {error}");
+    }
+    let mut readings = [20.0, 30.0].map(|celsius| convert(&mut thermometer(celsius, &[]), 0).1);
+    readings[1] -= readings[0];
+    assert_eq!(readings[1], 18);
+}
+
+/// Section 6.10.2.3: TEMPSENSE0 is unsigned, and TEMPSENSE1 is signed.
+#[test]
+fn the_signature_row_has_the_calibration_of_the_temperature_sensor() {
+    let mut mcu = Bench::new(IDLE);
+    assert_eq!([0x1120, 0x1121].map(|addr| mcu.get(addr)), [141, 0xFB]);
+}
+
+/// Section 30.3.2.6 selects "the internal voltage reference" of 1.1 V, for
+/// which the calibration is.
+#[test]
+fn the_temperature_sensor_against_another_reference_faults() {
+    for other in [(CTRLC, SAMPCAP | VDD), (VREF_CTRLA, 0), (VREF_CTRLA, 2 << 4)] {
+        let mut mcu = thermometer(25.0, &[other]);
+        mcu.sim.allow(FindingKind::ClockFrequency);
+        mcu.put(COMMAND, 1).unwrap();
+        assert_fault(&mcu.fault(), "ADC0", "against another reference than that of 1.1 V");
+    }
+}
+
+/// Nobody knows the temperature of a chip whose test gives none.
+#[test]
+fn the_temperature_sensor_without_a_temperature_faults() {
+    let mut mcu = Bench::new(IDLE);
+    set(&mut mcu, &[(VREF_CTRLA, INT11V), (CTRLC, INTERNAL), (MUXPOS, TEMPSENSE)]);
+    set(&mut mcu, &[(CTRLD, INITDLY), (SAMPCTRL, SAMPLEN), (CTRLA, ENABLE), (COMMAND, 1)]);
+    assert_fault(&mcu.fault(), "ADC0", "without a temperature for it to read");
+}
+
+/// Section 30.3.2.6: "select SAMPLEN >= 32 us x fCLK_ADC". A sample has two
+/// cycles more than that (section 30.3.2.3), so that 25 are enough.
+#[test]
+fn a_short_sample_of_the_temperature_sensor_is_a_finding() {
+    let findings = |samplen| {
+        let mut mcu = thermometer(25.0, &[(SAMPCTRL, samplen)]);
+        mcu.sim.allow(FindingKind::SetupTime);
+        convert(&mut mcu, 0);
+        mcu.sim.findings().iter().map(|finding| finding.by).collect::<Vec<_>>()
+    };
+    assert_eq!(findings(24), ["a sample of the temperature sensor of less than 32 us"]);
+    assert_eq!(findings(25), [""; 0]);
+}
+
+/// Section 30.3.2.6: selecting the channel "enables the temperature sensor",
+/// and INITDLY is to be 32 us or longer. So is a wait by the program.
+#[test]
+fn a_sample_as_the_temperature_sensor_starts_is_a_finding() {
+    let findings = |ctrld, wait| {
+        let mut mcu = thermometer(25.0, &[(CTRLD, ctrld)]);
+        mcu.sim.allow(FindingKind::SetupTime);
+        mcu.run_for(wait);
+        convert(&mut mcu, 0);
+        mcu.sim.findings().iter().map(|finding| finding.by).collect::<Vec<_>>()
+    };
+    let by = "a sample of the temperature sensor within 32 us of its start";
+    assert!(findings(0, 0).contains(&by));
+    assert!(findings(1 << 5, 0).contains(&by));
+    assert_eq!(findings(INITDLY, 0), [""; 0]);
+    // 32 us are 107 cycles of CLK_PER.
+    assert!(findings(0, 90).contains(&by));
+    assert!(!findings(0, 110).contains(&by));
 }
