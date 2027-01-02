@@ -81,7 +81,7 @@ check book mdbook build
 
 # each feature alone, none and all of them. CI runs clippy on these, with the
 # tests
-check features cargo hack --each-feature check --locked
+check features cargo hack --each-feature check --locked --all-targets
 
 # Advisories, licenses, bans and sources. Last, as the advisories need the
 # network.
