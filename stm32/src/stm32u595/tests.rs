@@ -93,8 +93,8 @@ fn a_peripheral_without_a_model_faults_by_name() {
 }
 
 /// RM0456 rev 7 table 139: TIM3_TRGO to TIM5_TRGO are the triggers 44 to 46,
-/// and the DMA2D's 50 to 52, which have no model. All are "Only available on
-/// STM32U59x/5Ax/5Fx/5Gx".
+/// the LTDC's line 47, and the DMA2D's 50 to 52, which have no model. All are
+/// "Only available on STM32U59x/5Ax/5Fx/5Gx".
 #[test]
 fn the_gpdma_has_the_triggers_of_tim3_to_tim5() {
     const GPDMA1: u32 = 0x4002_0000;
@@ -102,6 +102,8 @@ fn the_gpdma_has_the_triggers_of_tim3_to_tim5() {
         (device(), 44, true),
         (device(), 45, true),
         (device(), 46, true),
+        (device(), 47, false),
+        (crate::stm32u599::device(), 47, true),
         (device(), 50, false),
         (crate::stm32u585::device(), 44, false),
     ] {

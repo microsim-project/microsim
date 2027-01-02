@@ -55,7 +55,7 @@ The page of each chip has all that is not modelled. These are the main gaps.
 | [STM32U535][stm32u535], [STM32U545][stm32u545] | Cortex-M33 | the TSC |
 | [STM32U575][stm32u575], [STM32U585][stm32u585] | Cortex-M33 | the TSC, UCPD1 |
 | [STM32U595][stm32u595], [STM32U5A5][stm32u5a5] | Cortex-M33 | the TSC, UCPD1 |
-| [STM32U599][stm32u599], [STM32U5A9][stm32u5a9] | Cortex-M33 | the TSC, UCPD1, the LTDC, the DSI, the GPU2D |
+| [STM32U599][stm32u599], [STM32U5A9][stm32u5a9] | Cortex-M33 | the TSC, UCPD1, the DSI, the GPU2D |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 

@@ -108,7 +108,7 @@ use crate::trigger::exti_pin;
 use crate::trustzone::canonical;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc,
-    gfxmmu, u5,
+    gfxmmu, ltdc, u5,
 };
 
 mod arbiter;
@@ -491,7 +491,7 @@ const GPDMA_TRIGGERS: &[(u32, &str)] = &[
 /// Those that table 139 has "only available on STM32U59x/5Ax/5Fx/5Gx", of which
 /// the DMA2D's have no model.
 const GPDMA_TRIGGERS_U595: &[(u32, &str)] =
-    &[(44, "TIM3_TRGO"), (45, "TIM4_TRGO"), (46, "TIM5_TRGO")];
+    &[(44, "TIM3_TRGO"), (45, "TIM4_TRGO"), (46, "TIM5_TRGO"), (47, ltdc::LINE_TRIGGER)];
 
 /// Those of table 150.
 const LPDMA_TRIGGERS: &[(u32, &str)] = &[

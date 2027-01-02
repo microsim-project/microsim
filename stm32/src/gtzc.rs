@@ -96,6 +96,7 @@ const SRAM3: Source = source(3, 28);
 const SRAM4: Source = source(5, 24);
 const SRAM5: Source = source(3, 30);
 pub(crate) const GPDMA1: Source = source(3, 0);
+pub(crate) const LTDC: Source = source(1, 9);
 /// Of the OTG_FS or the OTG_HS.
 pub(crate) const OTG: Source = source(2, 10);
 pub(crate) const UCPD1: Source = source(0, 19);
@@ -148,7 +149,7 @@ const SOURCES: &[(&str, Source)] = &[
     ("SAI1", source(1, 7)),
     ("SAI2", source(1, 8)),
     ("USB", source(1, 9)),
-    ("LTDC", source(1, 9)),
+    ("LTDC", LTDC),
     ("DSI", source(1, 10)),
     ("MDF1", source(2, 0)),
     ("CORDIC", source(2, 1)),

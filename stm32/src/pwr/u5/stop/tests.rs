@@ -1713,3 +1713,4 @@ mod serial;
 mod spi;
 mod u585;
 mod u595;
+mod u599;

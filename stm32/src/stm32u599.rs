@@ -1,12 +1,12 @@
 //! The STM32U599, built from its description in `chips/u5`.
 //!
 //! It is an [STM32U595](crate::stm32u595), whose module says what it has, with
-//! the peripherals for a display: the LTDC, the DSI, the GPU2D with its
-//! DCACHE2, and the [GFXMMU](crate::gfxmmu). The packages with 208 and 216
-//! balls have the HSPI too, which [`hspi`](crate::octospi::hspi) models.
+//! the peripherals for a display: the [LTDC](crate::ltdc), the DSI, the GPU2D
+//! with its DCACHE2, and the [GFXMMU](crate::gfxmmu). The packages with 208 and
+//! 216 balls have the HSPI too, which [`hspi`](crate::octospi::hspi) models.
 //!
-//! The LTDC, the DSI, the GPU2D and DCACHE2 have no model. They stop the run
-//! when touched, naming the register, as do UCPD1 and the TSC.
+//! The DSI, the GPU2D and DCACHE2 have no model. They stop the run when
+//! touched, naming the register, as do UCPD1 and the TSC.
 
 use std::sync::OnceLock;
 

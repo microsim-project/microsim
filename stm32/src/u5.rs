@@ -20,9 +20,9 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
     dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, fsmc, gate, gfxmmu, gpio, gtzc, hash, hsi,
-    i2c, icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, otg, pka, pwr, ramcfg,
-    rcc, reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb,
-    vrefbuf, wwdg,
+    i2c, icache, iwdg, lpgpio, lptim, ltdc, mdf, octospi, octospim, opamp, otfdec, otg, pka, pwr,
+    ramcfg, rcc, reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart,
+    usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -202,6 +202,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gtzc2_tzsc" => (gtzc::tzsc::add, gtzc::tzsc::REGISTERS_2),
         "lpdma" => (dma::u5::add, dma::u5::LPDMA_REGISTERS),
         "lpgpio" => (lpgpio::add, lpgpio::REGISTERS),
+        "ltdc" => (ltdc::add, ltdc::REGISTERS),
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
         "lpuart" => (usart::u5_add, usart::LPUART_REGISTERS),
         "usart" => (usart::u5_add, usart::REGISTERS),
@@ -264,6 +265,7 @@ fn extras(kind: &str) -> Extras {
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
         "lpgpio" => (&[], lpgpio::SIGNALS),
         "lptim" => (&[], lptim::u5::SIGNALS),
+        "ltdc" => (&[], ltdc::SIGNALS),
         "hspi" => (octospi::hspi::REGISTERS, octospi::hspi::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
         "octospim" => (&[], octospim::SIGNALS),
@@ -477,6 +479,10 @@ pub struct State {
     pub pka_ram_losses: u32,
     /// The same of the CLUTs of the DMA2D, by DMA2DRAMPDS.
     pub dma2d_ram_losses: u32,
+    /// The same of the look-up table of the GFXMMU, by GPRAMPDS.
+    pub gfxmmu_ram_losses: u32,
+    /// The same of the CLUTs of the LTDC, by GPRAMPDS, or Stop 2 or Stop 3.
+    pub ltdc_ram_losses: u32,
     /// The banks of the U5's FSMC that have the erratum of bursts of bytes, as
     /// their memory is a PSRAM: the GPDMA reports it.
     pub fsmc_drops_byte_bursts: [bool; 4],
@@ -581,6 +587,8 @@ impl State {
             pram_losses: 0,
             pka_ram_losses: 0,
             dma2d_ram_losses: 0,
+            gfxmmu_ram_losses: 0,
+            ltdc_ram_losses: 0,
             fsmc_drops_byte_bursts: [false; 4],
             rng_has_numbers: false,
             backup_sram_clocked: true,

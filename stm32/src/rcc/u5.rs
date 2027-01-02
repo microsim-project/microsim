@@ -447,11 +447,12 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// The fields that a chip has with the peripheral: its place in [`CCIPR`] and
 /// the field.
-const OPTIONAL_CCIPR: [(&str, usize, u32); 7] = [
+const OPTIONAL_CCIPR: [(&str, usize, u32); 8] = [
     ("USART2", 0, 0b11 << 2),
     ("SAI2", 1, 0b111 << 8),
     ("USART6", 1, 0b11 << 16),
     ("HSPI1", 1, 0b11 << 22),
+    ("LTDC", 1, 1 << 18),
     ("I2C5", 1, 0b11 << 24),
     ("I2C6", 1, 0b11 << 26),
     ("OTG_HS", 1, outputs::OTGHSSEL),
@@ -460,11 +461,12 @@ const OPTIONAL_CCIPR: [(&str, usize, u32); 7] = [
 /// divides the source by.
 type KernelOutput = (Source, usize, u32, fn(Pll) -> u64);
 /// Those that clock peripherals behind a gate.
-const KERNEL_OUTPUTS: [KernelOutput; 7] = [
+const KERNEL_OUTPUTS: [KernelOutput; 8] = [
     (Source::Pll1P, 0, pll::PEN, Pll::p),
     (Source::Pll1Q, 0, pll::QEN, Pll::q),
     (Source::Pll2Q, 1, pll::QEN, Pll::q),
     (Source::Pll2P, 1, pll::PEN, Pll::p),
+    (Source::Pll2R, 1, pll::REN, Pll::r),
     (Source::Pll3P, 2, pll::PEN, Pll::p),
     (Source::Pll3Q, 2, pll::QEN, Pll::q),
     (Source::Pll3R, 2, pll::REN, Pll::r),

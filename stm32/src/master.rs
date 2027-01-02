@@ -1,15 +1,16 @@
 //! The accesses of a peripheral that is a master on the bus to the data
-//! memories: RM0456 rev 7 sections 2.1.6, 2.1.9 and 2.1.10.
+//! memories: RM0456 rev 7 sections 2.1.6, 2.1.7, 2.1.9 and 2.1.10.
 
 use std::ops::Range;
 
 use microsim_core::peripheral::Size;
 use microsim_core::peripheral::task::Cx;
 
-use crate::gtzc::Source;
-use crate::{Shared, trustzone};
+use crate::gtzc::{self, Source};
+use crate::{Shared, gfxmmu, trustzone};
 
-/// Where the bus of an SDMMC's IDMA, of the OTG_HS or of the GFXMMU goes:
+/// Where the bus of an SDMMC's IDMA, of the OTG_HS, of the GFXMMU or of the
+/// LTDC goes, whose bus has the GFXMMU too:
 /// "internal flash memory, internal SRAMs (SRAM1, SRAM2, SRAM3, SRAM5, and
 /// SRAM6) and external memories through FSMC, HSPI1, or OCTOSPIs".
 const TARGETS: [Range<u32>; 3] =
@@ -30,7 +31,10 @@ pub(crate) async fn data_access<R: 'static>(
     size: Size,
     value: Option<u32>,
 ) -> Option<u32> {
-    if !TARGETS.iter().any(|target| target.contains(&target_of(address, cx))) {
+    let target = target_of(address, cx);
+    let is_reached = TARGETS.iter().any(|range| range.contains(&target))
+        || source == gtzc::LTDC && gfxmmu::is_virtual(target);
+    if !is_reached {
         return None;
     }
     // Section 3.5.4: the GTZC gives a master the rights of its registers.

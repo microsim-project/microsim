@@ -50,7 +50,7 @@ use crate::rcc::lanes;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 mod engine;
-mod pixel;
+pub(crate) mod pixel;
 
 use engine::{Job, Transfer};
 use pixel::{Clut, Input, Output};

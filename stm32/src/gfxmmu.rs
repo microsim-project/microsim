@@ -49,11 +49,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 
 use crate::gate::Gate;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, gtzc, master, trustzone,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gtzc, master,
+    trustzone,
 };
 
 mod cache;
@@ -145,7 +146,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         sr: 0,
         dvr: 0,
         buffers: [0; 4],
-        table: vec![[0; 2]; LINES],
+        table: vec![Some([0; 2]); LINES],
+        losses: 0,
         low: 0,
         cache: Cache::default(),
         target: 0,
@@ -173,6 +175,10 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// What a line of the look-up table is that was not written since.
+const LOST: &str =
+    "an entry of the look-up table of the GFXMMU that a Stop mode lost (PWR_CR2 GPRAMPDS)";
+
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
 }
@@ -189,8 +195,11 @@ struct Regs {
     dvr: u32,
     /// GFXMMU_B0CR to GFXMMU_B3CR.
     buffers: [u32; 4],
-    /// GFXMMU_LUTxL and GFXMMU_LUTxH of each line.
-    table: Vec<[u32; 2]>,
+    /// GFXMMU_LUTxL and GFXMMU_LUTxH of each line, which are unknown once a
+    /// Stop mode switched their memory off.
+    table: Vec<Option<[u32; 2]>>,
+    /// `gfxmmu_ram_losses` of [`State`](crate::u5::State) as it saw it last.
+    losses: u32,
     /// What was written to a GFXMMU_LUTxL last, which a write of a GFXMMU_LUTxH
     /// puts into the table with it (section 21.4.2).
     low: u32,
@@ -209,10 +218,14 @@ struct Found {
 }
 
 impl Regs {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn check(&mut self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             let what = "the GFXMMU with its clock disabled in RCC_AHB1ENR";
             return Err(PeripheralFault::Unmodelled { what });
+        }
+        let losses = cx.shared::<Shared>().u5.gfxmmu_ram_losses;
+        if std::mem::replace(&mut self.losses, losses) != losses {
+            self.table.fill(None);
         }
         match size {
             Size::Word => Ok(()),
@@ -226,11 +239,12 @@ impl Regs {
         let (buffer, offset) = ((offset / BUFFER) as usize, offset % BUFFER);
         let blocks = if self.cr & BM192 != 0 { 192 } else { 256 };
         let (line, block) = (offset / BLOCK / blocks, offset / BLOCK % blocks);
-        let Some(&[low, high]) = self.table.get(line as usize) else {
+        let Some(entry) = self.table.get(line as usize) else {
             return undefined(
                 "a virtual buffer of the GFXMMU beyond its 1024 lines of 192 blocks (192BM)",
             );
         };
+        let Some([low, high]) = *entry else { return undefined(LOST) };
         let [_, first, last, _] = low.to_le_bytes().map(u32::from);
         if low & EN == 0 || !(first..=last).contains(&block) {
             return Ok(None);
@@ -311,7 +325,7 @@ impl Regs {
             return undefined("a reserved bit of the look-up table of the GFXMMU");
         }
         if is_high {
-            self.table[offset as usize / 8] = [self.low, value];
+            self.table[offset as usize / 8] = Some([self.low, value]);
         } else {
             self.low = value;
         }
@@ -336,7 +350,10 @@ impl MemoryMapped for Regs {
             0x20..0x30 => Ok(self.buffers[(offset - reg::B0CR) as usize / 4]),
             reg::LUT..reg::END => {
                 let entry = (offset - reg::LUT) as usize / 4;
-                Ok(self.table[entry / 2][entry % 2])
+                match self.table[entry / 2] {
+                    Some(line) => Ok(line[entry % 2]),
+                    None => undefined(LOST),
+                }
             }
             _ => Err(self.names.no_model(offset)),
         }
@@ -388,6 +405,11 @@ fn mask(size: Size) -> u32 {
 impl Registers for Regs {
     fn interrupts(&self, _: u64) -> u64 {
         u64::from(self.sr & self.cr & INTERRUPTS != 0) << self.irq
+    }
+
+    fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        self.clone_from(initial);
+        self.losses = cx.shared::<Shared>().u5.gfxmmu_ram_losses;
     }
 }
 

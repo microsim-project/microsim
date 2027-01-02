@@ -33,7 +33,7 @@ pub(super) fn input_bits(mode: u32) -> Option<u32> {
 }
 
 /// The same of an output format.
-pub(super) fn output_bits(mode: u32) -> Option<u32> {
+pub(crate) fn output_bits(mode: u32) -> Option<u32> {
     match mode {
         ARGB8888 => Some(32),
         RGB888 => Some(24),
@@ -45,7 +45,7 @@ pub(super) fn output_bits(mode: u32) -> Option<u32> {
 /// What an address has to be a multiple of for pixels of `bits`: "a 32-bit per
 /// pixel format must be 32-bit aligned, a 16-bit per pixel format must be
 /// 16-bit aligned" (section 19.5.4).
-pub(super) fn alignment(bits: u32) -> u32 {
+pub(crate) fn alignment(bits: u32) -> u32 {
     match bits {
         32 => 4,
         16 => 2,
@@ -70,7 +70,7 @@ fn places(mode: u32) -> Places {
 /// A channel of `bits` in eight: "performed by copying the MSBs into the LSBs".
 /// One without bits is an alpha value that is not there, "automatically set to
 /// 0xFF".
-fn expanded(value: u32, bits: u32) -> u32 {
+pub(crate) fn expanded(value: u32, bits: u32) -> u32 {
     match bits {
         0 => 0xFF,
         1 => value * 0xFF,
@@ -80,7 +80,7 @@ fn expanded(value: u32, bits: u32) -> u32 {
 }
 
 /// Alpha, red, green and blue, each of eight bits.
-pub(super) type Colour = [u32; 4];
+pub(crate) type Colour = [u32; 4];
 
 /// A CLUT, whose entries are unknown until they are written.
 #[derive(Clone)]
@@ -178,7 +178,7 @@ impl Input {
 }
 
 /// The channels of a pixel in one of the direct formats.
-fn channels(raw: u32, mode: u32) -> Colour {
+pub(crate) fn channels(raw: u32, mode: u32) -> Colour {
     places(mode).map(|(low, bits)| expanded(raw >> low & ((1 << bits) - 1), bits))
 }
 

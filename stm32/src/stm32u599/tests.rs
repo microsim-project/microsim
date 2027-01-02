@@ -22,10 +22,9 @@ const PACKAGES: [(&str, &str, usize); 6] = [
 ];
 
 /// The registers of each peripheral for graphics, in table 6, and its enable.
-const GRAPHICS: [(&str, u32, u32, u32); 4] = [
+const GRAPHICS: [(&str, u32, u32, u32); 3] = [
     ("GPU2D", 0x4002_F000, 0x88, 20),
     ("DCACHE2", 0x4003_1800, 0x88, 21),
-    ("LTDC", 0x4001_6808, 0xA4, 26),
     ("DSI", 0x4001_6C00, 0xA4, 27),
 ];
 
@@ -56,7 +55,8 @@ fn each_part_has_its_package() {
 }
 
 /// Table 2 of DS13633 rev 3: the chip has the GPU2D, the GFXMMU, the LTDC and
-/// the DSI, and an STM32U595 none of them. These have no model. Each has the
+/// the DSI, and an STM32U595 none of them. The GPU2D, its DCACHE2 and the DSI
+/// have no model. Each has the
 /// bit of sections 11.8.29 and 11.8.36 that enables its clock.
 #[test]
 fn a_peripheral_for_graphics_faults_by_name() {
@@ -93,17 +93,17 @@ fn dcache2en_is_set_until_it_is_cleared() {
     assert_eq!(mcu.read(RCC_AHB1ENR, Size::Word), Ok(0xD020_0100));
 }
 
-/// RM0456 rev 7 section 10.10.2: PWR_CR2 has DC2RAMPDS, GPRAMPDS and DSIRAMPDS
+/// RM0456 rev 7 section 10.10.2: PWR_CR2 has DC2RAMPDS and DSIRAMPDS
 /// for the chip's SRAMs without a model. On an STM32U595 they are reserved.
 #[test]
 fn switching_off_the_srams_for_graphics_is_refused() {
     for (device, what) in
-        [(device(), "graphic peripherals"), (crate::stm32u595::device(), "reserved bit")]
+        [(device(), "DCACHE2 or the DSI"), (crate::stm32u595::device(), "reserved bit")]
     {
         let mut mcu = of(Config::new(device).skip_start_up());
         let enabled = mcu.read(RCC + 0x94, Size::Word).unwrap();
         mcu.write(RCC + 0x94, Size::Word, enabled | 1 << 2).unwrap();
-        for bit in [7, 24, 25] {
+        for bit in [7, 25] {
             let error = mcu.write(0x4602_0804, Size::Word, 1 << bit).unwrap_err().to_string();
             assert!(error.contains(what), "{error}");
         }

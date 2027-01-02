@@ -1,18 +1,19 @@
 //! The kernel clocks that RCC_CCIPR1 to RCC_CCIPR3 of the STM32U5 select.
 //!
 //! They are for the U(S)ARTs, LPUART1, the SPIs, the I2Cs, the OCTOSPIs, the
-//! HSPI, the FDCAN, the SDMMCs, the SAIs, the MDF, the ADF and the LPTIMs:
-//! RM0456 rev 7 sections 11.8.46 to 11.8.48.
+//! HSPI, the LTDC, the FDCAN, the SDMMCs, the SAIs, the MDF, the ADF and the
+//! LPTIMs: RM0456 rev 7 sections 11.8.46 to 11.8.48.
 //!
 //! The first four run from the PCLK of their APB, SYSCLK, the HSI16, and the
 //! LSE or MSIK. Both OCTOSPIs run from SYSCLK, MSIK, or the output Q of PLL1 or
 //! PLL2. The HSPI runs from SYSCLK, the output Q of PLL1 or PLL2, or the output
-//! R of PLL3, and the FDCAN from the HSE, the output Q of PLL1 or the output P
-//! of PLL2. The SDMMC runs from the output P of PLL1 or from ICLK, which is the
-//! HSI48, MSIK, or the output Q of PLL1 or PLL2 in turn. The SAI runs from the
-//! output P of a PLL or from the HSI16, and the MDF and the ADF from HCLK, the
-//! output P of PLL1, the output Q of PLL3 or MSIK. The clock on the pin
-//! AUDIOCLK, which all three can have too, has no model, and is never ready.
+//! R of PLL3, the LTDC from the output R of PLL3 or PLL2, and the FDCAN from
+//! the HSE, the output Q of PLL1 or the output P of PLL2. The SDMMC runs from
+//! the output P of PLL1 or from ICLK, which is the HSI48, MSIK, or the output Q
+//! of PLL1 or PLL2 in turn. The SAI runs from the output P of a PLL or from the
+//! HSI16, and the MDF and the ADF from HCLK, the output P of PLL1, the output Q
+//! of PLL3 or MSIK. The clock on the pin AUDIOCLK, which all three can have
+//! too, has no model, and is never ready.
 //!
 //! A peripheral may be clocked in RCC only while the clock it is on is ready,
 //! and while it is, that clock may not be switched off or change its frequency,
@@ -97,6 +98,7 @@ const LPTIM: &[Source] = &[Source::Msik, Source::Lsi, Source::Hsi16, Source::Lse
 const LPTIM_ON_PCLK: &[Source] = &[Source::Pclk, Source::Lsi, Source::Hsi16, Source::Lse];
 const OCTOSPI: &[Source] = &[Source::Sysclk, Source::Msik, Source::Pll1Q, Source::Pll2Q];
 const HSPI: &[Source] = &[Source::Sysclk, Source::Pll1Q, Source::Pll2Q, Source::Pll3R];
+const LTDC: &[Source] = &[Source::Pll3R, Source::Pll2R];
 const FDCAN: &[Source] = &[Source::Hse, Source::Pll1Q, Source::Pll2P];
 const SAI: &[Source] =
     &[Source::Pll2P, Source::Pll3P, Source::Pll1P, Source::Audioclk, Source::Hsi16];
@@ -141,6 +143,7 @@ const SELECTIONS: &[Selection] = &[
     selection("OCTOSPI1", 1, 0b11 << 20, OCTOSPI),
     selection("OCTOSPI2", 1, 0b11 << 20, OCTOSPI),
     selection("HSPI1", 1, 0b11 << 22, HSPI),
+    selection("LTDC", 1, 1 << 18, LTDC),
     selection("SAI1", 1, 0b111 << 5, SAI),
     selection("SAI2", 1, 0b111 << 8, SAI),
     selection("USART6", 1, 0b11 << 16, WITH_LSE),
@@ -337,12 +340,11 @@ impl Ready<'_> {
             | Source::Pll1Q
             | Source::Pll2Q
             | Source::Pll2P
+            | Source::Pll2R
             | Source::Pll3P
             | Source::Pll3Q
             | Source::Pll3R => &self.plls.iter().find(|(output, _)| *output == source)?.1,
-            Source::Lsi | Source::Pll2R => {
-                unreachable!("only LPTIMs, the ADCs and the DAC run from it")
-            }
+            Source::Lsi => unreachable!("only LPTIMs and the DAC run from it"),
             Source::Iclk => unreachable!("`Selection::source` gives the one that it is"),
         };
         let (hz, phase) = (clock.hz(), clock.ready_at()?);

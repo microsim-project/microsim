@@ -219,6 +219,8 @@ pub mod lacking;
 pub mod limits;
 #[doc(hidden)]
 pub mod lsi;
+#[cfg(feature = "stm32u5")]
+pub mod ltdc;
 #[doc(hidden)]
 pub mod mco;
 #[doc(hidden)]
@@ -3151,6 +3153,9 @@ fn peripherals_add(chip: &Description, cx: &mut Context) {
     if chip.backup_sram.is_some() {
         if !comp::is_second_on(chip) {
             cx.absent.push(comp::COMP2);
+        }
+        if chip.peripheral("LTDC").is_none() {
+            cx.absent.push(ltdc::LINE_TRIGGER);
         }
         cx.shared.u5.gtzc = gtzc::State::new(chip, cx.trustzone);
         cx.shared.u5.aware = trustzone::aware::State::new(chip, cx.trustzone);

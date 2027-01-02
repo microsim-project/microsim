@@ -53,6 +53,7 @@ pub fn freezes(kind: &str) -> bool {
     let others = [
         "usart", "lpuart", "spi", "hspi", "octospi", "sdmmc", "fdcan", "i2c", "lptim", "dma",
         "gpdma", "lpdma", "dma2d", "fsmc", "adc", "rng", "pka", "sai", "adf", "mdf", "gfxmmu",
+        "ltdc",
     ];
     kind.starts_with("tim") || others.contains(&kind)
 }

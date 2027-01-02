@@ -2,8 +2,7 @@
 # 43.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
-# them.
+# ST's STM32U5A9.svd, with the manual's names.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global", "error"]
