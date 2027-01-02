@@ -558,7 +558,8 @@ impl Connection {
     /// The same connection for an end that is capable of high speed. A device
     /// gives the driver of its `pull_up` on D+, which the [`Transceiver`]
     /// disconnects at high speed, and connects again. Until then it is the
-    /// device's own.
+    /// device's own. A port that can be either end gives it too, as a
+    /// [`Role::Host`] leaves it alone.
     pub fn with_high_speed(self, sim: &mut Builder, pull_up: Option<DriverId>) -> Connection {
         let Pins { dp, dm } = self.pins;
         let rails = sim.rails(sim.component()).expect("a driver was added, which needs rails");
@@ -822,9 +823,7 @@ impl<C: Context> Transceiver<C> {
     /// Go to high speed, whose idle state is the same as SE0.
     fn high_speed_enter(&mut self) {
         self.high_speed_drive(LineState::Se0);
-        if let Some(pull_up) = self.high_speed().pull_up {
-            self.cx.drive(pull_up, Drive::HighZ);
-        }
+        self.pull_up_drive(Drive::HighZ);
         self.speed = Speed::High;
         (self.suspended, self.was_high_speed) = (false, None);
         (self.reset, self.resume, self.reverted, self.last_end) = (None, None, None, None);
@@ -838,11 +837,17 @@ impl<C: Context> Transceiver<C> {
         for driver in high_speed.data {
             self.cx.drive(driver, Drive::HighZ);
         }
-        if let Some(pull_up) = high_speed.pull_up {
-            self.cx.drive(pull_up, Drive::PullUp);
-        }
+        self.pull_up_drive(Drive::PullUp);
         self.speed = self.connection.speed;
         (self.last_end, self.is_disconnected) = (None, false);
+    }
+
+    /// Drive the pull-up of a device.
+    fn pull_up_drive(&self, drive: Drive) {
+        let pull_up = self.connection.high_speed.and_then(|high_speed| high_speed.pull_up);
+        if let Some(pull_up) = pull_up.filter(|_| self.role == Role::Device) {
+            self.cx.drive(pull_up, drive);
+        }
     }
 
     /// D+ and D− as it reads them at the speed of the bus.
@@ -1008,6 +1013,7 @@ impl<C: Context> Transceiver<C> {
             is_high_speed = either(done.as_mut(), self.device_chirp_hear(start)).await.is_some();
         } else {
             self.drive_resume(LineState::Se0);
+            done.as_mut().await;
         }
         if is_high_speed {
             let chirps = async {
@@ -1026,7 +1032,6 @@ impl<C: Context> Transceiver<C> {
             self.cx.until(end).await;
             return self.high_speed_enter();
         }
-        done.await;
         self.cx.delay(tail).await;
         if is_capable {
             self.high_speed_leave();

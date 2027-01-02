@@ -29,6 +29,12 @@ impl Bus {
     }
 
     fn end(&mut self, role: Role, is_capable: bool) -> Transceiver {
+        self.end_with(role, is_capable, role == Role::Device)
+    }
+
+    /// The same where `has_pull_up` is whether it has one, which only a device
+    /// connects.
+    fn end_with(&mut self, role: Role, is_capable: bool, has_pull_up: bool) -> Transceiver {
         let (reference, by) = match role {
             Role::Host => ("U1", "a USB host"),
             Role::Device => ("U2", "a USB device"),
@@ -36,9 +42,9 @@ impl Bus {
         let component = self.sim.component_add(reference, None);
         self.sim.rails_set(component, self.rails);
         let mut builder = self.sim.build(component);
-        let pull_up = (role == Role::Device).then(|| {
+        let pull_up = has_pull_up.then(|| {
             let driver = builder.driver_add(self.pins.dp, PULLS);
-            builder.drive(driver, Drive::PullUp);
+            builder.drive(driver, if role == Role::Device { Drive::PullUp } else { Drive::HighZ });
             driver
         });
         let mut connection = Connection::new(&mut builder, self.pins, by);
@@ -207,6 +213,34 @@ fn a_reset_until_a_future_is_done_goes_on_for_the_end_of_the_chirps() {
     let (speed, more) = bus.finish(&host);
     assert_eq!([speed, bus.sim.result_take(&device).unwrap()], [Speed::High; 2]);
     assert!((Time::from_us(200)..=Time::from_us(250)).contains(&more), "{more}");
+}
+
+/// So does one with a device that does not chirp, where the future, which may
+/// not be asked again once it is done, has been waited for already.
+#[test]
+fn a_reset_until_a_future_is_done_ends_with_it_at_full_speed() {
+    let mut bus = Bus::new();
+    let mut host = bus.host();
+    let _device = bus.end(Role::Device, false);
+    let host = bus.spawn(async move |cx| {
+        cx.until(START).await;
+        host.reset_send_until(async { cx.delay(RESET).await }).await;
+        (host.speed(), cx.now())
+    });
+    assert_eq!(bus.finish(&host), (Speed::Full, START + RESET));
+}
+
+/// A port that can be a device too has a pull-up, which it has no use for as a
+/// host. With it D+ would be at 95 mV here.
+#[test]
+fn a_host_leaves_its_own_pull_up_alone() {
+    let mut bus = Bus::new();
+    let (host, device) = (bus.end_with(Role::Host, true, true), bus.device());
+    let [(mut host, _), (_device, _)] = reset(&mut bus, host, device);
+    assert_eq!(host.speed(), Speed::High);
+    let left = bus.spawn(async move |_| host.high_speed_leave());
+    bus.finish(&left);
+    close(bus.volts(), [0.0, 0.0]);
 }
 
 /// Section 7.1.1.3: 17.78 mA into 45 Ω at each end make 400 mV, and the other
