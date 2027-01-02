@@ -92,9 +92,11 @@
 //! - programming or erasing the main flash from the RAM under read protection,
 //!   but for the erase of all of it
 //! - a wrong key, which is a bus error, and a key while what it unlocks is
-//!   unlocked, but for the right ones in FLASH_KEYR, which do nothing
+//!   unlocked, but for the right ones in FLASH_KEYR and FLASH_MODEKEYR, which
+//!   do nothing
 //! - a write of another size than PG and FTPG take, which is a bus error for PG
-//! - a write to a register while BSY is set, which section 16.4.3 prohibits
+//! - a write to a register while BSY is set, which section 16.4.3 prohibits,
+//!   but for one to FLASH_ADDR, which does nothing (section 16.3.6)
 //! - programming flash that is not erased, of which the manual says nothing
 //! - more than one mode at a time, an address in FLASH_ADDR that is not the
 //!   first of what STRT erases or programs, and a page whose 16 words were not
@@ -874,10 +876,11 @@ impl Regs {
     }
 
     /// Write FLASH_MODEKEYR, section 16.4.5.
+    ///
+    /// The section does not say what the keys do while FLOCK is clear. PicoRVD
+    /// writes them before each erase and each page, and locks nothing in
+    /// between.
     fn fast_key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if self.ctlr & FLOCK == 0 {
-            return refused("a key in FLASH_MODEKEYR while the fast modes are not locked");
-        }
         let wrong = "a wrong key in FLASH_MODEKEYR, which locks the fast modes until a reset,";
         if key_take(value, &mut self.first_fast_key, wrong)? {
             self.ctlr &= !FLOCK;
@@ -1048,6 +1051,11 @@ impl MemoryMapped for Regs {
         }
         word_check(size)?;
         if self.busy.is_some() {
+            // Section 16.3.6: it "cannot be written" then. PicoRVD does so
+            // right after BUFRST.
+            if offset == reg::ADDR {
+                return Ok(());
+            }
             return refused("a write to a register of FLASH while FLASH_STATR's BSY is set");
         }
         match offset {

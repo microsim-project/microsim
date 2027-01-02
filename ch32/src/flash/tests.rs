@@ -282,6 +282,17 @@ fn the_two_keys_again_leave_the_control_register_unlocked() {
     b.refuses(reg::KEYR, KEYS[1], "a wrong key");
 }
 
+/// RM section 16.4.5 does not say so. PicoRVD, which programs real chips,
+/// writes the keys before each erase and each page, and sets FLOCK in none of
+/// them.
+#[test]
+fn the_two_keys_again_leave_the_fast_modes_unlocked() {
+    let mut b = Bench::new();
+    b.unlock(&[reg::MODEKEYR]);
+    assert_eq!(b.get(reg::CTLR), UNLOCKED);
+    b.refuses(reg::MODEKEYR, KEYS[1], "a wrong key");
+}
+
 /// RM section 16.4.5.
 #[test]
 fn the_fast_modes_have_a_lock_of_their_own() {
@@ -456,12 +467,28 @@ fn programming_flash_that_is_not_erased_is_refused() {
     assert!(b.try_pass(LONGEST).unwrap_err().contains("not erased"));
 }
 
+/// RM section 16.3.6: "When the BSY bit in FLASH_STATR register is '1', this
+/// register cannot be written."
+#[test]
+fn the_address_register_keeps_its_value_during_an_operation() {
+    let mut b = Bench::new();
+    b.fill(&[TARGET, TARGET + PAGE]);
+    b.set(reg::CTLR, FTER);
+    b.set(reg::ADDR, TARGET);
+    b.set(reg::CTLR, FTER | STRT);
+    b.set(reg::ADDR, TARGET + PAGE);
+    b.finish();
+    b.set(reg::CTLR, FTER | STRT);
+    b.finish();
+    assert_eq!(b.erased(&[TARGET, TARGET + PAGE]), [true, false]);
+}
+
 /// RM section 16.4.3: BSY prohibits a "write operation to any register".
 #[test]
 fn the_registers_take_no_write_during_an_operation() {
     let mut b = Bench::new();
     b.set(reg::CTLR, MER | STRT);
-    for register in [reg::ACTLR, reg::STATR, reg::CTLR, reg::ADDR] {
+    for register in [reg::ACTLR, reg::STATR, reg::CTLR] {
         b.refuses(register, 0, "while FLASH_STATR's BSY is set");
     }
     b.store_refused(TARGET, Size::Half, "while FLASH_STATR's BSY is set");
@@ -511,7 +538,6 @@ fn what_has_no_model_in_flash_is_refused_by_name() {
     for (register, value, text) in [
         (reg::CTLR, 1 << 3, "reserved bit in FLASH_CTLR"),
         (reg::STATR, 1 << 6, "reserved bit in FLASH_STATR"),
-        (reg::MODEKEYR, KEYS[0], "not locked"),
         (reg::OBR, 0, "read-only"),
         (reg::WPR, 0, "read-only"),
     ] {
