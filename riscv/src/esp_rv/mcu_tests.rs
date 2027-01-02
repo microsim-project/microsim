@@ -313,9 +313,8 @@ fn us(us: u64) -> Time {
 fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
     let (mut mcu, led) = chip(asm!("lui a0, 0x60000\nli a1, 1\nsw a1, 0(a0)\nj ."));
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
-    // SW takes cycles 2 and 3. Its access is in the last and takes effect at
-    // the edge that ends it.
-    assert_eq!(mcu.nets().history(led).last(), Some(&(us(4), Level::High)));
+    // SW is in cycle 2, and its access takes effect at the edge that ends it.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(3), Level::High)));
 }
 
 #[test]
@@ -332,10 +331,10 @@ fn an_instruction_waits_for_a_peripheral_that_answers_later() {
         "
     ));
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
-    // The access of LW is in cycle 3, and its answer comes 25 cycles later.
-    assert_eq!(mcu.cpu.x(A2), 28);
+    // The access of LW is in cycle 2, and its answer comes 25 cycles later.
+    assert_eq!(mcu.cpu.x(A2), 27);
     let (lit, _) = *mcu.nets().history(led).last().unwrap();
-    assert_eq!(lit, us(59));
+    assert_eq!(lit, us(57));
 }
 
 /// A fetch from a peripheral waits for the word, and then starts again.
@@ -419,8 +418,8 @@ fn the_counter_counts_the_jumps_that_are_skipped() {
         "
     ));
     assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
-    // A jump takes 3 cycles.
-    assert!((1_000..1_010).contains(&mcu.cpu.x(A2)), "{}", mcu.cpu.x(A2));
+    // A jump takes 2 cycles.
+    assert!((1_500..1_510).contains(&mcu.cpu.x(A2)), "{}", mcu.cpu.x(A2));
 }
 
 /// The timer's interrupt wakes the core, which runs its handler.

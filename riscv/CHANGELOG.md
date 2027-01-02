@@ -48,7 +48,7 @@ What changes for users of `microsim-riscv`.
   and the microcontroller that a chip is built on. It runs RV32IMC in M-mode and
   U-mode, with the PMP, the trigger units, which raise breakpoint exceptions,
   and the performance counter with the CSRs that the manual leaves out. Its cycle
-  counts are provisional. A store right after a misaligned load from read-only
+  counts are those measured on an ESP32-C3. A store right after a misaligned load from read-only
   memory stops the run, by the erratum CPU-863. The microcontroller has the
   interrupt matrix, the interrupt controller, the log of the PC at a reset and the
   monitor of the SP.

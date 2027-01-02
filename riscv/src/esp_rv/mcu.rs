@@ -354,11 +354,10 @@ impl Core for Hart {
             }
             // Its repetitions can be skipped, as long as the skipping stops
             // where one of them would have ended anyway.
-            Progress::Done(cycles)
-                if self.cpu.pc == at && is_jump_to_itself(mem, chip, at, start) =>
-            {
-                self.spinning = Some(cycles);
-                Ok(Step::Idle(u64::from(cycles)))
+            Progress::Done(_) if self.cpu.pc == at && is_jump_to_itself(mem, chip, at, start) => {
+                let period = self.cpu.spin_period();
+                self.spinning = Some(period);
+                Ok(Step::Idle(u64::from(period)))
             }
             Progress::Done(_) => Ok(Step::Running),
         }

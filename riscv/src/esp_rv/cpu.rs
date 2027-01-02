@@ -21,12 +21,30 @@
 //! A load or store may be misaligned. One that crosses a boundary between two
 //! words is two accesses. See [`Cpu`] for the erratum about them.
 //!
-//! **The cycle counts are provisional.** The manual says that the pipeline has
-//! 4 stages and that memory has no wait cycles (section 1.2), and gives no
-//! cycles for the instructions. Here an instruction takes one, one more for an
-//! access to data and for each it is split into, two more if it jumps, and 32
-//! more if it divides. Entering a handler takes as long as a jump. No test on
-//! hardware settles them yet.
+//! # Cycles
+//!
+//! The manual says that the pipeline has 4 stages and that memory has no wait
+//! cycles (section 1.2), and gives no cycles for the instructions. They are
+//! measured with mpccr, the CPU's cycle counter, on an ESP32-C3 of revision
+//! 0.4 that ran from its SRAM at 160 MHz:
+//!
+//! | Instruction | Cycles |
+//! |---|---|
+//! | Loads and stores | 1, or 2 if they cross a boundary between words |
+//! | JAL | 2 |
+//! | JALR and a branch that is taken | 3 |
+//! | MULH, MULHSU, MULHU | 5 |
+//! | DIV, DIVU, REM, REMU | 3, and 1 for each leading zero of the divisor's magnitude |
+//! | FENCE, FENCE.I | 4 |
+//! | MRET, and entering a handler | 5 |
+//! | All others | 1 |
+//!
+//! One more passes before an instruction that uses what the one before it
+//! loaded, and before one that is jumped to if it has 32 bits and crosses a
+//! boundary between words. After a load or store on the instruction bus two
+//! more pass, if no other comes right after it, as the next instructions are
+//! fetched over that bus. Eight in a row took four cycles more than that on the
+//! chip, for which there is no rule here.
 
 use std::convert::Infallible;
 
@@ -151,14 +169,38 @@ enum Pending {
     Fetch,
 }
 
-/// The cycles of an instruction that neither accesses data nor jumps.
+/// What the last instruction leaves for the next to wait for.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    Nothing,
+    /// It loaded this register.
+    Load(usize),
+    /// It loaded this register on the instruction bus, or x0 if it stored.
+    InstructionBus(usize),
+    /// It jumped.
+    Jump,
+}
+
+// The cycles of the instructions: see the module.
+
+/// The cycles of most instructions, and of a load or store.
 const BASE: Cycles = 1;
-/// The cycles of a load or store. The access is in the last.
-const ACCESS: Cycles = 2;
-/// The cycles of an instruction that jumps.
+const JAL: Cycles = 2;
+/// The cycles of JALR, and of a branch that is taken.
 const JUMP: Cycles = 3;
-/// The cycles of a division.
-const DIVIDE: Cycles = 33;
+const MULH: Cycles = 5;
+const FENCE: Cycles = 4;
+/// The cycles of entering a handler for an exception, and of MRET. Measured as
+/// the entry, and as a round trip of an ECALL less the rest.
+const TRAP: Cycles = 5;
+const MRET: Cycles = 5;
+
+/// The cycles of a division by `divisor`.
+fn divide_cycles(funct3: u32, divisor: u32) -> Cycles {
+    let is_signed = funct3 & 1 == 0;
+    let magnitude = if is_signed { (divisor as i32).unsigned_abs() } else { divisor };
+    3 + magnitude.leading_zeros()
+}
 
 /// The ESP-RISC-V CPU of the ESP32-C3.
 ///
@@ -184,6 +226,10 @@ pub struct Cpu {
     asleep: Option<u64>,
     /// The core runs in U-mode.
     is_user: bool,
+    /// What the next instruction can have to wait for.
+    before: Before,
+    /// The cycles that the instruction being executed waited.
+    waited: Cycles,
     /// The address of the second access of a load that was split, if that was
     /// the last instruction.
     split_load: Option<u32>,
@@ -207,6 +253,8 @@ impl Cpu {
             pending: None,
             asleep: None,
             is_user: false,
+            before: Before::Nothing,
+            waited: 0,
             split_load: None,
             is_compressed: false,
             csrs: Csrs::new(0),
@@ -274,6 +322,12 @@ impl Cpu {
         self.now = self.now.max(cycle);
     }
 
+    /// The cycles that the jump to itself which was just executed takes each
+    /// time.
+    pub(super) fn spin_period(&self) -> Cycles {
+        JAL + Cycles::from(self.crosses_words())
+    }
+
     /// Go round a jump to itself, of `period` cycles each time, until `cycle`.
     pub(super) fn spin_until(&mut self, cycle: u64, period: Cycles) {
         let rounds = cycle.saturating_sub(self.now) / u64::from(period);
@@ -311,7 +365,7 @@ impl Cpu {
         if self.interrupt_is_next() {
             let id = self.lines.trailing_zeros();
             self.trap_enter(id, MCAUSE_INTERRUPT | id, 0, self.pc);
-            return Ok(Progress::Done(self.pass(JUMP)));
+            return Ok(Progress::Done(self.pass(TRAP)));
         }
         self.at = self.pc;
         // A trigger fires before the instruction's other exceptions. RISC-V
@@ -330,7 +384,7 @@ impl Cpu {
             Err(Trap::Fault(fault)) => Err(fault),
             Err(Trap::Exception(exception)) => {
                 self.trap_enter(0, exception.code(), exception.value(), self.at);
-                let cycles = self.pass(JUMP);
+                let cycles = self.pass(TRAP);
                 Ok(match exception {
                     Exception::Illegal(opcode) => Progress::Illegal { pc: self.at, opcode, cycles },
                     _ => Progress::Done(cycles),
@@ -354,7 +408,7 @@ impl Cpu {
         let value = answer?;
         match pending {
             Pending::Load(load) => self.load_read(bus, load, value),
-            Pending::Store => Ok(self.finish(ACCESS, counter::STORE)),
+            Pending::Store => Ok(self.finish(BASE, counter::STORE)),
             Pending::Fetch => Ok(Progress::Done(0)),
         }
     }
@@ -399,7 +453,56 @@ impl Cpu {
     /// Finish an instruction in which `events` occurred.
     fn finish<Io>(&mut self, cycles: Cycles, events: u32) -> Progress<Io> {
         self.count(events);
-        Progress::Done(self.pass(cycles))
+        let waited = std::mem::take(&mut self.waited);
+        Progress::Done(self.pass(waited + cycles))
+    }
+
+    /// Finish an instruction that jumps.
+    fn finish_jump<Io>(&mut self, cycles: Cycles, events: u32) -> Progress<Io> {
+        self.before = Before::Jump;
+        self.finish(cycles, events)
+    }
+
+    /// Whether the instruction being executed is in two words.
+    fn crosses_words(&self) -> bool {
+        !self.is_compressed && !self.at.is_multiple_of(4)
+    }
+
+    /// The cycles that the instruction `op` waits for the one before it.
+    fn wait_of(&self, before: Before, op: u32) -> Cycles {
+        let uses = |rd| rd != 0 && sources(op).contains(&rd);
+        match before {
+            Before::Nothing => 0,
+            Before::Load(rd) => uses(rd).into(),
+            Before::InstructionBus(rd) => {
+                let addr = match op & 0x7F {
+                    opcode::LOAD => Some(imm_i(op)),
+                    opcode::STORE => Some(imm_s(op)),
+                    _ => None,
+                };
+                let addr = addr.map(|offset| self.x[rs1(op)].wrapping_add(offset));
+                if uses(rd) || !addr.is_some_and(|addr| self.is_on_instruction_bus(addr)) {
+                    2
+                } else {
+                    0
+                }
+            }
+            Before::Jump => self.crosses_words().into(),
+        }
+    }
+
+    fn is_on_instruction_bus(&self, addr: u32) -> bool {
+        self.config.instruction_bus.is_some_and(|(first, last)| (first..=last).contains(&addr))
+    }
+
+    /// What a load of `rd`, or a store with 0 for it, at `addr` leaves for the
+    /// next instruction.
+    fn access_leaves(&mut self, addr: u32, rd: usize) {
+        self.before = if self.is_on_instruction_bus(addr) {
+            Before::InstructionBus(rd)
+        } else {
+            Before::Load(rd)
+        };
     }
 
     /// Count the instruction, in which `events` occurred.
@@ -429,6 +532,8 @@ impl Cpu {
         } else {
             fetched
         };
+        let before = std::mem::replace(&mut self.before, Before::Nothing);
+        self.waited = self.wait_of(before, op);
         let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
         let result = match op & 0x7F {
             opcode::LUI => imm_u(op),
@@ -436,18 +541,19 @@ impl Cpu {
             opcode::JAL => {
                 self.set_x(rd, self.pc);
                 self.pc = self.at.wrapping_add(imm_j(op));
-                return Ok(self.finish(JUMP, counter::JMP_UNCOND));
+                return Ok(self.finish_jump(JAL, counter::JMP_UNCOND));
             }
             opcode::JALR if funct3(op) == 0 => {
                 self.set_x(rd, self.pc);
                 self.pc = rs1.wrapping_add(imm_i(op)) & !1;
-                return Ok(self.finish(JUMP, counter::JMP_UNCOND));
+                return Ok(self.finish_jump(JUMP, counter::JMP_UNCOND));
             }
             opcode::BRANCH => {
                 let Some(is_taken) = alu::branch_taken(op, rs1, rs2) else { return Err(illegal) };
                 if is_taken {
                     self.pc = self.at.wrapping_add(imm_b(op));
-                    return Ok(self.finish(JUMP, counter::BRANCH | counter::BRANCH_TAKEN));
+                    let events = counter::BRANCH | counter::BRANCH_TAKEN;
+                    return Ok(self.finish_jump(JUMP, events));
                 }
                 return Ok(self.finish(BASE, counter::BRANCH));
             }
@@ -464,7 +570,11 @@ impl Cpu {
             opcode::OP_IMM => alu::op_imm(op, rs1).ok_or(illegal)?,
             opcode::OP if funct7(op) == 0b000_0001 => {
                 self.set_x(rd, alu::muldiv(funct3(op), rs1, rs2));
-                let cycles = if funct3(op) & 0b100 != 0 { DIVIDE } else { BASE };
+                let cycles = match funct3(op) {
+                    0 => BASE,
+                    1..=3 => MULH,
+                    funct3 => divide_cycles(funct3, rs2),
+                };
                 return Ok(self.finish(cycles, 0));
             }
             opcode::OP => alu::op(op, rs1, rs2).ok_or(illegal)?,
@@ -472,7 +582,7 @@ impl Cpu {
             // fetches each instruction as it runs it. RISC-V unprivileged ISA
             // 20191213, section 2.7 and chapter 3, has implementations ignore
             // the fields that are not used.
-            opcode::MISC_MEM if funct3(op) <= 1 => return Ok(self.finish(BASE, 0)),
+            opcode::MISC_MEM if funct3(op) <= 1 => return Ok(self.finish(FENCE, 0)),
             opcode::SYSTEM => {
                 return self.system(op, rd, rs1).map_err(|trap| trap.unwrap_or(illegal));
             }
@@ -494,7 +604,7 @@ impl Cpu {
             0x0010_0073 => return Err(Some(Trap::Exception(Exception::Breakpoint))),
             0x3020_0073 if !self.is_user => {
                 self.trap_return();
-                return Ok(self.finish(JUMP, 0));
+                return Ok(self.finish_jump(MRET, 0));
             }
             // WFI. Register 1.5, TW.
             0x1050_0073 if !self.is_user || self.csrs.mstatus & MSTATUS_TW == 0 => {
@@ -517,7 +627,7 @@ impl Cpu {
             _ => return Err(None),
         };
         let addr = (op >> 20) as u16;
-        let old = self.csrs.access(addr, update, self.is_user, self.now);
+        let old = self.csrs.access(addr, update, self.is_user, self.now + u64::from(self.waited));
         let old = old.map_err(|refused| match refused {
             Refused::Illegal => None,
             Refused::Unmodelled(what) => {
@@ -543,9 +653,9 @@ impl Cpu {
             self.split_load = Some((load.addr & !3) + 4);
         }
         let read = if load.addr.is_multiple_of(load.size.bytes()) {
-            bus.read(load.addr, load.size, ACCESS - 1)?
+            bus.read(load.addr, load.size, self.waited)?
         } else {
-            bus.read(load.addr & !3, Size::Word, ACCESS - 1)?
+            bus.read(load.addr & !3, Size::Word, self.waited)?
         };
         match read {
             Answer::Now(value) => Ok(self.load_read(bus, load, value)?),
@@ -566,14 +676,15 @@ impl Cpu {
         let Load { rd, addr, size, signed, low } = load;
         if addr.is_multiple_of(size.bytes()) {
             self.set_x(rd, alu::load_extend(value, size, signed));
-            return Ok(self.finish(ACCESS, counter::LOAD));
+            self.access_leaves(addr, rd);
+            return Ok(self.finish(BASE, counter::LOAD));
         }
         let (low, high) = match low {
             Some(low) => (low, value),
             None if !load.is_split() => (value, 0),
             None => {
                 load.low = Some(value);
-                match bus.read((addr & !3).wrapping_add(4), Size::Word, ACCESS)? {
+                match bus.read((addr & !3).wrapping_add(4), Size::Word, self.waited + 1)? {
                     Answer::Now(high) => (value, high),
                     Answer::Io(io) => {
                         self.pending = Some(Pending::Load(load));
@@ -586,7 +697,8 @@ impl Cpu {
         let value = (both >> (8 * (addr & 3))) as u32;
         let value = if size == Size::Half { value & 0xFFFF } else { value };
         self.set_x(rd, alu::load_extend(value, size, signed));
-        let cycles = ACCESS + Cycles::from(load.is_split());
+        let cycles = BASE + Cycles::from(load.is_split());
+        self.access_leaves(addr, rd);
         Ok(self.finish(cycles, counter::LOAD))
     }
 
@@ -602,24 +714,25 @@ impl Cpu {
         self.data_check(addr, size, Access::Store)
             .map_err(|addr| Trap::Exception(Exception::Store(addr)))?;
         self.bus_check(addr, size, true)?;
+        self.access_leaves(addr, 0);
         if addr.is_multiple_of(size.bytes()) {
-            if let Answer::Io(io) = bus.write(addr, size, value, ACCESS - 1)? {
+            if let Answer::Io(io) = bus.write(addr, size, value, self.waited)? {
                 self.pending = Some(Pending::Store);
                 return Ok(Progress::Waiting(io));
             }
-            return Ok(self.finish(ACCESS, counter::STORE));
+            return Ok(self.finish(BASE, counter::STORE));
         }
         let is_split = is_split(addr, size);
         for i in 0..size.bytes() {
             let byte = value >> (8 * i) & 0xFF;
             let at = addr.wrapping_add(i);
-            let cycle = ACCESS - 1 + Cycles::from(is_split && at & !3 != addr & !3);
+            let cycle = self.waited + Cycles::from(is_split && at & !3 != addr & !3);
             if let Answer::Io(_) = bus.write(at, Size::Byte, byte, cycle)? {
                 let what = "a misaligned store to a peripheral";
                 return Err(ComponentFault::Unsupported { pc: self.at, what }.into());
             }
         }
-        Ok(self.finish(ACCESS + Cycles::from(is_split), counter::STORE))
+        Ok(self.finish(BASE + Cycles::from(is_split), counter::STORE))
     }
 
     /// Raise a breakpoint exception if a trigger matches an access.
@@ -696,6 +809,8 @@ impl Cpu {
         self.csrs.triggers.trap_enter();
         self.is_user = false;
         self.split_load = None;
+        self.before = Before::Jump;
+        self.waited = 0;
         self.pc = self.csrs.mtvec + 4 * id;
     }
 
@@ -710,6 +825,17 @@ impl Cpu {
         self.csrs.triggers.trap_return();
         self.is_user = old & MSTATUS_MPP == 0;
         self.pc = self.csrs.mepc;
+    }
+}
+
+/// The registers that `op` reads, with x0 for one that it does not.
+fn sources(op: u32) -> [usize; 2] {
+    match op & 0x7F {
+        opcode::BRANCH | opcode::STORE | opcode::OP => [rs1(op), rs2(op)],
+        opcode::JALR | opcode::LOAD | opcode::OP_IMM => [rs1(op), 0],
+        // The immediate forms have a number there.
+        opcode::SYSTEM if funct3(op) & 0b100 == 0 => [rs1(op), 0],
+        _ => [0, 0],
     }
 }
 

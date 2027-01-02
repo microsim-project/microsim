@@ -176,7 +176,7 @@ module. The core's cycle counts are provisional.
 
 The third is the ESP-RISC-V CPU of the ESP32-C3, which runs RV32IMC in M-mode
 and U-mode, with the PMP and the trigger units. Its debug mode and its own GPIO
-are not modelled, and its cycle counts are provisional.
+are not modelled. Its cycle counts are those measured on a chip.
 
 ## Boards
 

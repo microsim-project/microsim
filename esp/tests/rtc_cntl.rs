@@ -104,7 +104,7 @@ fn a_software_cpu_reset_leaves_the_peripherals() {
     // The bits that reset clear themselves.
     assert_eq!(mcu.get(OPTIONS0), OPTIONS);
     mcu.set(OPTIONS0, OPTIONS | SW_PROCPU_RST);
-    mcu.run(20).unwrap();
+    mcu.run(12).unwrap();
     assert_eq!(mcu.get(STORE0), 3);
 }
 

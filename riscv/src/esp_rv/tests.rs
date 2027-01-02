@@ -11,6 +11,7 @@ use microsim_loader::{EM_RISCV, LoadError, Segment, elf_parse};
 use super::bare::{
     FLASH_BASE, FLASH_DATA_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_CODE_BASE, Stop,
 };
+use super::{Config, Cpu};
 use crate::Size;
 
 const S0: usize = 8;
@@ -180,27 +181,129 @@ fn a_misaligned_load_or_store_works() {
     assert_eq!(machine.mem.ram()[..9], [0, 0x83, 0x82, 0x81, 0x80, 0, 0, 0x83, 0x82]);
 }
 
-/// The cycles are provisional: see [`super::cpu`].
+/// The cycles that each of the program's first instructions takes.
+#[track_caller]
+fn assert_cycles(elf: &[u8], expected: &[u32]) {
+    let mut machine = machine(elf);
+    let cycles: Vec<_> = expected.iter().map(|_| machine.step().unwrap()).collect();
+    assert_eq!(cycles, expected);
+}
+
+/// No document has the cycles. They are measured with mpccr on an ESP32-C3 of
+/// revision 0.4 on a carrier board, as the difference that one, two, three and
+/// eight of the instruction make. So are those of the tests below.
 #[test]
 fn each_kind_of_instruction_takes_its_cycles() {
-    let mut machine = machine(asm!(
+    let elf = asm!(
         "
         lui a0, 0x3fc80
         lw a1, 0(a0)
+        nop
         lw a1, 2(a0)
+        nop
         sw a1, 0(a0)
         sw a1, 2(a0)
         mul a1, a1, a1
-        div a1, a1, a1
+        mulh a2, a1, a1
+        mulhsu a2, a1, a1
+        mulhu a2, a1, a1
         bnez zero, .
         beqz zero, . + 4
         j . + 4
         csrr a1, mscratch
+        fence
+        fence.i
         ecall
         "
+    );
+    assert_cycles(elf, &[1, 1, 1, 2, 1, 1, 2, 1, 5, 5, 5, 1, 3, 2, 1, 4, 4, 5]);
+}
+
+/// Measured with these operands: 0 / 1, 7 / 3, 0x7FFFFFFF / 0x7FFFFFFE, -7 / 3,
+/// 7 / 0, 0x80000000 / -1, 0xFFFFFFFF / 7 without a sign and 0x12345678 % 7.
+#[test]
+fn a_division_takes_longer_by_a_smaller_divisor() {
+    let cycles = |op: fn() -> &'static [u8], dividend, divisor| {
+        let mut machine = machine(op());
+        machine.cpu.set_x(A0, dividend);
+        machine.cpu.set_x(A1, divisor);
+        machine.step().unwrap()
+    };
+    let div = || asm!("div a2, a0, a1") as &[u8];
+    let divu = || asm!("divu a2, a0, a1") as &[u8];
+    let rem = || asm!("rem a2, a0, a1") as &[u8];
+    assert_eq!(cycles(div, 0, 1), 34);
+    assert_eq!(cycles(div, 7, 3), 33);
+    assert_eq!(cycles(div, 0x7FFF_FFFF, 0x7FFF_FFFE), 4);
+    assert_eq!(cycles(div, -7i32 as u32, 3), 33);
+    assert_eq!(cycles(div, 7, 0), 35);
+    assert_eq!(cycles(div, 0x8000_0000, u32::MAX), 34);
+    assert_eq!(cycles(divu, u32::MAX, 7), 32);
+    assert_eq!(cycles(rem, 0x1234_5678, 7), 32);
+}
+
+#[test]
+fn an_instruction_waits_for_what_the_one_before_it_loads() {
+    let elf = asm!(
+        "
+        lui a0, 0x3fc80
+        lw a1, 0(a0)
+        add a2, a2, a1
+        lw a1, 0(a0)
+        nop
+        add a2, a2, a1
+        lw a1, 0(a0)
+        beqz a1, . + 4
+        lw zero, 0(a0)
+        add a2, a2, zero
+        "
+    );
+    assert_cycles(elf, &[1, 1, 2, 1, 1, 1, 1, 4, 1, 1]);
+}
+
+/// The NOP of 32 bits is at 6, and no other is in two words.
+#[test]
+fn a_jump_to_an_instruction_in_two_words_costs_one_more() {
+    let elf = asm!(
+        "
+        .option push
+        .option rvc
+        .option norelax
+        .balign 4
+        c.nop
+        c.j 1f
+    1:  c.j 2f
+    2:  .option push
+        .option norvc
+        nop
+        .option pop
+        c.j 3f
+    3:  c.nop
+        .option pop
+        "
+    );
+    assert_cycles(elf, &[1, 2, 2, 2, 2, 1]);
+}
+
+/// Measured with the SRAM's addresses there: one, two and three loads take 3, 4
+/// and 5 cycles with what comes after them. Eight take 14, where these are 10.
+#[test]
+fn code_waits_for_an_access_to_data_on_the_instruction_bus() {
+    let mut machine = machine(asm!(
+        "
+        lui a0, 0x40380
+        lw a1, 0(a0)
+        nop
+        sw a1, 0(a0)
+        sw a1, 0(a0)
+        nop
+        nop
+        "
     ));
-    let cycles: Vec<_> = (0..12).map(|_| machine.step().unwrap()).collect();
-    assert_eq!(cycles, [1, 2, 3, 2, 3, 1, 33, 1, 3, 3, 1, 3]);
+    let instruction_bus = Some((0x4000_0000, 0x4FFF_FFFF));
+    machine.cpu = Cpu::new(Config { instruction_bus, ..Config::new(FLASH_BASE) });
+    let cycles: Vec<_> = (0..7).map(|_| machine.step().unwrap()).collect();
+    assert_eq!(cycles, [1, 1, 3, 1, 1, 3, 1]);
 }
 
 /// ESP32-C3 Series SoC Errata v1.4, section 3.1 (CPU-863).
@@ -373,7 +476,7 @@ fn the_counter_counts_cycles() {
         "
     ));
     // The write of the counter ends its own cycle.
-    assert_eq!(machine.cpu.x(A2), 6);
+    assert_eq!(machine.cpu.x(A2), 5);
     assert_eq!(machine.cpu.x(A3), machine.cpu.x(A4));
 }
 
