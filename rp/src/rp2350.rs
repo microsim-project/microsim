@@ -134,7 +134,10 @@
 //!
 //! What else the boot ROM uses: the cause of the last reset, the scratch
 //! registers and the boot vector of POWMAN, and of ACCESSCTRL and SYSCFG a
-//! register each. The power domains are all on.
+//! register each.
+//!
+//! The power states, which power the cores, the XIP memories and the SRAM down,
+//! and what wakes the chip from one: a pin or the always-on timer.
 //!
 //! The always-on timer, which counts milliseconds of the low-power oscillator
 //! or the crystal's, over a reset by the watchdog too, and raises its alarm. A

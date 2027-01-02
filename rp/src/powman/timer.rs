@@ -253,6 +253,25 @@ impl Timer {
         Ok(self.alarm_at())
     }
 
+    /// Whether the alarm asks for the switched core: "Alarm powers the chip up
+    /// from low power mode" (PWRUP_ON_ALARM). "The alarm pwrup req can be
+    /// cleared by clearing timer.alarm_enab" (table 549).
+    pub(super) fn powers_up(&self) -> bool {
+        self.fired && self.control & (PWRUP_ON_ALARM | ALARM_ENAB) == PWRUP_ON_ALARM | ALARM_ENAB
+    }
+
+    pub(super) fn runs_from_xosc(&self) -> bool {
+        self.needs(Source::Xosc)
+    }
+
+    /// Have the LPOSC take over from the next tick on, as the switched core is
+    /// powered down: "the sequencer will switch the AON-Timer back to LPOSC if
+    /// software switched it to XOSC" (table 102).
+    pub(super) fn lposc_take(&mut self, now: Time) {
+        let tick = self.count(now).wrapping_add(1);
+        self.next = self.runs_from_xosc().then_some((Source::Lposc, tick));
+    }
+
     /// INTR's TIMER.
     pub(super) fn has_fired(&self) -> bool {
         self.fired

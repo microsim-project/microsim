@@ -22,6 +22,11 @@ impl Wake {
         self.waker = Some(waker);
     }
 
+    /// The waker, for waits of the peripheral's own.
+    pub(crate) fn waker(&self) -> Option<&Waker> {
+        self.waker.as_ref()
+    }
+
     /// A reset of the chip has forgotten the waits.
     pub(crate) fn chip_reset(&mut self) {
         (self.cycle, self.changes) = (None, None);

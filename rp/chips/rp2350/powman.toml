@@ -1,7 +1,7 @@
 # The registers of POWMAN. RP2350 datasheet, build f6dffdf503a8, section 6.4.
 #
-# Those that are checked are checked against tables 510, 521, 522, 524, 530 to
-# 548, 552 and 554 to 559.
+# Those that are checked are checked against tables 510, 521 to 526, 530 to 552
+# and 554 to 559.
 
 interrupts = ["IRQ_POW", "IRQ_TIMER"]
 
@@ -19,10 +19,10 @@ BOD_LP_EXIT = { offset = 0x24, reset = 0x0000_00B1 }
 LPOSC = { offset = 0x28, reset = 0x0000_0203 }
 CHIP_RESET = { offset = 0x2C, reset = 0x0000_0000, checked = true }
 WDSEL = { offset = 0x30, reset = 0x0000_0000, checked = true }
-SEQ_CFG = { offset = 0x34, reset = 0x0010_11F0 }
+SEQ_CFG = { offset = 0x34, reset = 0x0010_11F0, checked = true }
 STATE = { offset = 0x38, reset = 0x0000_000F, checked = true }
-POW_FASTDIV = { offset = 0x3C, reset = 0x0000_0040 }
-POW_DELAY = { offset = 0x40, reset = 0x0000_2011 }
+POW_FASTDIV = { offset = 0x3C, reset = 0x0000_0040, checked = true }
+POW_DELAY = { offset = 0x40, reset = 0x0000_2011, checked = true }
 EXT_CTRL0 = { offset = 0x44, reset = 0x0000_003F }
 EXT_CTRL1 = { offset = 0x48, reset = 0x0000_003F }
 EXT_TIME_REF = { offset = 0x4C, reset = 0x0000_0000 }
@@ -45,9 +45,9 @@ PWRUP0 = { offset = 0x8C, reset = 0x0000_003F, checked = true }
 PWRUP1 = { offset = 0x90, reset = 0x0000_003F, checked = true }
 PWRUP2 = { offset = 0x94, reset = 0x0000_003F, checked = true }
 PWRUP3 = { offset = 0x98, reset = 0x0000_003F, checked = true }
-CURRENT_PWRUP_REQ = { offset = 0x9C, reset = 0x0000_0000 }
-LAST_SWCORE_PWRUP = { offset = 0xA0, reset = 0x0000_0000 }
-DBG_PWRCFG = { offset = 0xA4, reset = 0x0000_0000 }
+CURRENT_PWRUP_REQ = { offset = 0x9C, reset = 0x0000_0000, checked = true }
+LAST_SWCORE_PWRUP = { offset = 0xA0, reset = 0x0000_0000, checked = true }
+DBG_PWRCFG = { offset = 0xA4, reset = 0x0000_0000, checked = true }
 BOOTDIS = { offset = 0xA8, reset = 0x0000_0000, checked = true }
 DBGCONFIG = { offset = 0xAC, reset = 0x0000_0000 }
 SCRATCH0 = { offset = 0xB0, reset = 0x0000_0000, checked = true }

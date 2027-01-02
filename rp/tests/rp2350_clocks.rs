@@ -89,7 +89,7 @@ pub(crate) fn looping(config: Config, mhz: u64) -> Standalone {
 }
 
 /// The same with `elf` as its program.
-fn loaded(config: Config, mhz: u64, elf: &[u8]) -> Standalone {
+pub(crate) fn loaded(config: Config, mhz: u64, elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
     let [input, output] = ["XIN", "XOUT"].map(|pin| mcu.pad(pin).unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };

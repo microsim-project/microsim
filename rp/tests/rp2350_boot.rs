@@ -4,9 +4,10 @@
 //! The images of the ROM are Raspberry Pi's, see `bootrom/README.md`. Sections
 //! are those of the RP2350 datasheet, build f6dffdf503a8.
 
+use microsim_asm::{riscv_asm, thumb_asm};
 use microsim_core::Fault;
 use microsim_core::chip::oscillator::{self, Pins};
-use microsim_core::peripheral::Reset;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
@@ -285,4 +286,62 @@ fn a_program_with_the_pico_sdk_computes_with_doubles() {
     let lines = results.map(|(name, value)| format!("{name} {:016x}\r\n", value.to_bits()));
     let expected = format!("{}less 0\r\ndone 1234.568\r\n", lines.concat());
     assert_prints(mcu, &expected, 60);
+}
+
+/// Section 5.2.3: with the magic numbers in BOOT0 to BOOT3 of POWMAN the boot
+/// ROM starts "code preloaded in RAM which was retained during a low-power
+/// state", once: it "zeroes BOOT0 before entering the vector". A program of the
+/// Pico SDK has come as far as `sleep_ms` when its power goes.
+#[test]
+fn the_boot_rom_starts_the_boot_vector_of_the_power_manager_after_a_power_down() {
+    const SEEN: u32 = 0x2003_0000;
+    const POWMAN: u32 = 0x4010_0000;
+    let riscv = riscv_asm!(
+        base = "0x20020000",
+        "
+            li a0, 0x20030000
+            sw sp, 0(a0)
+        1:  wfi
+            j 1b
+        "
+    );
+    let thumb = thumb_asm!(
+        cpu = "cortex-m33",
+        base = "0x20020000",
+        "
+            ldr r0, =0x20030000
+            mov r1, sp
+            str r1, [r0]
+        1:  wfi
+            b 1b
+        "
+    );
+    let programs = [
+        (Architecture::RiscV, RISCV, riscv, EM_RISCV, 0x2002_0000),
+        (Architecture::Arm, ARM, thumb, EM_ARM, 0x2002_0001),
+    ];
+    for (architecture, program, vector, machine, entry) in programs {
+        let mut mcu = board_with(A4, architecture, &image(program, machine));
+        run(&mut mcu, 40).unwrap();
+        mcu.load(&elf_parse(vector, machine).unwrap()).unwrap();
+        let writes = [
+            (0xD0, 0xB007_C0D3),
+            (0xD4, entry ^ 0x4FF8_3F2D),
+            (0xD8, 0x2004_0000),
+            (0xDC, entry),
+            (0x84, 0x5AFE_0005), // ALARM_TIME_15TO0
+            (0x88, 0x5AFE_0032), // TIMER: PWRUP_ON_ALARM, ALARM_ENAB and RUN
+            (0x38, 0x5AFE_0080), // STATE: the switched core is to go off
+        ];
+        for (offset, value) in writes {
+            mcu.write(POWMAN + offset, Size::Word, value).unwrap();
+        }
+        run(&mut mcu, 4).unwrap();
+        assert!(mcu.chip.held_in_reset());
+        assert_eq!(mcu.chip.last_reset().map(|(cause, _)| cause), Some(Reset::Standby));
+        run(&mut mcu, 10).unwrap();
+        assert_eq!(mcu.cpu.architecture(), architecture);
+        let read = [SEEN, POWMAN + 0xD0].map(|addr| mcu.read(addr, Size::Word).unwrap());
+        assert_eq!(read, [0x2004_0000, 0]);
+    }
 }

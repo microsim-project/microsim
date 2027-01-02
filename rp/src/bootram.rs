@@ -163,9 +163,11 @@ impl Peripheral for BootRam {
     }
 
     /// The RAM keeps its contents while it has power, as it is "always powered
-    /// when the switched core domain is powered" (section 4.3).
+    /// when the switched core domain is powered" (section 4.3). While that is
+    /// off they can go with the XIP domain, which [`crate::powman`] has as a
+    /// [`Reset::Shutdown`].
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             self.ram.fill(0);
         }
         self.write_once = [0; 2];

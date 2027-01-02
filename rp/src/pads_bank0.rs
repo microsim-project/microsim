@@ -9,6 +9,9 @@
 //! is of firmware for another package. The RP2350's boot ROM sets ISO of all
 //! 48, which is set after reset.
 //!
+//! On the RP2350 the pads hold what they do while the power manager has the
+//! switched core off, and after it until ISO is cleared.
+//!
 //! VOLTAGE_SELECT is in [`crate::voltage_select`]. The pads of the debug port,
 //! SWCLK and SWD, have no model.
 
@@ -114,8 +117,12 @@ impl Block for PadsBank0 {
     /// Have the pads of both banks pull their pins as after reset.
     ///
     /// The chip has reset the pads and what the SIO, IO_BANK0 and IO_QSPI give
-    /// them before it resets the peripherals.
-    fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
+    /// them before it resets the peripherals. If the switched core goes off
+    /// they hold what they did, which the [power manager](crate::powman) sees to.
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        if matches!(cause, Reset::Standby | Reset::Shutdown) {
+            return;
+        }
         Shared::settle_all(cx);
     }
 }

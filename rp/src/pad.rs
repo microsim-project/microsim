@@ -336,7 +336,7 @@ pub(crate) fn input_add_switched(
 
 /// What an isolated pad holds.
 #[derive(Clone, Copy)]
-struct Latch {
+pub(crate) struct Latch {
     /// The pad's control as it was isolated.
     control: u16,
     /// What the pad did to its pin.
@@ -474,6 +474,24 @@ impl Pad {
             self.input_since = time;
         }
         Ok(())
+    }
+
+    /// What the isolation latches hold as the switched core goes off, "the
+    /// control signals currently presented" to them (section 9.7). A clock
+    /// stops then, at a level that nobody knows.
+    pub fn latched(&self, nets: &Nets) -> Latch {
+        let drive = match self.drive(nets) {
+            Drive::Clock(_) => Drive::Unknown,
+            drive => drive,
+        };
+        Latch { control: self.arrived(), drive }
+    }
+
+    /// Have the pad, which is as after a reset, hold `latch`: "the pre-power
+    /// down state continues to be maintained until user software starts up and
+    /// clears the ISO bit" (section 9.7).
+    pub fn latch_keep(&mut self, latch: Latch) {
+        self.latch = Some(latch);
     }
 
     /// Reset the control register, as RESETS does. "The ISO control bits are

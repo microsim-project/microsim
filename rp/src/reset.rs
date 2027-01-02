@@ -146,6 +146,8 @@ async fn behaviour(cx: Cx<Logic>) {
         power_on(&cx, block).await;
     }
     let powered = cx.powered_at();
+    // The power manager of the RP2350 holds the chip, and lets it go.
+    let is_off = matches!(cx.last_reset(), Some((Reset::Standby | Reset::Shutdown, _)));
     loop {
         let changed = cx.changed(run);
         let now = cx.now();
@@ -164,7 +166,9 @@ async fn behaviour(cx: Cx<Logic>) {
                 }
             }
             State::Running => {
-                cx.access(|_, bus| bus.reset_release());
+                if !is_off {
+                    cx.access(|_, bus| bus.reset_release());
+                }
                 changed.await;
             }
             State::Unclear(level, at) => {

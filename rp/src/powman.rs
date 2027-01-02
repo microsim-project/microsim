@@ -2,21 +2,23 @@
 //!
 //! What the boot ROM reads and writes as it starts has a model: the cause of
 //! the last chip-level reset in CHIP_RESET, the scratch registers and the boot
-//! vector, which hold over a reset by the watchdog, and BOOTDIS. Every power
-//! domain is on, and stays so. The always-on timer has a model too, see
-//! [`timer`], with its alarm's interrupt.
+//! vector, which hold over a reset by the watchdog and a power-down, and
+//! BOOTDIS. So have the power states, with what wakes the chip from one, see
+//! [`power`], and the always-on timer, see [`timer`], with the interrupts of
+//! both.
 //!
 //! A write to a register up to offset 0xAC needs a password in its top half,
 //! at the aliases for atomic access too. One without is ignored, and sets
 //! BADPASSWD.
 //!
 //! Not modelled, and faults: the regulator's and the brownout detector's
-//! settings, any change of the power state and what wakes the chip from one,
-//! the sources of the other interrupts, and the chip-level resets that WDSEL
-//! has the watchdog do.
+//! settings and the regulator's interrupt, the outputs that show the power
+//! state (EXT_CTRL0 and EXT_CTRL1), and the chip-level resets that WDSEL has
+//! the watchdog do.
 // TODO: check on hardware that IRQ_TIMER has the alarm alone and IRQ_POW the
 // rest, as their names say. The datasheet does not.
 
+mod power;
 mod timer;
 
 use std::task::Waker;
@@ -31,9 +33,15 @@ use crate::wake::Wake;
 const BADPASSWD: u32 = 0x00;
 const CHIP_RESET: u32 = 0x2C;
 const WDSEL: u32 = 0x30;
+const SEQ_CFG: u32 = 0x34;
 const STATE: u32 = 0x38;
+const POW_FASTDIV: u32 = 0x3C;
+const POW_DELAY: u32 = 0x40;
 const PWRUP0: u32 = 0x8C;
 const PWRUP3: u32 = 0x98;
+const CURRENT_PWRUP_REQ: u32 = 0x9C;
+const LAST_SWCORE_PWRUP: u32 = 0xA0;
+const DBG_PWRCFG: u32 = 0xA4;
 const BOOTDIS: u32 = 0xA8;
 /// "All registers with address offsets up to and including 0x000000ac are
 /// password protected."
@@ -50,21 +58,11 @@ const PASSWORD: u32 = 0x5AFE;
 
 /// Of CHIP_RESET (table 521).
 const HAD_WATCHDOG_RESET_PSM: u32 = 1 << 28;
+const HAD_SWCORE_PD: u32 = 1 << 25;
 const HAD_RUN_LOW: u32 = 1 << 18;
 const HAD_POR: u32 = 1 << 16;
 const RESCUE_FLAG: u32 = 1 << 4;
 const DOUBLE_TAP: u32 = 1 << 0;
-
-/// Of STATE (table 524): PWRUP_WHILE_WAITING and REQ_IGNORED, which nothing
-/// sets here, and REQ. Its coding is "0 = powered up".
-const STATE_FLAGS: u32 = 0b11 << 8;
-const REQ: u32 = 0xF << 4;
-
-/// Of PWRUP0 to PWRUP3 (tables 545 to 548).
-const PWRUP_STATUS: u32 = 1 << 9;
-const PWRUP_ENABLE: u32 = 1 << 6;
-const PWRUP_BITS: u32 = 0x1FF;
-const PWRUP_RESET: u32 = 0x3F;
 
 /// Of BOOTDIS (table 552).
 const NOW: u32 = 1 << 0;
@@ -81,8 +79,11 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     // It says which reset was the last.
     Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: None },
     Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
+    Modelled { name: "SEQ_CFG", offset: SEQ_CFG, reset: Some(power::SEQ_CFG_RESET) },
     // Table 524 has CURRENT with every domain off, as before the power-up.
     Modelled { name: "STATE", offset: STATE, reset: None },
+    Modelled { name: "POW_FASTDIV", offset: POW_FASTDIV, reset: Some(power::FASTDIV_RESET) },
+    Modelled { name: "POW_DELAY", offset: POW_DELAY, reset: Some(power::DELAY_RESET) },
     Modelled { name: "LPOSC_FREQ_KHZ_INT", offset: 0x50, reset: Some(0x20) },
     Modelled { name: "LPOSC_FREQ_KHZ_FRAC", offset: 0x54, reset: Some(0xC49C) },
     Modelled { name: "XOSC_FREQ_KHZ_INT", offset: 0x58, reset: Some(0x2EE0) },
@@ -98,10 +99,14 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "ALARM_TIME_31TO16", offset: 0x80, reset: Some(0) },
     Modelled { name: "ALARM_TIME_15TO0", offset: 0x84, reset: Some(0) },
     Modelled { name: "TIMER", offset: 0x88, reset: Some(0) },
-    Modelled { name: "PWRUP0", offset: PWRUP0, reset: Some(PWRUP_RESET) },
-    Modelled { name: "PWRUP1", offset: 0x90, reset: Some(PWRUP_RESET) },
-    Modelled { name: "PWRUP2", offset: 0x94, reset: Some(PWRUP_RESET) },
-    Modelled { name: "PWRUP3", offset: PWRUP3, reset: Some(PWRUP_RESET) },
+    Modelled { name: "PWRUP0", offset: PWRUP0, reset: Some(power::PWRUP_RESET) },
+    Modelled { name: "PWRUP1", offset: 0x90, reset: Some(power::PWRUP_RESET) },
+    Modelled { name: "PWRUP2", offset: 0x94, reset: Some(power::PWRUP_RESET) },
+    Modelled { name: "PWRUP3", offset: PWRUP3, reset: Some(power::PWRUP_RESET) },
+    Modelled { name: "CURRENT_PWRUP_REQ", offset: CURRENT_PWRUP_REQ, reset: Some(0) },
+    // Table 550 has 0, where the description has a bit for a chip reset.
+    Modelled { name: "LAST_SWCORE_PWRUP", offset: LAST_SWCORE_PWRUP, reset: None },
+    Modelled { name: "DBG_PWRCFG", offset: DBG_PWRCFG, reset: Some(0) },
     Modelled { name: "BOOTDIS", offset: BOOTDIS, reset: Some(0) },
     Modelled { name: "SCRATCH0", offset: SCRATCH0, reset: Some(0) },
     Modelled { name: "SCRATCH1", offset: 0xB4, reset: Some(0) },
@@ -129,7 +134,9 @@ pub(crate) struct Powman {
     had: u32,
     double_tap: u32,
     timer: timer::Timer,
-    pwrup: [u32; 4],
+    power: power::Power,
+    /// DBG_PWRCFG, for a debugger, which has no model.
+    debug: u32,
     bootdis: u32,
     /// SCRATCH0 to SCRATCH7, and BOOT0 to BOOT3.
     scratch: [u32; 12],
@@ -150,7 +157,8 @@ impl Powman {
             had: HAD_POR,
             double_tap: 0,
             timer: timer::Timer::default(),
-            pwrup: [PWRUP_RESET; 4],
+            power: power::Power::default(),
+            debug: 0,
             bootdis: 0,
             scratch: [0; 12],
             inte: 0,
@@ -168,22 +176,35 @@ impl Powman {
     }
 
     fn intr(&self) -> u32 {
-        if self.timer.has_fired() { TIMER_SOURCE } else { 0 }
+        self.power.intr() | if self.timer.has_fired() { TIMER_SOURCE } else { 0 }
     }
 
     fn ints(&self) -> u32 {
         self.intr() & self.inte | self.intf
     }
 
-    /// Work the timer out up to `cx.cycle`, and have the interrupts follow it
-    /// and the chip poll the block when it has something to do.
-    fn settle(&mut self, cx: &mut BusCx) {
+    /// Work the timer and the power states out up to `cx.cycle`, and have the
+    /// interrupts follow them and the chip poll the block when it has something
+    /// to do.
+    fn settle(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         self.timer.settle(cx.time(), cx);
+        let followed = self.power.follow(&mut self.timer, self.wake.waker(), cx);
+        followed.map_err(Refused::Unmodelled)?;
         let ints = self.ints();
         let lines = [ints & !TIMER_SOURCE, ints & TIMER_SOURCE].map(|ints| u32::from(ints != 0));
         self.requests.set(cx.cycle, lines[0] | lines[1] << 1);
-        let next = self.timer.next_at().map(|at| cx.clock.edge_at_or_after(at).max(cx.cycle + 1));
+        let power = self.power.next_at(&self.timer, cx.time());
+        let next = [self.timer.next_at(), power].into_iter().flatten().min();
+        let next = next.map(|at| cx.clock.edge_at_or_after(at).max(cx.cycle + 1));
         self.wake.set(next, cx);
+        Ok(())
+    }
+
+    /// Have NEXT of BOOTDIS in NOW, as the power-on state machine is reset.
+    fn bootdis_follow(&mut self) {
+        if self.bootdis & NEXT != 0 {
+            self.bootdis = NOW;
+        }
     }
 }
 
@@ -195,13 +216,20 @@ impl Block for Powman {
     }
 
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.settle(cx);
+        self.settle(cx)?;
         Ok(match offset {
             BADPASSWD => u32::from(self.bad_password),
             CHIP_RESET => self.had | self.double_tap,
-            WDSEL | STATE => 0,
+            WDSEL => 0,
+            SEQ_CFG => self.power.seq_cfg(),
+            STATE => self.power.state(),
+            POW_FASTDIV => self.power.fastdiv,
+            POW_DELAY => self.power.delay,
             timer::FIRST..=timer::LAST => self.timer.read(offset, cx.time())?,
-            PWRUP0..=PWRUP3 => self.pwrup[(offset - PWRUP0) as usize / 4],
+            PWRUP0..=PWRUP3 => self.power.pin((offset - PWRUP0) as usize / 4, cx),
+            CURRENT_PWRUP_REQ => self.power.requests(&self.timer),
+            LAST_SWCORE_PWRUP => self.power.last(),
+            DBG_PWRCFG => self.debug,
             BOOTDIS => self.bootdis,
             SCRATCH0..=BOOT3 => self.scratch[(offset - SCRATCH0) as usize / 4],
             INTR => self.intr(),
@@ -213,7 +241,10 @@ impl Block for Powman {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.settle(cx);
+        self.settle(cx)?;
+        if self.power.ignores_writes() {
+            return Ok(());
+        }
         // Without the password.
         let bits = value & 0xFFFF;
         match offset {
@@ -224,38 +255,34 @@ impl Block for Powman {
                 let what = "a chip-level reset by the watchdog, which WDSEL of POWMAN selects";
                 return Err(Refused::Unmodelled(what));
             }
-            // "PDxip", "PDcore" and the SRAMs are powered already.
-            STATE if bits & REQ == 0 => {}
-            STATE => return Err(Refused::Unmodelled("a power domain that is powered down")),
+            SEQ_CFG => self.power.seq_cfg_set(bits).map_err(Refused::Unmodelled)?,
+            STATE => self.power.request(bits, &self.timer, cx),
+            POW_FASTDIV => self.power.fastdiv_set(bits).map_err(Refused::Unmodelled)?,
+            POW_DELAY => self.power.delay = bits,
             timer::FIRST..=timer::LAST => self.timer.write(offset, bits, cx.time(), cx)?,
-            PWRUP0..=PWRUP3 if bits & PWRUP_ENABLE == 0 => {
-                self.pwrup[(offset - PWRUP0) as usize / 4] = bits & PWRUP_BITS;
-            }
-            PWRUP0..=PWRUP3 => {
-                return Err(Refused::Unmodelled(
-                    "a pin that wakes the chip from a low-power state",
-                ));
-            }
+            PWRUP0..=PWRUP3 => self.power.pin_set((offset - PWRUP0) as usize / 4, bits),
+            DBG_PWRCFG => self.debug = bits & 1,
             BOOTDIS => self.bootdis = self.bootdis & !(bits & NOW) | bits & NEXT,
             SCRATCH0..=BOOT3 => self.scratch[(offset - SCRATCH0) as usize / 4] = value,
             INTE => self.inte = value & SOURCES,
             INTF => self.intf = value & SOURCES,
-            // The timer's source is cleared in TIMER.
+            // The sources are cleared in TIMER and STATE.
             INTR => {}
-            INTS => return Err(Refused::Unmodelled("a write to a read-only register")),
+            INTS | CURRENT_PWRUP_REQ | LAST_SWCORE_PWRUP => {
+                return Err(Refused::Unmodelled("a write to a read-only register"));
+            }
             _ => return Err(Refused::NoModel),
         }
-        self.settle(cx);
-        Ok(())
+        self.settle(cx)
     }
 
     fn clears(&self, offset: u32) -> u32 {
         match offset {
             BADPASSWD | BOOTDIS => 1,
             CHIP_RESET => RESCUE_FLAG,
-            STATE => STATE_FLAGS,
+            STATE => power::FLAGS,
             timer::LAST => timer::ALARM,
-            PWRUP0..=PWRUP3 => PWRUP_STATUS,
+            PWRUP0..=PWRUP3 => power::STATUS,
             _ => 0,
         }
     }
@@ -264,7 +291,9 @@ impl Block for Powman {
     fn reset(&mut self) {}
 
     fn poll(&mut self, cx: &mut BusCx) {
-        self.settle(cx);
+        if let Err(Refused::Unmodelled(what)) = self.settle(cx) {
+            return cx.fault(PeripheralFault::Unmodelled { what });
+        }
         let shared = cx.shared::<Shared>();
         if shared.clocks.is_dormant(cx.time()) {
             match self.timer.wakes_at() {
@@ -275,6 +304,11 @@ impl Block for Powman {
                 Err(what) => cx.fault(PeripheralFault::Unmodelled { what }),
             }
         }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), Refused> {
+        self.power.sleep(mode.is_some(), cx);
+        self.settle(cx)
     }
 
     fn waker_set(&mut self, waker: Waker) {
@@ -289,16 +323,20 @@ impl Block for Powman {
 
     /// Table 560 has what each reset does. The watchdog's is the one of the
     /// power-on state machine, as WDSEL selects no other. It leaves everything
-    /// but the cause, and BOOTDIS is for "the next PSM reset". RUN leaves
-    /// DOUBLE_TAP, with which the boot ROM recognises two presses of a button.
-    fn chip_reset(&mut self, cause: Reset, _: &mut BusCx) {
+    /// but the cause, as the power-down of the switched core does, and BOOTDIS
+    /// is for "the next PSM reset". RUN leaves DOUBLE_TAP, with which the boot
+    /// ROM recognises two presses of a button.
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         self.wake.chip_reset();
+        self.power.chip_reset(cause, cx);
         match cause {
             Reset::Watchdog => {
                 self.had = HAD_WATCHDOG_RESET_PSM;
-                if self.bootdis & NEXT != 0 {
-                    self.bootdis = NOW;
-                }
+                self.bootdis_follow();
+            }
+            Reset::Standby | Reset::Shutdown => {
+                self.had = HAD_SWCORE_PD;
+                self.bootdis_follow();
             }
             Reset::PowerOn => self.restore(),
             _ => {
@@ -307,5 +345,8 @@ impl Block for Powman {
                 (self.had, self.double_tap) = (HAD_RUN_LOW, double_tap);
             }
         }
+        // What is to come, such as the end of a power-down, does so all the
+        // same.
+        self.poll(cx);
     }
 }

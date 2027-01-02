@@ -7,8 +7,8 @@
 //!
 //! Of the RP2350's, only bit 0 of AUXCTRL is, which has the power manager run
 //! from the low-power oscillator. The boot ROM sets it before it has the
-//! watchdog reset the chip. The [power manager](crate::powman) has nothing here
-//! that depends on its clock.
+//! watchdog reset the chip. The [power manager](crate::powman) here keeps its
+//! registers whatever becomes of its clock.
 
 use microsim_core::peripheral::BusCx;
 

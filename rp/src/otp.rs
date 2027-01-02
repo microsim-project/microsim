@@ -250,17 +250,22 @@ impl Block for Registers {
 
     /// The power-on state machine has the lock words read again.
     ///
-    /// Only a reset that keeps the scratch registers, which BOOTDIS is about,
-    /// moves NEXT to NOW: the watchdog's, if it resets the OTP.
+    /// A reset that keeps the scratch registers, which BOOTDIS is about, moves
+    /// NEXT to NOW: that of the power-down, and the watchdog's if it resets the
+    /// OTP.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        let off = matches!(cause, Reset::Standby | Reset::Shutdown);
+        if cause == Reset::Watchdog && !cx.shared::<Shared>().watchdog_resets.otp {
+            return;
+        }
         if cause != Reset::Watchdog {
-            self.bootdis = 0;
             // ARCHSEL "is reset by the earliest reset in the switched core
             // power domain", so that it can choose the architecture that the
             // watchdog's starts with.
             self.socket.archsel_set(self.boot_arch.archsel());
-        } else if !cx.shared::<Shared>().watchdog_resets.otp {
-            return;
+        }
+        if cause != Reset::Watchdog && !off {
+            self.bootdis = 0;
         } else if self.bootdis & NEXT != 0 {
             self.bootdis = NOW;
         }

@@ -248,6 +248,10 @@ What changes for users of `microsim-rp`.
 - RP2350: models the clock gates of WAKE_EN and SLEEP_EN, the SLEEP state and the
   DORMANT state, from which a pin or the always-on timer wakes the chip. An
   access to a peripheral without its clock is a fault.
+- RP2350: models the power states. Firmware powers the cores, the XIP memories
+  and the halves of the SRAM down, and a pin or the alarm of the always-on timer
+  powers the chip up again. The pads hold their levels in the meantime, and a
+  memory loses what it holds.
 
 ## 0.2.0
 

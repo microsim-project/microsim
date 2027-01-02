@@ -303,12 +303,14 @@ impl Block for Watchdog {
     fn reset(&mut self) {}
 
     /// RUN and power-on "will reset the scratch registers" (section 4.7.4).
-    /// They keep "information between soft resets of the chip".
+    /// They keep "information between soft resets of the chip". The power-down
+    /// of the RP2350's switched core resets them too (RP2350 datasheet, section
+    /// 7.3.1).
     ///
     /// After a reset by the watchdog the clocks are as it leaves them.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         self.wake.chip_reset();
-        if matches!(cause, Reset::PowerOn | Reset::External) {
+        if cause != Reset::Watchdog {
             let wake = std::mem::take(&mut self.wake);
             *self = Watchdog { wake, ..Watchdog::new(self.variant) };
         }

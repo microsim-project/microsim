@@ -383,11 +383,12 @@ impl MemoryMapped for External {
 
 impl Registers for External {
     /// "This memory contents do not change on reset, so pinned lines remain
-    /// pinned across resets" (section 4.4.1.3).
+    /// pinned across resets" (section 4.4.1.3). They go with the power of the
+    /// XIP domain, which [`crate::powman`] has as a [`Reset::Shutdown`].
     fn reset(&mut self, initial: &External, cause: Reset, _: &mut BusCx) {
         self.qmi.clone_from(&initial.qmi);
         self.miss = None;
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             self.cache.clone_from(&initial.cache);
         }
     }

@@ -1370,7 +1370,7 @@ impl Registers for Controller {
     /// The DPSRAM keeps what it holds, but for a loss of power.
     fn reset(&mut self, initial: &Controller, cause: Reset, _: &mut BusCx) {
         self.usb.clone_from(&initial.usb);
-        if cause == Reset::PowerOn {
+        if matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown) {
             self.dpsram.fill(0);
         }
     }

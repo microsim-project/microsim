@@ -160,15 +160,9 @@ fn every_power_domain_is_on() {
 
 #[test]
 fn what_the_power_manager_does_else_is_not_modelled() {
-    let expected = [
-        (STATE, 0x80, "a power domain that is powered down"),
-        (WDSEL, 1, "a chip-level reset by the watchdog, which WDSEL of POWMAN selects"),
-        (PWRUP0, 0x40, "a pin that wakes the chip from a low-power state"),
-    ];
-    for (addr, value, what) in expected {
-        let stopped = unmodelled(chip().write(addr, Word, PASSWORD | value));
-        assert_eq!(stopped, ("POWMAN".into(), what), "{addr:#x}");
-    }
+    let what = "a chip-level reset by the watchdog, which WDSEL of POWMAN selects";
+    let stopped = unmodelled(chip().write(WDSEL, Word, PASSWORD | 1));
+    assert_eq!(stopped, ("POWMAN".into(), what));
     let stopped = in_peripheral(chip().read(VREG_CTRL, Word));
     let fault = PeripheralFault::NoModel { register: Some("VREG_CTRL".into()), offset: 4 };
     assert_eq!(stopped, ("POWMAN".into(), fault));
