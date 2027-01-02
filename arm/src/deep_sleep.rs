@@ -24,7 +24,9 @@
 //! running" (4413_417 v1.11 section 4.1).
 //!
 //! An ARMv6-M core whose config has `sleeps_alike` tells them of both too, but
-//! has SysTick count on in both, as on the RP2040.
+//! has SysTick count on in both, as on the RP2040. An ARMv8-M core whose config
+//! has `hears_sleep` tells them of both, and has SysTick count on in the one
+//! that is not deep, as the SLEEP state of the RP2350 needs.
 //!
 //! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 

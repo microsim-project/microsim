@@ -5,7 +5,7 @@ use microsim_core::PeripheralFault;
 
 use super::{Cpu, Exec, Masks, Sleep, Slow, StateMasks, Target, Transition, Trap};
 use crate::ComponentFault;
-use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
+use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, SLEEP, UNMODELLED};
 use crate::faults::Fault;
 use crate::nvic::exception;
 use crate::step::{Cx, Finished};
@@ -335,6 +335,8 @@ impl Cpu {
                 return Err(UNMODELLED);
             }
             self.deep_sleep = Some(DeepSleep::Entering(DEEP_SLEEP));
+        } else if self.config.hears_sleep {
+            self.deep_sleep = Some(DeepSleep::Entering(SLEEP));
         }
         self.sleep = Some(sleep);
         Ok(())

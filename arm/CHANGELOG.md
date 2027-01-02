@@ -125,6 +125,8 @@ What changes for users of `microsim-arm`.
 - SysTick of an ARMv8-M core counts a clock domain that the chip gives it with
   `Chip::core_count` as its reference clock. Enabling it while that is stopped is
   a finding.
+- Breaking: `v8m::Config` has the new field `hears_sleep`, with which the
+  peripherals hear of sleep that is not deep too, in which SysTick counts on.
 
 ## 0.2.0
 

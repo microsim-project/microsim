@@ -14,7 +14,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::{DEEP_SLEEP, SLEEP, UNMODELLED};
 use crate::mcu::{Builder, Describe, Memory};
 use crate::mcu_tests::{Described, TimerRegs, count, in_peripheral, in_u1};
-use crate::{Config, Cpu, v7m};
+use crate::{Config, Cpu, v7m, v8m};
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
@@ -488,5 +488,18 @@ fn the_peripherals_of_a_chip_that_wants_it_hear_of_sleep() {
             // The cycles of the STR and the WFI between the two reads.
             assert_eq!(bench.word(0) - bench.word(1), 2 + 1 + 1);
         }
+    }
+}
+
+/// An ARMv8-M chip can hear of it too, and keep SysTick's clock then.
+#[test]
+fn systick_counts_on_in_the_light_sleep_of_an_armv8_m_core() {
+    for hears_sleep in [true, false] {
+        let config = v8m::Config { deep_sleep: true, hears_sleep, ..v8m::Config::cortex_m33() };
+        let mut bench: Bench<v8m::Cpu> = bench(config, SLEEPS_LIGHTLY, Some(0), SLEEP);
+        assert_eq!(bench.run(), Ok(Stop::Halted));
+        let slept = bench.went(bench.asleep, Level::High);
+        assert_eq!(slept.len(), usize::from(hears_sleep));
+        assert_eq!(bench.word(2) >> 26 & 1, 1, "SysTick's exception is pending");
     }
 }

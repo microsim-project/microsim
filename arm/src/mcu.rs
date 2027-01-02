@@ -656,7 +656,10 @@ impl Cortex for v8m::Cpu {
     }
 
     fn systick_stop(&mut self) {
-        self.scs.systick_stop(v8m::Cpu::now(self));
+        // It counts on in sleep that is not deep.
+        if self.deep_sleep != Some(DeepSleep::Entering(deep_sleep::SLEEP)) {
+            self.scs.systick_stop(v8m::Cpu::now(self));
+        }
     }
 
     fn systick_start(&mut self) {

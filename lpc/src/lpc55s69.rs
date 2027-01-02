@@ -438,6 +438,7 @@ impl Config {
             global_monitor: None,
             stop_on_hard_fault: false,
             deep_sleep: true,
+            hears_sleep: false,
         })
     }
 

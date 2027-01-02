@@ -165,6 +165,9 @@ pub struct Config {
     /// core's clock: see [`crate::deep_sleep`]. Without it, going into deep
     /// sleep is a fault, as it has to be on a core with no chip around it.
     pub deep_sleep: bool,
+    /// Whether the peripherals hear of sleep that is not deep too, in which
+    /// SysTick counts on: see [`crate::deep_sleep`]. It needs `deep_sleep`.
+    pub hears_sleep: bool,
 }
 
 impl Config {
@@ -194,6 +197,7 @@ impl Config {
             global_monitor: None,
             stop_on_hard_fault: false,
             deep_sleep: false,
+            hears_sleep: false,
         }
     }
 }
