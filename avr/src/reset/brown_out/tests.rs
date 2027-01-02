@@ -38,7 +38,7 @@ fn us(us: u64) -> Time {
 }
 
 /// `device` with every parameter typical and BODLEVEL at `bodlevel`, on its
-/// RC oscillator at 8 MHz with a start-up time of 14 CK. A chip with an HWB pin
+/// RC oscillator at 8 MHz with a start-up time of 19 CK. A chip with an HWB pin
 /// leaves it alone.
 fn board(device: &'static Device, bodlevel: u8) -> Board {
     let board = Board::new(device).params(Param::Typical).unprogram("CKDIV8");
@@ -227,14 +227,14 @@ fn a_drop_resets_the_usb_chips_at_once() {
 
 /// DS40002061B section 11.5: "When VCC increases above the trigger level (VBOT+
 /// ...), the delay counter starts the MCU after the Time-out period tTOUT has
-/// expired." Table 9-12: SUT 01 is 14 CK and 4.1 ms, 512 cycles of the watchdog
-/// oscillator at 128 kHz, 4 ms.
+/// expired." DS80000855C section 3.1.4: SUT 01 is 19 CK and 4 ms, 512 cycles of
+/// the watchdog oscillator at 128 kHz, 4 ms.
 #[test]
 fn the_start_up_time_follows_the_rise_of_vcc() {
     let board = board(atmega328p::device(), AT_2V7).fuse("SUT", 0b01).skip_start_up();
     let mut mcu = running(board);
     assert!(held_at(&mut mcu, 2.0, Time::from_ms(10)));
-    let start_up = Time::from_ms(4) + Clock::new(8_000_000).time_of_edge(14);
+    let start_up = Time::from_ms(4) + Clock::new(8_000_000).time_of_edge(19);
     assert!(held_at(&mut mcu, 5.0, start_up - Time::from_ns(1)));
     assert!(!held_at(&mut mcu, 5.0, Time::from_ns(1)));
 }
@@ -248,7 +248,7 @@ fn a_drop_during_the_start_up_time_starts_it_over() {
     assert!(held_at(&mut mcu, 5.0, Time::from_ms(3)));
     assert!(held_at(&mut mcu, 2.0, us(100)));
     assert!(held_at(&mut mcu, 5.0, Time::from_ms(4)));
-    assert!(!held_at(&mut mcu, 5.0, us(2)));
+    assert!(!held_at(&mut mcu, 5.0, Time::from_ns(2_500)));
     assert_eq!(runs(&mcu), Some(1), "SRAM is kept, and nothing has run yet");
     assert!(!held_at(&mut mcu, 5.0, us(10)));
     assert_eq!(runs(&mcu), Some(2));

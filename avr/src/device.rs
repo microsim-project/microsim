@@ -2542,6 +2542,7 @@ fn clocks(chip: &Chip, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses
         external_max_hz: clocks.external_max_hz,
         full_swing_crystal_hz: clocks.full_swing_crystal_hz,
         low_frequency_ck: clocks.low_frequency_crystal_ck,
+        reset_ck: clocks.reset_ck.unwrap_or(14),
         rc_by_osccal: clocks.rc_by_osccal.clone().leak(),
         has_short_sut,
         has_clkmsr,

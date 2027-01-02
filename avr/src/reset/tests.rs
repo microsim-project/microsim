@@ -72,8 +72,8 @@ fn mcusr(mcu: &mut Standalone) -> u8 {
     mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8
 }
 
-/// A 16 MHz crystal whose start-up time after reset is 14 CK, 875 ns:
-/// CKSEL0 = 1 and SUT = 01, DS40002061B table 9-6.
+/// A 16 MHz crystal whose start-up time after reset is 19 CK, 1187.5 ns:
+/// CKSEL0 = 1 and SUT = 01, DS80000855C section 3.1.2.
 fn quick() -> Board {
     crystal(16_000_000).fuse("SUT", 0b01)
 }
@@ -176,32 +176,32 @@ fn a_low_level_on_reset_resets_the_chip_at_once_and_holds_it() {
 
 /// DS40002061B section 11.4: "When the applied signal reaches the Reset
 /// Threshold Voltage – VRST – on its positive edge, the delay counter starts
-/// the MCU after the Time-out period – tTOUT – has expired." Table 9-6:
-/// with CKSEL0 = 1 and SUT = 01 that is 14 CK, 875 ns at 16 MHz. Then the
-/// program runs from the start, as after power-on.
+/// the MCU after the Time-out period – tTOUT – has expired." DS80000855C
+/// section 3.1.2: with CKSEL0 = 1 and SUT = 01 that is 19 CK, 1187.5 ns at 16
+/// MHz. Then the program runs from the start, as after power-on.
 #[test]
 fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
     let (mut mcu, pb5, button, start) = chip(quick());
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
-    let [low, high] = start.at(us(40) + Time::from_ns(875));
+    let [low, high] = start.at(us(40) + Time::from_ps(1_187_500));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
 }
 
-/// DS40002061B tables 9-12 and 9-2: the shipped chip, on the internal RC
-/// oscillator with SUT = 10, stays in reset for 14 CK and tTOUT after RESET
-/// rises: 1.75 µs at 8 MHz and 8K cycles of the watchdog oscillator, which
-/// take 64 ms at 128 kHz. At 1 MHz the core starts at the next cycle,
-/// 64.002 ms after the rise.
+/// DS80000855C section 3.1.4 and DS40002061B table 9-2: the shipped chip, on
+/// the internal RC oscillator with SUT = 10, stays in reset for 19 CK and tTOUT
+/// after RESET rises: 2.375 µs at 8 MHz and 8K cycles of the watchdog
+/// oscillator, which take 64 ms at 128 kHz. At 1 MHz the core starts at the
+/// next cycle, 64.003 ms after the rise.
 #[test]
 fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
     let (mut mcu, pb5, button, start) = chip(Board::new(atmega328p::device()).skip_start_up());
     press(&mut mcu, button, us(20), us(40));
-    assert_eq!(mcu.advance_to(us(40 + 64_001)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(40 + 64_002)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.advance_to(us(40 + 65_000)), Ok(Stop::Deadline));
-    let [low, high] = start.at(us(40 + 64_002));
+    let [low, high] = start.at(us(40 + 64_003));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
 }
 
@@ -212,15 +212,15 @@ fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
 /// MCU after the Time-out period – tTOUT – has expired" (figure 11-4).
 #[test]
 fn reset_low_again_during_the_start_up_time_starts_it_over() {
-    // 14 CK and 512 cycles of the watchdog oscillator, 4 ms: DS40002061B
-    // tables 9-12 and 9-2.
+    // 19 CK and 512 cycles of the watchdog oscillator, 4 ms: DS80000855C
+    // section 3.1.4 and DS40002061B table 9-2.
     let config = Board::new(atmega328p::device()).fuse("SUT", 0b01).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
     press(&mut mcu, button, us(1_000), us(1_010));
     assert_eq!(mcu.advance_to(us(10_000)), Ok(Stop::Deadline));
-    // 1.75 µs and 4 ms after 1010 µs, at the next cycle.
-    let [low, high] = start.at(us(1_010 + 4_002));
+    // 2.375 µs and 4 ms after 1010 µs, at the next cycle.
+    let [low, high] = start.at(us(1_010 + 4_003));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
 }
 
@@ -277,8 +277,8 @@ fn trst_is_as_each_chips_datasheet_has_it() {
 /// is a finding as well.
 #[test]
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
-    // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table
-    // 9-12.
+    // 1 MHz, and 19 CK of the 8 MHz oscillator after reset: DS80000855C section
+    // 3.1.4.
     let config = Board::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
@@ -288,7 +288,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     let component = mcu.sim.component_of(mcu.id.device());
     let finding = Finding::pulse_duration(pc6, Time::from_ns(20_300), BY);
     assert_eq!(mcu.sim.findings(), [finding.of(component)]);
-    // Seen at the cycle at 21 µs, and let go 1.75 µs after the rise, at the
+    // Seen at the cycle at 21 µs, and let go 2.375 µs after the rise, at the
     // cycle at 23 µs.
     let [low, high] = start.at(us(23));
     assert_eq!(since(&mcu, pb5, us(10)), [(us(21), Level::Floating), low, high]);
@@ -314,7 +314,7 @@ fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
 /// DS40002061B section 11.6: "it will generate a short reset pulse of one CK
 /// cycle duration. On the falling edge of this pulse, the delay timer starts
 /// counting the Time-out period tTOUT." CK is 62.5 ns at 16 MHz, and then
-/// table 9-6 has 14 CK.
+/// DS80000855C section 3.1.2 has 19 CK.
 #[test]
 fn the_start_up_time_follows_a_reset_by_the_watchdog() {
     for config in [quick(), quick().program("RSTDISBL")] {
@@ -326,23 +326,23 @@ fn the_start_up_time_follows_a_reset_by_the_watchdog() {
         let changes = since(&mcu, pb5, us(10));
         assert_eq!(changes[0], (us(20), Level::Floating));
         // SBI takes two cycles.
-        assert_eq!(changes[1], (us(20) + Time::from_ps(62_500 * (1 + 14 + 2)), Level::Low));
+        assert_eq!(changes[1], (us(20) + Time::from_ps(62_500 * (1 + 19 + 2)), Level::Low));
         assert!(!mcu.chip.held_in_reset());
     }
 }
 
 /// CK is the clock source, not the divided clock: as shipped, with SUT = 00,
-/// 15 of its cycles at 8 MHz end in the second cycle at 1 MHz.
+/// 20 of its cycles at 8 MHz end in the third cycle at 1 MHz.
 #[test]
 fn the_watchdogs_reset_pulse_counts_the_undivided_clock() {
     let config = Board::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let mut mcu = elf_load_for(config, PB5_ON);
     assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-    assert_eq!(mcu.advance_to(us(21)), Ok(Stop::Deadline));
+    assert_eq!(mcu.advance_to(us(22)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
-    assert_eq!(mcu.advance_to(us(23)), Ok(Stop::Deadline));
-    assert_eq!(mcu.chip.running_since(), Some(22));
+    assert_eq!(mcu.advance_to(us(24)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.running_since(), Some(23));
 }
 
 /// RESET low during the start-up time after the watchdog's reset holds the
@@ -357,7 +357,7 @@ fn reset_low_after_a_reset_by_the_watchdog_holds_the_chip() {
     assert_eq!(mcu.advance_to(us(40)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
-    assert_eq!(mcu.chip.running_since(), Some(40 * 16 + 14));
+    assert_eq!(mcu.chip.running_since(), Some(40 * 16 + 19));
 }
 
 /// A reset from outside the chip, while the start-up time after the
@@ -391,7 +391,7 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
 ///
 /// DS40002061B section 11.4: pulses longer than tRST "will generate a reset,
 /// even if the clock is not running". Here the prescaler divides 16 MHz by
-/// 256, so a cycle is 16 µs, and the pulse and the 875 ns after it fit in
+/// 256, so a cycle is 16 µs, and the pulse and the 1187.5 ns after it fit in
 /// one.
 #[test]
 fn a_pulse_between_two_slow_cycles_resets_the_chip() {
@@ -453,8 +453,8 @@ fn ns(ns: u64) -> Time {
 
 /// DS40002061B section 11.3: "Reaching the Power-on Reset threshold voltage
 /// invokes the delay counter, which determines how long the device is kept
-/// in RESET after VCC rise." Section 9.2.1 and table 9-12: as shipped, that
-/// is 14 CK of the internal RC oscillator and 8K cycles of the watchdog
+/// in RESET after VCC rise." DS80000855C section 3.1.4: as shipped, that
+/// is 19 CK of the internal RC oscillator and 8K cycles of the watchdog
 /// oscillator (table 9-2), 64 ms at 128 kHz. While it waits, the pins are in
 /// their reset state (section 11.1) and MCUSR has PORF set (section 11.9.1).
 #[test]
@@ -465,25 +465,25 @@ fn a_shipped_chip_runs_64_ms_after_power_on() {
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(pb5), [(Time::ZERO, Level::Floating)]);
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
-    // 1.75 µs at 8 MHz, and the next cycle of the 1 MHz system clock.
-    assert_eq!(start_up(Board::new(atmega328p::device())), us(64_002));
+    // 2.375 µs at 8 MHz, and the next cycle of the 1 MHz system clock.
+    assert_eq!(start_up(Board::new(atmega328p::device())), us(64_003));
 }
 
-/// DS40002061B table 9-12: the internal RC oscillator, 8 MHz.
+/// DS80000855C section 3.1.4: the internal RC oscillator, 8 MHz.
 #[test]
 fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator_after_power_on() {
     let rc = || undivided().fuse("CKSEL", 0b0010);
-    assert_eq!(start_up(rc().fuse("SUT", 0b00)), ns(1_750));
-    assert_eq!(start_up(rc().fuse("SUT", 0b01)), ns(4_001_750));
-    assert_eq!(start_up(rc().fuse("SUT", 0b10)), ns(64_001_750));
+    assert_eq!(start_up(rc().fuse("SUT", 0b00)), ns(2_375));
+    assert_eq!(start_up(rc().fuse("SUT", 0b01)), ns(4_002_375));
+    assert_eq!(start_up(rc().fuse("SUT", 0b10)), ns(64_002_375));
 }
 
-/// The same table counts in CK, the oscillator's cycles: 14 of one that runs at
-/// 7.2 MHz are 1.944 µs.
+/// The same table counts in CK, the oscillator's cycles: 19 of one that runs at
+/// 7.2 MHz are 2.639 µs.
 #[test]
 fn the_start_up_time_follows_the_rc_oscillators_frequency() {
     let slow = undivided().fuse("SUT", 0b00).param("fRC", Param::Minimum).unwrap();
-    assert_eq!(start_up_cycles(slow, 7_200_000), 14);
+    assert_eq!(start_up_cycles(slow, 7_200_000), 19);
 }
 
 /// The description gives fWDT's typical value only, as DS40002061B does, so
@@ -492,10 +492,10 @@ fn the_start_up_time_follows_the_rc_oscillators_frequency() {
 fn the_start_up_time_takes_the_typical_watchdog_oscillator_under_every_choice() {
     for param in [Param::Minimum, Param::Typical, Param::Maximum, Param::Random, Param::Corner] {
         let config = undivided().fuse("SUT", 0b01).params(param);
-        assert_eq!(start_up(config), ns(4_001_750), "{param:?}");
+        assert_eq!(start_up(config), ns(4_002_375), "{param:?}");
     }
     let typical = undivided().fuse("SUT", 0b01).param("fWDT", Param::Typical);
-    assert_eq!(start_up(typical.unwrap()), ns(4_001_750));
+    assert_eq!(start_up(typical.unwrap()), ns(4_002_375));
 }
 
 /// DS40002061B section 9.2.2: tTOUT "is timed from the Watchdog Oscillator".
@@ -504,7 +504,7 @@ fn the_start_up_time_takes_the_typical_watchdog_oscillator_under_every_choice() 
 #[test]
 fn the_start_up_time_follows_a_measured_watchdog_oscillator() {
     let measured = undivided().fuse("SUT", 0b01).param("fWDT", "100 kHz").unwrap();
-    assert_eq!(start_up(measured), ns(5_121_750));
+    assert_eq!(start_up(measured), ns(5_122_375));
 }
 
 #[test]
@@ -518,43 +518,44 @@ fn a_watchdog_oscillator_of_0_hz_is_refused() {
     );
 }
 
-/// DS40002061B table 9-14: the 128 kHz internal oscillator, 14 CK and a
+/// DS80000855C section 3.1.5: the 128 kHz internal oscillator, 19 CK and a
 /// time-out of 4 ms or 64 ms. It is the watchdog oscillator (figure 9-1), so
 /// those are 512 and 8192 cycles of the same clock.
 #[test]
 fn sut_selects_the_start_up_time_of_the_128_khz_oscillator_after_power_on() {
     let rc = || undivided().fuse("CKSEL", 0b0011);
-    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b00), 128_000), 14);
-    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b01), 128_000), 14 + 512);
-    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b10), 128_000), 14 + 8_192);
+    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b00), 128_000), 19);
+    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b01), 128_000), 19 + 512);
+    assert_eq!(start_up_cycles(rc().fuse("SUT", 0b10), 128_000), 19 + 8_192);
 }
 
-/// DS40002061B table 9-16: an external clock, here of 16 MHz.
+/// DS80000855C section 3.1.6: an external clock, here of 16 MHz.
 #[test]
 fn sut_selects_the_start_up_time_of_an_external_clock_after_power_on() {
     let clock = || undivided().external_clock(16_000_000).fuse("CKSEL", 0b0000);
-    assert_eq!(start_up(clock().fuse("SUT", 0b00)), ns(875));
-    assert_eq!(start_up(clock().fuse("SUT", 0b01)), ns(4_000_875));
-    assert_eq!(start_up(clock().fuse("SUT", 0b10)), ns(64_000_875));
+    assert_eq!(start_up(clock().fuse("SUT", 0b00)), Time::from_ps(1_187_500));
+    assert_eq!(start_up(clock().fuse("SUT", 0b01)), Time::from_ps(4_001_187_500));
+    assert_eq!(start_up(clock().fuse("SUT", 0b10)), Time::from_ps(64_001_187_500));
 }
 
-/// DS40002061B table 9-9: the low-frequency crystal oscillator, 32.768 kHz.
-/// 4 CK and 4 ms are 135.072 cycles, so the core starts at the next, 136. 4 CK
-/// and 64 ms are 2101.152.
+/// DS80000855C section 3.1.3: the low-frequency crystal oscillator, 32.768 kHz.
+/// 19 CK and 4 ms are 150.072 cycles, so the core starts at the next, 151. 19
+/// CK and 64 ms are 2116.152.
 #[test]
 fn sut_selects_the_start_up_time_of_the_low_frequency_crystal_after_power_on() {
     let watch = || undivided().crystal(32_768).fuse("CKSEL", 0b0100);
-    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b00), 32_768), 4);
-    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b01), 32_768), 136);
-    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b10), 32_768), 2_102);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b00), 32_768), 19);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b01), 32_768), 151);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b10), 32_768), 2_117);
 }
 
-/// DS40002061B tables 9-4 and 9-6: a crystal, here of 16 MHz on the full
+/// DS80000855C sections 3.1.1 and 3.1.2: a crystal, here of 16 MHz on the full
 /// swing oscillator, by CKSEL0 and SUT.
 #[test]
 fn cksel0_and_sut_select_the_start_up_time_of_a_crystal_after_power_on() {
     let crystal = |cksel| undivided().crystal(16_000_000).fuse("CKSEL", cksel);
-    let (ck, short, long) = (ns(875), ns(4_000_875), ns(64_000_875));
+    let (ck, short, long) =
+        (Time::from_ps(1_187_500), Time::from_ps(4_001_187_500), Time::from_ps(64_001_187_500));
     for (cksel, sut, time) in [
         (0b0110, 0b00, short),
         (0b0110, 0b01, long),
@@ -571,19 +572,19 @@ fn cksel0_and_sut_select_the_start_up_time_of_a_crystal_after_power_on() {
 
 /// DS40002061B tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is
 /// programmed, this start-up time will be increased to 14CK + 4.1ms to
-/// ensure programming mode can be entered." The note does not say what
-/// becomes of 14 CK + 65 ms. This model reads "increased" as a lower bound
-/// and keeps it. 4.1 ms is table 9-2's typical time for 512 cycles of the
-/// watchdog oscillator, which take 4 ms at 128 kHz. A crystal's start-up time
-/// does not change.
+/// ensure programming mode can be entered." DS80000855C sections 3.1.4 and
+/// 3.1.5 make that 19 CK + 4 ms. The note does not say what becomes of 19 CK +
+/// 65 ms. This model reads "increased" as a lower bound and keeps it. 4.1 ms is
+/// table 9-2's typical time for 512 cycles of the watchdog oscillator, which
+/// take 4 ms at 128 kHz. A crystal's start-up time does not change.
 #[test]
 fn rstdisbl_programmed_makes_the_internal_oscillators_wait_512_cycles_at_least() {
     let rc = |cksel, sut| undivided().fuse("CKSEL", cksel).fuse("SUT", sut).program("RSTDISBL");
-    assert_eq!(start_up(rc(0b0010, 0b00)), ns(4_001_750));
-    assert_eq!(start_up(rc(0b0010, 0b10)), ns(64_001_750));
-    assert_eq!(start_up_cycles(rc(0b0011, 0b00), 128_000), 14 + 512);
+    assert_eq!(start_up(rc(0b0010, 0b00)), ns(4_002_375));
+    assert_eq!(start_up(rc(0b0010, 0b10)), ns(64_002_375));
+    assert_eq!(start_up_cycles(rc(0b0011, 0b00), 128_000), 19 + 512);
     let crystal = undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b01);
-    assert_eq!(start_up(crystal.program("RSTDISBL")), ns(875));
+    assert_eq!(start_up(crystal.program("RSTDISBL")), Time::from_ps(1_187_500));
 }
 
 /// DS40002061B section 11.3 and figure 11-3, "MCU Start-up, RESET Extended
@@ -592,8 +593,8 @@ fn rstdisbl_programmed_makes_the_internal_oscillators_wait_512_cycles_at_least()
 /// not EXTRF.
 #[test]
 fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
-    // 14 CK and 512 cycles of the watchdog oscillator, on a 16 MHz crystal:
-    // table 9-6.
+    // 19 CK and 512 cycles of the watchdog oscillator, on a 16 MHz crystal:
+    // DS80000855C section 3.1.2.
     let config = || undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b10);
     let at_once = pb5_starts(config().skip_start_up()).unwrap();
     let mut mcu = elf_load_for(config(), PB5_ON);
@@ -607,7 +608,7 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.advance_to(Time::from_ms(20)), Ok(Stop::Deadline));
     let started = mcu.nets().history(pb5)[1].0;
-    assert_eq!(started - at_once, Time::from_ms(10) + ns(4_000_875));
+    assert_eq!(started - at_once, Time::from_ms(10) + Time::from_ps(4_001_187_500));
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
     assert_eq!(mcu.sim.findings(), []);
 }
@@ -647,8 +648,8 @@ fn power_cycle(mcu: &mut Standalone) {
 
 /// DS40002061B section 11.3: "The RESET signal is activated again, without any
 /// delay, when VCC decreases below the detection level", and "Reaching the
-/// Power-on Reset threshold voltage invokes the delay counter". Table 9-12: 14
-/// CK and 512 cycles of the watchdog oscillator.
+/// Power-on Reset threshold voltage invokes the delay counter". DS80000855C
+/// section 3.1.4: 19 CK and 512 cycles of the watchdog oscillator.
 #[test]
 fn a_chip_whose_supply_returns_starts_after_the_start_up_time_again() {
     let mut mcu = elf_load_for(undivided().fuse("SUT", 0b01), PB5_ON);

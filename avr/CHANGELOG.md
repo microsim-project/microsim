@@ -176,6 +176,9 @@ What changes for users of `microsim-avr`.
 - An ELF file with the signature section of avr-libc's `<avr/signature.h>` loads.
   Its bytes, which are the last first, were compared in the other order, so that
   it was refused.
+- The ATmega328P starts 19 cycles of its clock source after a reset, plus the
+  time that SUT selects, as its errata sheet DS80000855C corrects the datasheet.
+  It was 14, and 4 with the low-frequency crystal oscillator.
 
 ## 0.2.0
 

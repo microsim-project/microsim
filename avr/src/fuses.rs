@@ -209,6 +209,8 @@ pub(crate) struct Clocks {
     /// How many cycles of the low-frequency crystal oscillator the delay
     /// from reset takes, before tTOUT, if a value of CKSEL selects it.
     pub low_frequency_ck: Option<u64>,
+    /// Those of the other sources, where SUT has two bits.
+    pub reset_ck: u64,
     /// The typical frequency of the RC oscillator in hertz by OSCCAL, by rising
     /// values, or empty.
     pub rc_by_osccal: &'static [(u8, u64)],
@@ -678,14 +680,15 @@ pub(crate) fn delay(
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, and DS40002211A tables 10-14, 10-10 and 10-12: the external
         // clock and the internal oscillators. DS40002307A tables 6-3, 6-5 and
-        // 6-6 have the same.
+        // 6-6 have the same. DS80000855C section 3.1 has the ATmega328P take 19
+        // CK in place of the 14 CK of DS40002061B, with every source.
         Source::External
         | Source::Rc
         | Source::Rc9600k
         | Source::Rc4800k
         | Source::Rc4m
         | Source::Ulp
-        | Source::Rc128k => by_sut(14)?,
+        | Source::Rc128k => by_sut(device.clocks.reset_ck)?,
         // Doc2586Q table 6-5, by SUT only from power-down.
         Source::Pll => (0, SHORT_TIME_OUT),
         // DS40002061B table 9-9, Atmel-7766J table 6-6 and DS40002211A table
@@ -703,11 +706,12 @@ pub(crate) fn delay(
         // tables 10-4 and 10-6 and DS40002269A table 6-10, by CKSEL0 and SUT:
         // the crystal oscillators.
         Source::FullSwingCrystal | Source::LowPowerCrystal | Source::Crystal => {
-            match (cksel & 1, sut) {
-                (0, 0b10) | (1, 0b01) => (14, NO_TIME_OUT),
-                (0, 0b00 | 0b11) | (1, 0b10) => (14, SHORT_TIME_OUT),
-                _ => (14, LONG_TIME_OUT),
-            }
+            let time_out = match (cksel & 1, sut) {
+                (0, 0b10) | (1, 0b01) => NO_TIME_OUT,
+                (0, 0b00 | 0b11) | (1, 0b10) => SHORT_TIME_OUT,
+                _ => LONG_TIME_OUT,
+            };
+            (device.clocks.reset_ck, time_out)
         }
         Source::Attiny15 | Source::Reserved => {
             return Err(format!("{selected} runs no chip"));

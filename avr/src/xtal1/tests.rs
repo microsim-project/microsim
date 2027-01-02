@@ -111,8 +111,8 @@ fn a_missing_clock_is_a_finding() {
     assert!(!mcu.chip.started());
 }
 
-/// Where that is allowed, it waits, and starts with the clock. Table 9-16: the
-/// start-up time is 14 CK, so it counts from there.
+/// Where that is allowed, it waits, and starts with the clock. DS80000855C
+/// section 3.1.6: the start-up time is 19 CK, so it counts from there.
 #[test]
 fn a_chip_waits_for_its_clock() {
     let board = Board::new(atmega328p::device()).fuse("CKSEL", 0b0000).unprogram("CKDIV8");
@@ -128,9 +128,9 @@ fn a_chip_waits_for_its_clock() {
     mcu.drive(driver, clock(MHZ, Time::from_ms(1)));
     mcu.advance_to(Time::from_ms(2)).unwrap();
     assert_eq!(mcu.time_of_cycle(0), Time::from_ms(1));
-    // 14 CK, and two cycles for each SBI.
+    // 19 CK, and two cycles for each SBI.
     let rise = mcu.nets().changes_in(led, ..).next_back().unwrap();
-    assert_eq!(rise.time, Time::from_ms(1) + Time::from_us(18));
+    assert_eq!(rise.time, Time::from_ms(1) + Time::from_us(23));
 }
 
 /// "A variation in frequency of more than 2% from one clock cycle to the next
@@ -205,8 +205,9 @@ fn the_chip_follows_one_change_after_another() {
 }
 
 /// When PB5 rises, in ns after RESET does, on a chip with a clock of 1 MHz that
-/// `changes` replace at times in µs. RESET is low from 50 to 100 µs. Table
-/// 9-16: the start-up time is 14 CK, and two SBI take four cycles.
+/// `changes` replace at times in µs. RESET is low from 50 to 100 µs.
+/// DS80000855C section 3.1.6: the start-up time is 19 CK, and two SBI take four
+/// cycles.
 fn starts_after(changes: &[(u64, Drive)]) -> (Result<u64, Fault>, usize) {
     let board = Board::new(atmega328p::device()).fuse("CKSEL", 0b0000).unprogram("CKDIV8");
     let (mut mcu, driver) = driven(board.fuse("SUT", 0b00), "PB6", 5.0, |p| {
@@ -241,27 +242,27 @@ fn clock_at(hz: u64, us: u64) -> (u64, Drive) {
 /// clock.
 #[test]
 fn the_clock_may_change_during_a_reset() {
-    assert_eq!(starts_after(&[]), (Ok(18_000), 0));
-    assert_eq!(starts_after(&[clock_at(4 * MHZ, 70)]), (Ok(4_500), 0));
-    assert_eq!(starts_after(&[clock_at(500_000, 70)]), (Ok(36_000), 0));
+    assert_eq!(starts_after(&[]), (Ok(23_000), 0));
+    assert_eq!(starts_after(&[clock_at(4 * MHZ, 70)]), (Ok(5_750), 0));
+    assert_eq!(starts_after(&[clock_at(500_000, 70)]), (Ok(46_000), 0));
 }
 
 /// The start-up time is part of the reset (figure 11-1), and counts the cycles
 /// of each clock that it has.
 #[test]
 fn the_clock_may_change_during_the_start_up_time() {
-    // 7 CK of 1 µs, and 7 with the four cycles of the program of 0.5 µs.
-    assert_eq!(starts_after(&[clock_at(2 * MHZ, 107)]), (Ok(12_500), 0));
+    // 7 CK of 1 µs, and 12 with the four cycles of the program of 0.5 µs.
+    assert_eq!(starts_after(&[clock_at(2 * MHZ, 107)]), (Ok(15_000), 0));
 }
 
 /// A clock that stops during a reset is counted on once it returns.
 #[test]
 fn the_clock_may_stop_during_a_reset() {
     let stop = |us| (us, Drive::Low);
-    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 80)]), (Ok(9_000), 0));
+    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 80)]), (Ok(11_500), 0));
     // With nothing else to hold the chip, it is a finding.
-    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 200)]), (Ok(109_000), 1));
-    assert_eq!(starts_after(&[stop(107), clock_at(MHZ, 150)]), (Ok(61_000), 1));
+    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 200)]), (Ok(111_500), 1));
+    assert_eq!(starts_after(&[stop(107), clock_at(MHZ, 150)]), (Ok(66_000), 1));
 }
 
 /// After the reset the rule for a chip that runs holds again.

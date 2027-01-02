@@ -27,8 +27,9 @@ checked = true
 # crystal oscillator CKSEL 0110 and 0111, which tables 9-1 and 9-5 give the
 # full swing one. Tables 9-1 and 9-10 agree on 0100 and 0101, and decide.
 # Table 9-15: an external clock of up to 20 MHz. Table 9-5: a crystal of 0.4
-# to 20 MHz for the full swing crystal oscillator. Table 9-9: the
-# low-frequency crystal oscillator starts after 4 CK.
+# to 20 MHz for the full swing crystal oscillator. DS80000855C section 3.1: every
+# source starts after 19 CK, where table 9-9 has 4 CK for the low-frequency
+# crystal oscillator, and the tables of the others 14 CK.
 [core.avr.clocks]
 cksel = [
   "external",
@@ -50,7 +51,8 @@ cksel = [
 ]
 external_max_hz = 20_000_000
 full_swing_crystal_hz = [400_000, 20_000_000]
-low_frequency_crystal_ck = 4
+low_frequency_crystal_ck = 19
+reset_ck = 19
 # Figure 35-39: points read off the typical curve at 25 °C.
 rc_by_osccal = [
   [

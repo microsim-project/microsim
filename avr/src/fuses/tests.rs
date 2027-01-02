@@ -361,54 +361,59 @@ fn reserved(cksel: &str) -> Result<(u64, u64), String> {
     Err(format!("SUT = 11 is reserved for CKSEL = {cksel}"))
 }
 
-/// DS40002061B table 9-12: the internal RC oscillator starts in 14 CK after
-/// reset, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+/// DS80000855C section 3.1.4: the internal RC oscillator starts in 19 CK after
+/// reset, with SUT adding 4 ms or 65 ms. SUT = 11 is reserved. DS40002061B
+/// table 9-12, which it corrects, has 14 CK.
 #[test]
 fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator() {
-    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0010")];
+    let expected = [Ok((19, 0)), Ok((19, SHORT)), Ok((19, LONG)), reserved("0010")];
     assert_eq!(start_ups(shipped), expected);
 }
 
-/// DS40002061B table 9-14: the 128 kHz oscillator starts in 14 CK, with SUT
-/// adding 4 ms or 64 ms. SUT = 11 is reserved.
+/// DS80000855C section 3.1.5: the 128 kHz oscillator starts in 19 CK, with SUT
+/// adding 4 ms or 65 ms. SUT = 11 is reserved. DS40002061B table 9-14, which it
+/// corrects, has 14 CK.
 #[test]
 fn sut_selects_the_start_up_time_of_the_128_khz_oscillator() {
-    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0011")];
+    let expected = [Ok((19, 0)), Ok((19, SHORT)), Ok((19, LONG)), reserved("0011")];
     assert_eq!(start_ups(|| shipped().fuse("CKSEL", 0b0011)), expected);
 }
 
-/// DS40002061B table 9-16: an external clock starts in 14 CK, with SUT
-/// adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+/// DS80000855C section 3.1.6: an external clock starts in 19 CK, with SUT
+/// adding 4.1 ms or 65 ms. SUT = 11 is reserved. DS40002061B table 9-16, which
+/// it corrects, has 14 CK.
 #[test]
 fn sut_selects_the_start_up_time_of_an_external_clock() {
     let config = || shipped().external_clock(8_000_000).fuse("CKSEL", 0b0000);
-    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0000")];
+    let expected = [Ok((19, 0)), Ok((19, SHORT)), Ok((19, LONG)), reserved("0000")];
     assert_eq!(start_ups(config), expected);
 }
 
-/// DS40002061B table 9-9: the low-frequency crystal oscillator starts in
-/// 4 CK, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+/// DS80000855C section 3.1.3: the low-frequency crystal oscillator starts in
+/// 19 CK, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved. DS40002061B
+/// table 9-9, which it corrects, has 4 CK.
 #[test]
 fn sut_selects_the_start_up_time_of_the_low_frequency_crystal_oscillator() {
     for cksel in [0b0100, 0b0101] {
         let config = || shipped().crystal(WATCH_CRYSTAL_HZ).fuse("CKSEL", cksel);
         let expected =
-            [Ok((4, 0)), Ok((4, SHORT)), Ok((4, LONG)), reserved(&format!("{cksel:04b}"))];
+            [Ok((19, 0)), Ok((19, SHORT)), Ok((19, LONG)), reserved(&format!("{cksel:04b}"))];
         assert_eq!(start_ups(config), expected, "CKSEL = {cksel:04b}");
     }
 }
 
-/// DS40002061B tables 9-4 and 9-6: the crystal oscillators start in 14 CK,
-/// and CKSEL0 with SUT selects what is added: 4.1 ms, 65 ms, nothing, 4.1 ms
-/// with CKSEL0 = 0, and 65 ms, nothing, 4.1 ms, 65 ms with CKSEL0 = 1.
+/// DS80000855C sections 3.1.1 and 3.1.2: the crystal oscillators start in 19
+/// CK, and CKSEL0 with SUT selects what is added: 4.1 ms, 65 ms, nothing, 4.1
+/// ms with CKSEL0 = 0, and 65 ms, nothing, 4.1 ms, 65 ms with CKSEL0 = 1.
+/// DS40002061B tables 9-4 and 9-6, which they correct, have 14 CK.
 #[test]
 fn cksel0_and_sut_select_the_start_up_time_of_the_crystal_oscillators() {
     // The full swing crystal oscillator, table 9-6, and the low power one
     // for 8 to 16 MHz, table 9-4.
     for (cksel0, cksel1) in [(0b0110, 0b0111), (0b1110, 0b1111)] {
         let config = |cksel| move || shipped().crystal(16_000_000).fuse("CKSEL", cksel);
-        let with_0 = [Ok((14, SHORT)), Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT))];
-        let with_1 = [Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG))];
+        let with_0 = [Ok((19, SHORT)), Ok((19, LONG)), Ok((19, 0)), Ok((19, SHORT))];
+        let with_1 = [Ok((19, LONG)), Ok((19, 0)), Ok((19, SHORT)), Ok((19, LONG))];
         assert_eq!(start_ups(config(cksel0)), with_0, "CKSEL = {cksel0:04b}");
         assert_eq!(start_ups(config(cksel1)), with_1, "CKSEL = {cksel1:04b}");
     }
@@ -736,7 +741,10 @@ fn tiny() -> &'static Device {
         ),
     );
     for (from, to) in [
-        ("full_swing_crystal_hz = [400_000, 20_000_000]\nlow_frequency_crystal_ck = 4\n", ""),
+        (
+            "full_swing_crystal_hz = [400_000, 20_000_000]\nlow_frequency_crystal_ck = 19\nreset_ck = 19\n",
+            "",
+        ),
         ("boot_words = [2048, 1024, 512, 256]\n", ""),
         ("nrww_words = 2048\nspm_lock_bits = 0x3F\n", ""),
         (r#", BOOTSZ = "2:1", BOOTRST = 0"#, ""),

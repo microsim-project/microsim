@@ -19,6 +19,8 @@ What changes for users of `microsim-desc`.
   of `[shared]` a key of the same name: names for some of their bits.
 - Breaking: `AvrClocks` has a new field, `rc_by_osccal`, and `[core.avr.clocks]`
   a key of the same name: points of the RC oscillator's frequency over OSCCAL.
+- Breaking: `AvrClocks` has a new field, `reset_ck`, and `[core.avr.clocks]` a
+  key of the same name: the cycles of the clock in the delay from reset.
 - Breaking: `Part` has new fields, `parameters` and `output`, and a part in a
   chip file the keys `parameter` and `output`: where its parameters and its
   outputs differ from the chip's, as on a part for higher temperatures.

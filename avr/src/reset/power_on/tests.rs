@@ -32,7 +32,7 @@ fn us(us: u64) -> Time {
 }
 
 /// `device` with every parameter typical and the brown-out detector off, on
-/// its RC oscillator at 8 MHz with a start-up time of 14 CK. A chip with an HWB
+/// its RC oscillator at 8 MHz with a start-up time of 19 CK. A chip with an HWB
 /// pin leaves it alone.
 fn board(device: &'static Device) -> Board {
     let board = Board::new(device).params(Param::Typical).unprogram("CKDIV8");
@@ -138,12 +138,12 @@ fn a_drop_below_vpot_resets_the_chip_without_delay() {
 }
 
 /// DS40002061B section 11.3: "Reaching the Power-on Reset threshold voltage
-/// invokes the delay counter". Table 9-12: SUT 01 is 14 CK and 512 cycles of
-/// the watchdog oscillator at 128 kHz.
+/// invokes the delay counter". DS80000855C section 3.1.4: SUT 01 is 19 CK and
+/// 512 cycles of the watchdog oscillator at 128 kHz.
 #[test]
 fn the_start_up_time_counts_from_vpot() {
     let mut mcu = chip(board(atmega328p::device()).fuse("SUT", 0b01));
-    let start_up = Time::from_ms(4) + Time::from_ns(14 * 125);
+    let start_up = Time::from_ms(4) + Time::from_ns(19 * 125);
     for _ in 0..2 {
         assert!(held_at(&mut mcu, 1.0, Time::from_ms(20)));
         assert!(held_at(&mut mcu, 5.0, start_up - Time::from_ns(1)));

@@ -54,8 +54,8 @@ fn program(a: &mut Asm, setup: impl FnOnce(&mut Asm)) {
     a.halt();
 }
 
-/// An ATmega328P at 16 MHz with [`program`], which is out of reset 14 CK
-/// after it: DS40002061B table 9-6.
+/// An ATmega328P at 16 MHz with [`program`], which is out of reset 19 CK
+/// after it: DS80000855C section 3.1.2.
 fn chip(setup: impl FnOnce(&mut Asm)) -> Standalone {
     build_for(crystal(16_000_000).fuse("SUT", 0b01), |a| program(a, setup))
 }
@@ -136,12 +136,12 @@ fn a_time_out_with_wde_set_resets_the_chip() {
     let reset = MS_16 * 2 + ENABLED + RESET;
     run_to(&mut mcu, reset - MARGIN);
     assert_eq!((mcu.cpu.r[21], mcusr(&mut mcu)), (1, MCUSR_PORF));
-    run_to(&mut mcu, reset + CYCLE * 14);
+    run_to(&mut mcu, reset + CYCLE * 19);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_WDRF);
-    run_to(&mut mcu, reset + CYCLE * 30);
+    run_to(&mut mcu, reset + CYCLE * 35);
     // Four cycles of the oscillator are 500 of the chip.
-    assert_eq!(mcu.chip.running_since(), Some(2 * 256_000 + 500 + 15));
+    assert_eq!(mcu.chip.running_since(), Some(2 * 256_000 + 500 + 20));
     assert_eq!(mcu.cpu.r[21], 2);
 }
 
@@ -600,7 +600,7 @@ fn a_reset_by_the_watchdog_ends_power_down_mode() {
     });
     run_to(&mut mcu, MS_16 + ENABLED + RESET - MARGIN);
     assert!(mcu.cpu.sleeping);
-    run_to(&mut mcu, MS_16 + ENABLED + RESET + CYCLE * 30);
+    run_to(&mut mcu, MS_16 + ENABLED + RESET + CYCLE * 35);
     assert_eq!((mcu.cpu.sleeping, mcu.cpu.r[21]), (false, 2));
 }
 
