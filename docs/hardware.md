@@ -98,7 +98,8 @@ FIFOs, doorbells and spinlocks between the cores, and the RISC-V timer. The QMI
 and the XIP cache read the external flash. It has the UARTs, the SPIs, the I2Cs,
 the ADC, the two timers, the PWM, the DMA, the three PIO blocks, the USB
 controller as a device and a host, the OTP, the TRNG, the SHA-256 accelerator,
-the watchdog and what its boot ROM uses of the power manager too.
+the watchdog, the always-on timer and what its boot ROM uses of the power
+manager too.
 
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its

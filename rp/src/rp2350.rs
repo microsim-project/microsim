@@ -129,6 +129,10 @@
 //! registers and the boot vector of POWMAN, and of ACCESSCTRL and SYSCFG a
 //! register each. The power domains are all on.
 //!
+//! The always-on timer, which counts milliseconds of the low-power oscillator
+//! or the crystal's, over a reset by the watchdog too, and raises its alarm. A
+//! pin as its tick has no model.
+//!
 //! No other peripheral has a model yet, such as the HSTX: touching one stops
 //! the run with a fault that names the register. So does the use of the debug
 //! components.
@@ -871,7 +875,7 @@ impl Model<'_> {
             }
             "pio" => self.pio(names, builder, domains),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
-            "powman" => self.on_bus(names, Powman::default(), builder),
+            "powman" => self.on_bus(names, Powman::new(self.interrupts()), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
             "pwm" => {
                 let pwm = Pwm::<_, 2>::new(self.interrupts(), self.outputs.pwm);

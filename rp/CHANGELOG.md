@@ -180,7 +180,8 @@ What changes for users of `microsim-rp`.
   what the core or the DMA writes to it. The OTP can be read, and holds what a
   blank device does. The watchdog resets the chip, and so does a low level on
   the pin RUN. POWMAN has the cause of the last reset, its scratch registers and
-  the boot vector. SYSINFO has the chip's revision and package. The USB
+  the boot vector, and the always-on timer, which counts milliseconds of the
+  low-power or the crystal oscillator, with its alarm. SYSINFO has the chip's revision and package. The USB
   controller is a full-speed device or a host as the RP2040's, without its
   errata. No host sees it before firmware clears PHY_ISO of MAIN_CTRL, and both
   lines are pulled down until then. The QMI and the XIP cache read a flash on

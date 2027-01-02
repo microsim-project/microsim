@@ -545,6 +545,11 @@ impl Tree {
         self.ref_rate(now).map(Rate::hz)
     }
 
+    /// Whether `clk_ref` runs from the crystal oscillator at `now`.
+    pub(crate) fn ref_is_xosc(&self, now: Time) -> bool {
+        matches!(self.ref_source(), Ok(Source::Xosc)) && self.ref_hz(now).is_ok()
+    }
+
     /// What the tick generator `which` does at `now`.
     fn ticking(&self, which: usize, now: Time) -> Tick {
         let Ticker { enabled, cycles, .. } = self.tickers[which];

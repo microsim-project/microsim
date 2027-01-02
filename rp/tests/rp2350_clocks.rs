@@ -84,7 +84,7 @@ const ROSC_HZ: u64 = 11_000_000;
 
 /// The chip that `config` describes, on a board with a crystal of `mhz`, in a
 /// loop of two instructions.
-fn looping(config: Config, mhz: u64) -> Standalone {
+pub(crate) fn looping(config: Config, mhz: u64) -> Standalone {
     loaded(config, mhz, asm!("1: addi a0, a0, 1\nj 1b"))
 }
 
@@ -129,7 +129,7 @@ fn write_all(mcu: &mut Standalone, writes: &[(u32, u32)]) {
 
 /// Start the crystal oscillator in the range `code`, and wait until it is
 /// stable, after 256 periods.
-fn xosc_start(mcu: &mut Standalone, code: u32) {
+pub(crate) fn xosc_start(mcu: &mut Standalone, code: u32) {
     write_all(mcu, &[(XOSC_STARTUP, 1), (XOSC, XOSC_ENABLE | code)]);
     let start = mcu.now();
     mcu.advance_to(start + Time::from_us(300)).unwrap();

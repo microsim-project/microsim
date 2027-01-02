@@ -18,7 +18,6 @@ const VREG_CTRL: u32 = POWMAN + 0x04;
 const CHIP_RESET: u32 = POWMAN + 0x2C;
 const WDSEL: u32 = POWMAN + 0x30;
 const STATE: u32 = POWMAN + 0x38;
-const TIMER: u32 = POWMAN + 0x88;
 const PWRUP0: u32 = POWMAN + 0x8C;
 const BOOTDIS: u32 = POWMAN + 0xA8;
 const SCRATCH0: u32 = POWMAN + 0xB0;
@@ -164,7 +163,6 @@ fn what_the_power_manager_does_else_is_not_modelled() {
     let expected = [
         (STATE, 0x80, "a power domain that is powered down"),
         (WDSEL, 1, "a chip-level reset by the watchdog, which WDSEL of POWMAN selects"),
-        (TIMER, 2, "the always-on timer"),
         (PWRUP0, 0x40, "a pin that wakes the chip from a low-power state"),
     ];
     for (addr, value, what) in expected {
