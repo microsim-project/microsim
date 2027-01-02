@@ -12,6 +12,16 @@ What changes for users of `microsim-stm8`.
   built. Their I2C has pins only with AFR6 set in OPT2, and the STM8S207's UART1
   has none.
 - An I2C that the AFR bits of OPT2 leave without pins no longer sets BUSY.
+- Corrects the core where an STM8S103F3 differs:
+  - LDW and the other instructions on a word in memory access its low byte
+    first. LDW of a running timer's 16-bit counter then reads a wrong low byte,
+    as RM0016 warns, and LDW of a 16-bit ARR, PSCR or CCRi does not write it
+    right.
+  - DIV and DIVW take 2 to 17 cycles by their operands. They always took 17.
+  - CLR reads its operand, which a peripheral's register can notice.
+  - A division by zero clears Z, also of a dividend of 0.
+  - POP CC and IRET set bit 6 of CC.
+- `Bus` has `read_unused`, a read whose value the instruction drops.
 
 ## 0.2.0
 

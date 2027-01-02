@@ -77,18 +77,19 @@ fn a_read_waits_in_the_first_cycle() {
 }
 
 /// A write waits in the last cycle of its instruction. PM0044 rev 3,
-/// section 5.1: the execution stage writes.
+/// section 5.1: the execution stage writes. LDW "writes the LS byte first",
+/// RM0016 rev 14, section 17.3.2.
 #[test]
 fn a_write_waits_in_the_last_cycle() {
     let (mut cpu, mut bus) = core(stm8_asm!("ldw x, #0x1234\n ldw 0x5000, x\n jra ."));
     assert_eq!(cpu.step(&mut bus), Ok(Step::Ran(2)));
-    let first = Step::Waiting { cycle: 2 + 1, access: Access::Write(0x5000, 0x12) };
+    let first = Step::Waiting { cycle: 2 + 1, access: Access::Write(0x5001, 0x34) };
     assert_eq!(cpu.step(&mut bus), Ok(first));
-    let second = Step::Waiting { cycle: 2 + 1, access: Access::Write(0x5001, 0x34) };
+    let second = Step::Waiting { cycle: 2 + 1, access: Access::Write(0x5000, 0x12) };
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(second));
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Step::Ran(2)));
     assert_eq!(cpu.now(), 4);
-    assert_eq!(bus.asked, [Access::Write(0x5000, 0x12), Access::Write(0x5001, 0x34)]);
+    assert_eq!(bus.asked, [Access::Write(0x5001, 0x34), Access::Write(0x5000, 0x12)]);
 }
 
 /// A replay does not ask again for an access that was answered: a
@@ -104,6 +105,31 @@ fn a_replay_does_not_repeat_an_access() {
     assert_eq!(bus.asked, [Access::Read(0x5000), Access::Write(0x5000, 0x42)]);
 }
 
+/// LDW "reads the LS byte first", RM0016 rev 14, section 17.3.1, and so
+/// does CPW, as an STM8S103F3 does with both.
+#[test]
+fn a_word_is_read_low_byte_first() {
+    for hex in [stm8_asm!("ldw x, 0x5000\n jra ."), stm8_asm!("cpw x, 0x5000\n jra .")] {
+        let (mut cpu, mut bus) = core(hex);
+        cpu.step(&mut bus).unwrap();
+        cpu.resume(&mut bus, Ok(0x34)).unwrap();
+        assert_eq!(cpu.resume(&mut bus, Ok(0x12)), Ok(Step::Ran(2)));
+        assert_eq!(bus.asked, [Access::Read(0x5001), Access::Read(0x5000)]);
+    }
+}
+
+/// CLR reads its operand before it writes 0, as an STM8S103F3 does. PM0044
+/// rev 3, section 7.4, CLR, does not say so.
+#[test]
+fn clr_reads_its_operand() {
+    let (mut cpu, mut bus) = core(stm8_asm!("clr 0x5000\n jra ."));
+    let read = Step::Waiting { cycle: 0, access: Access::Read(0x5000) };
+    assert_eq!(cpu.step(&mut bus), Ok(read));
+    let write = Step::Waiting { cycle: 0, access: Access::Write(0x5000, 0) };
+    assert_eq!(cpu.resume(&mut bus, Ok(0x41)), Ok(write));
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Step::Ran(1)));
+}
+
 /// A pointer read from a register that waits gives the address the
 /// operand is read from.
 #[test]
@@ -111,8 +137,8 @@ fn a_pointer_can_wait() {
     let (mut cpu, mut bus) = core(stm8_asm!("ld a, [0x5000]\n jra ."));
     bus.mem[0x0123] = 0x99;
     assert!(matches!(cpu.step(&mut bus), Ok(Step::Waiting { .. })));
-    assert!(matches!(cpu.resume(&mut bus, Ok(0x01)), Ok(Step::Waiting { .. })));
-    assert_eq!(cpu.resume(&mut bus, Ok(0x23)), Ok(Step::Ran(4)));
+    assert!(matches!(cpu.resume(&mut bus, Ok(0x23)), Ok(Step::Waiting { .. })));
+    assert_eq!(cpu.resume(&mut bus, Ok(0x01)), Ok(Step::Ran(4)));
     assert_eq!(cpu.registers().a, 0x99);
 }
 

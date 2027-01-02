@@ -229,6 +229,55 @@ fn reading_cntrh_buffers_cntrl() {
     assert_eq!(read(&mut mcu, CNTRL), 0x03);
 }
 
+/// RM0016 rev 14 section 17.3.1: "Do not use the LDW instruction to read the
+/// 16-bit counter. It reads the LS byte first and returns an incorrect
+/// result": the low byte is the one that the read of CNTRH before it
+/// buffered. An STM8S103F3 gives the same words with TIM1.
+#[test]
+fn ldw_reads_the_low_byte_that_the_read_before_buffered() {
+    let hex = stm8_asm!(
+        "
+        mov 0x530C, #0
+        mov 0x530D, #0x77
+        tnz 0x530C
+        mov 0x530C, #0x12
+        mov 0x530D, #0x34
+        ldw x, 0x530C
+        ldw 0x0000, x
+        ldw x, 0x530C
+        ldw 0x0002, x
+        sim
+        wfi
+        "
+    );
+    let mut mcu = chip_of(stm8s103::device(), hex);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let ram = [0, 1, 2, 3].map(|addr| mcu.mem.peek(addr).unwrap());
+    assert_eq!(ram, [0x12, 0x77, 0x12, 0x34]);
+}
+
+/// CLR reads its operand, and so buffers CNTRL as a read of CNTRH does. MOV
+/// does not. An STM8S103F3 does the same with TIM1.
+#[test]
+fn clr_of_cntrh_buffers_cntrl() {
+    let hex = stm8_asm!(
+        "
+        mov 0x530D, #0x77
+        clr 0x530C
+        mov 0x530D, #0x34
+        mov 0x0000, 0x530D
+        mov 0x530C, #0
+        mov 0x530D, #0x56
+        mov 0x0001, 0x530D
+        sim
+        wfi
+        "
+    );
+    let mut mcu = chip_of(stm8s103::device(), hex);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!([0, 1].map(|addr| mcu.mem.peek(addr).unwrap()), [0x77, 0x56]);
+}
+
 /// RM0016 rev 14 section 17.3.2: "The shadow register update is blocked as
 /// soon as the MS byte has been written, and stays blocked until the LS
 /// byte has been written". With ARPE, ARR takes the new value at the next

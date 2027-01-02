@@ -92,6 +92,14 @@ pub trait Bus {
     /// Read a byte of data at `addr`, a 24-bit address.
     fn read(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault>;
 
+    /// Read a byte of data at `addr` that the instruction does not use, as
+    /// CLR does. The same as [`Bus::read`], unless the bus overrides it:
+    /// one that reports reads of memory nothing has written has no reason
+    /// to report this one.
+    fn read_unused(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault> {
+        self.read(addr)
+    }
+
     /// Write a byte of data to `addr`, a 24-bit address.
     fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault>;
 }

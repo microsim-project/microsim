@@ -17,6 +17,9 @@
 //! gives the core the divider with [`Cpu::divider_set`], and the core
 //! counts its time, [`Cpu::now`], in the chip's cycles.
 //!
+//! DIV and DIVW take "2 to 17" cycles, which depend on the operands as
+//! measured on an STM8S103F3.
+//!
 //! # Waiting for the bus mid-instruction
 //!
 //! A [`Bus`] can leave a data access to whoever runs the core, as for the
@@ -35,6 +38,12 @@
 //! The decode stage reads data and the execution stage writes it, PM0044
 //! rev 3, section 5.1. So a read happens in an instruction's first cycle
 //! and a write in its last.
+//!
+//! An instruction that accesses a word in memory takes its low byte
+//! first, at the higher address: LDW "reads the LS byte first", and writes
+//! it first, RM0016 rev 14, sections 17.3.1 and 17.3.2. On an STM8S103F3
+//! LDW X, LDW Y and CPW read the low byte first. That matters to the 16-bit
+//! registers of a timer, which want the high byte first.
 //!
 //! # Reset and the vectors
 //!
@@ -97,7 +106,7 @@
 // TODO: measure the pipeline's stalls on an STM8S, and count them.
 // TODO: measure how many cycles waking from WFI and HALT takes.
 
-use microsim_core::ComponentFault;
+use microsim_core::{ComponentFault, PeripheralFault};
 
 use crate::decode::Index;
 use crate::{Answer, Bus};
@@ -121,11 +130,6 @@ pub mod flag {
     /// Carry.
     pub const C: u8 = 0x01;
 }
-
-/// The bits of CC that hold anything. Bit 6 is reserved, and reads as 0
-/// in the debug module's view of CC, RM0016 rev 14, table 2.
-// TODO: check on an STM8S whether POP CC can set bit 6.
-const CC_BITS: u8 = 0xBF;
 
 /// What differs between chips with an STM8 core.
 #[derive(Clone, Copy, Debug)]
@@ -298,6 +302,8 @@ pub struct Cpu {
     access: usize,
     /// A step waits for [`Cpu::resume`].
     waiting: bool,
+    /// What the step waits for is a read whose value the instruction drops.
+    unused: bool,
     requests: Requests,
     /// The AL bit of CFG_GCR.
     al: bool,
@@ -333,6 +339,7 @@ impl Cpu {
             journal: Vec::new(),
             access: 0,
             waiting: false,
+            unused: false,
             requests: Requests::default(),
             al: false,
             entering: None,
@@ -357,7 +364,6 @@ impl Cpu {
         assert!(!self.waiting, "registers set in the middle of a step");
         let Registers { a, x, y, sp, pc, cc } = registers;
         let pc = pc & 0xFF_FFFF;
-        let cc = cc & CC_BITS;
         self.st = State { a, x, y, sp, pc, cc, known: known::ALL, sleep: None, woken: None };
     }
 
@@ -471,7 +477,18 @@ impl Cpu {
     ) -> Result<Step, ComponentFault> {
         assert!(self.waiting, "a resume without a step that waits");
         self.waiting = false;
-        self.journal.push(answer?);
+        let undefined = |fault: &ComponentFault| {
+            matches!(
+                fault,
+                ComponentFault::Undefined { .. }
+                    | ComponentFault::Peripheral { fault: PeripheralFault::Undefined { .. }, .. }
+            )
+        };
+        self.journal.push(match answer {
+            // Nothing uses the value, so it may be undefined.
+            Err(fault) if self.unused && undefined(&fault) => 0,
+            answer => answer?,
+        });
         self.run(bus)
     }
 
@@ -479,6 +496,7 @@ impl Cpu {
     /// in the journal.
     fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         self.st = self.start;
+        self.unused = false;
         self.access = 0;
         self.cycles = 0;
         let pc = self.st.pc;
@@ -541,6 +559,23 @@ impl Cpu {
         }
     }
 
+    /// Read the byte at `addr` on the data bus and drop it. It may be
+    /// undefined.
+    pub(crate) fn read_unused<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<(), Stop> {
+        let addr = addr & 0xFF_FFFF;
+        if self.access == self.journal.len() {
+            match bus.read_unused(addr)? {
+                Answer::Now(value) => self.journal.push(value),
+                Answer::Io => {
+                    self.unused = true;
+                    return Err(Stop::Io(Access::Read(addr)));
+                }
+            }
+        }
+        self.access += 1;
+        Ok(())
+    }
+
     /// Write `value` to `addr` on the data bus, unless a replay did so
     /// already.
     pub(crate) fn write<B: Bus>(&mut self, bus: &mut B, addr: u32, value: u8) -> Result<(), Stop> {
@@ -559,16 +594,18 @@ impl Cpu {
         }
     }
 
-    /// Read a word at `addr` and the address after it, the most
-    /// significant byte first. PM0044 rev 3, section 6.6.
+    /// Read a word at `addr` and the address after it, the least
+    /// significant byte, at `addr + 1`, first. RM0016 rev 14, section
+    /// 17.3.1, and measured on an STM8S103F3.
     pub(crate) fn word_read<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u16, Stop> {
-        let high = self.read(bus, addr)?;
         let low = self.read(bus, addr + 1)?;
+        let high = self.read(bus, addr)?;
         Ok(u16::from_be_bytes([high, low]))
     }
 
-    /// Write a word to `addr` and the address after it, the most
-    /// significant byte first.
+    /// Write a word to `addr` and the address after it, the least
+    /// significant byte, at `addr + 1`, first. RM0016 rev 14, sections
+    /// 17.3.2 and 17.5.1.
     pub(crate) fn word_write<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -576,8 +613,8 @@ impl Cpu {
         value: u16,
     ) -> Result<(), Stop> {
         let [high, low] = value.to_be_bytes();
-        self.write(bus, addr, high)?;
-        self.write(bus, addr + 1, low)
+        self.write(bus, addr + 1, low)?;
+        self.write(bus, addr, high)
     }
 
     /// Fetch the byte at the PC, and move the PC past it.
@@ -702,6 +739,6 @@ impl Cpu {
 
     /// Set CC as a whole, as POP CC and IRET do.
     pub(crate) fn cc_set(&mut self, cc: u8) {
-        self.st.cc = cc & CC_BITS;
+        self.st.cc = cc;
     }
 }

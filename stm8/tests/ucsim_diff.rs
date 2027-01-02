@@ -80,8 +80,8 @@ fn trace(name: &str, hex: &str, steps: u32) -> (Vec<Record>, Vec<u8>) {
 /// count and then ucsim's. The core follows PM0044, which its own tests
 /// check, so these cycles are not compared.
 const CYCLES_DIFFER: &[(&[u8], &str)] = &[
-    (&[0x62], "DIV X,A: 2 to 17, of which the core takes 17. ucsim: 11"),
-    (&[0x65], "DIVW X,Y: 2 to 17, of which the core takes 17. ucsim: 11"),
+    (&[0x62], "DIV X,A: 2 to 17, by the operands. ucsim: 11"),
+    (&[0x65], "DIVW X,Y: 2 to 17, by the operands. ucsim: 11"),
     (&[0x5D], "TNZW X: 2. ucsim: 1"),
     (&[0x90, 0x5D], "TNZW Y: 2. ucsim: 1"),
     (&[0x5E], "SWAPW X: 1. ucsim: 2"),

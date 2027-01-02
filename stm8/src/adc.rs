@@ -40,10 +40,8 @@
 //! that is read, so that the bytes come from one result: the "in-built data
 //! coherency" of section 24.2. Reading the other first faults. Section 24.9
 //! orders the reads that way, and section 24.8 has LDW read ADC_DRL first,
-//! where PM0044 rev 3 section 6.6 has it read the lower address first,
-//! ADC_DRH.
-// TODO: measure on hardware what the bytes read in the other order, and
-// whether LDW reads them coherently with ALIGN.
+//! as the core does.
+// TODO: measure on hardware what the bytes read in the other order.
 //!
 //! The interrupt is EOC & EOCIE, from the edge after EOC rises (section
 //! 24.7). Software clears EOC by writing 0.

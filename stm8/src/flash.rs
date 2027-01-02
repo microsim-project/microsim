@@ -54,12 +54,10 @@
 //! read-while-write: "Data memory cannot be read while writing to the
 //! program memory" (section 4.6.1). Such a read faults (see
 //! [`crate::chip`]).
-// TODO: measure on hardware: the programming times; whether word programming of an erased word
-// is faster, as section 4.6.2 says only of bytes; whether interrupts are
-// masked while a block is loaded, or only while it is programmed, as the
-// model has it; and whether HVOFF reads 1
-// after reset, as RM0016 rev 14 section 4.8.8 says, or 0, as the datasheets'
-// register maps say.
+// TODO: measure on hardware: the programming times; whether word programming
+// of an erased word is faster, as section 4.6.2 says only of bytes; and
+// whether interrupts are masked while a block is loaded, or only while it
+// is programmed, as the model has it.
 //!
 //! # Option bytes
 //!
@@ -140,7 +138,7 @@ const DUKR: u32 = 0x0A;
 ///
 /// FLASH_IAPSR resets to 0x40 there and in section 4.8.8, with HVOFF set, and
 /// to 0x00 in the register maps of DS6120 rev 15, DS7147 rev 10, DS5855 rev 16
-/// and DS5839 rev 13.
+/// and DS5839 rev 13. An STM8S103F3 reads 0x40.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: CR1, reset: Some(0x00) },
     ModelledRegister { name: "CR2", offset: CR2, reset: Some(0x00) },

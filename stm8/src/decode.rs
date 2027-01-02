@@ -680,8 +680,8 @@ impl Op {
     /// The cycles the instruction takes: for a jump, when it does not jump.
     ///
     /// PM0044 rev 3, section 7.4, gives them for each instruction and
-    /// mode. DIV and DIVW take "2 to 17", and are given here as 17.
-    // TODO: measure on an STM8S what the cycles of DIV and DIVW depend on.
+    /// mode. DIV and DIVW take "2 to 17", which depend on the operands, and
+    /// are given here as 2.
     #[expect(clippy::match_same_arms, reason = "one arm per instruction, as the manual lists them")]
     pub(crate) fn cycles(self) -> u32 {
         let indirect =
@@ -714,7 +714,7 @@ impl Op {
             Op::ExgA(_) | Op::Exgw => 1,
             Op::ExgMem => 3,
             Op::Mul(_) => 4,
-            Op::Div(_) | Op::Divw => 17,
+            Op::Div(_) | Op::Divw => 2,
             Op::Rrwa(_) | Op::Rlwa(_) => 1,
             Op::PushA | Op::PushCc | Op::PushImm | Op::PushMem => 1,
             Op::PopA | Op::PopCc | Op::PopMem => 1,

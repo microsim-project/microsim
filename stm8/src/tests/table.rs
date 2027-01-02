@@ -92,8 +92,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// Every instruction in the manual decodes, with the length and cycles it
-/// gives. For a jump, the cycles are those when it does not jump. DIV and
-/// DIVW take "2 to 17", and the core takes 17.
+/// gives. For a jump, the cycles are those when it does not jump, and for
+/// DIV and DIVW, which take "2 to 17", the least.
 #[test]
 fn every_instruction_decodes_with_its_length_and_cycles() {
     let mut wrong = Vec::new();
@@ -109,7 +109,7 @@ fn every_instruction_decodes_with_its_length_and_cycles() {
         let cycles = match row.cycles {
             Cycles::One(n) if jra => n - 1,
             Cycles::One(n) | Cycles::Jump(n, _) => n,
-            Cycles::Range(_, most) => most,
+            Cycles::Range(least, _) => least,
         };
         if (length, op.cycles()) != (row.length, cycles) {
             wrong.push(format!(

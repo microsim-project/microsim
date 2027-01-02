@@ -540,6 +540,16 @@ impl Bus for ChipBus<'_> {
         }
     }
 
+    /// CLR of RAM that nothing has written is how firmware clears it.
+    fn read_unused(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault> {
+        match self.mem.find(addr) {
+            Some((region, offset)) if matches!(region.kind, MemoryKind::Ram) => {
+                Ok(Answer::Now(region.bytes[offset]))
+            }
+            _ => self.read(addr),
+        }
+    }
+
     fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault> {
         let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
         if reserved(region, offset) {

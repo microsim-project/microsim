@@ -5,6 +5,7 @@ use microsim_core::ComponentFault;
 
 use super::{fault, ram, run};
 use crate::Registers;
+use crate::bare::Machine;
 use crate::flag::{C, H, N, V, Z};
 
 const FLAGS: u8 = V | H | N | Z | C;
@@ -115,12 +116,49 @@ fn div_by_zero_sets_carry() {
     assert_eq!((registers.x, registers.a, registers.cc & C), (1000, 0, C));
 }
 
-/// DIV takes the most of its "2 to 17" cycles. PM0044 rev 3, section 7.4,
-/// DIV, gives the range without saying what decides.
-// TODO: measure on an STM8S what the cycles of DIV and DIVW depend on.
+/// DIV and DIVW take the cycles measured on an STM8S103F3 with TIM1, for
+/// each of the 894 divisions in `division.txt`. PM0044 rev 3, section 7.4,
+/// gives both "2 to 17" without saying what decides.
 #[test]
-fn div_takes_17_cycles() {
-    assert_eq!(super::cycles(stm8_asm!("ld a, #7\n div x, a\n divw x, y\n jra .")), [1, 17, 17]);
+fn divisions_take_the_cycles_of_an_stm8s103() {
+    let mut rows = 0;
+    let mut wrong = Vec::new();
+    for line in include_str!("division.txt").lines().filter(|line| !line.starts_with('#')) {
+        let [op, dividend, divisor, cycles] = line.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("not a row: {line}");
+        };
+        let word = |text| u16::from_str_radix(text, 16).unwrap();
+        let (x, divisor) = (word(dividend), word(divisor));
+        let mut machine = Machine::new();
+        let (opcode, a, y) = match op {
+            "div" => (0x62, divisor as u8, 0),
+            "divw" => (0x65, 0, divisor),
+            _ => panic!("not a division: {line}"),
+        };
+        machine.mem.poke(0x8000, opcode);
+        machine.cpu.registers_set(Registers { a, x, y, sp: 0x0400, pc: 0x8000, cc: 0x28 });
+        let took = machine.step().unwrap();
+        if took != cycles.parse().unwrap() {
+            wrong.push(format!("{line}: {took}"));
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 894);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Z is clear after a division by zero, whatever the dividend, as on an
+/// STM8S103F3. PM0044 rev 3, section 7.4, has Z tell whether the quotient
+/// is 0, which there is none of.
+#[test]
+fn a_division_by_zero_clears_z() {
+    for hex in [
+        stm8_asm!("clrw x\n clr a\n div x, a\n jra ."),
+        stm8_asm!("clrw x\n clrw y\n divw x, y\n jra ."),
+        stm8_asm!("ldw x, #1\n clr a\n div x, a\n jra ."),
+    ] {
+        assert_eq!(after(hex).cc & FLAGS, C);
+    }
 }
 
 /// PM0044 rev 3, section 7.4, DIVW.
@@ -199,10 +237,10 @@ fn push_and_pop() {
     assert_eq!(machine.cpu.registers().sp, top as u16 - 1);
 }
 
-/// POP CC sets every flag, but not bit 6, which is reserved. PM0044 rev 3,
-/// section 7.4, POP, and RM0016 rev 14, table 2.
-// TODO: check on an STM8S whether POP CC can set bit 6.
+/// POP CC sets every bit, with bit 6, as on an STM8S103F3. PM0044 rev 3,
+/// section 3.2, and RM0016 rev 14, table 2, have bit 6 reserved.
 #[test]
-fn pop_cc_sets_every_flag_but_bit_6() {
-    assert_eq!(after(stm8_asm!("push #0xFF\n pop cc\n jra .")).cc, 0xBF);
+fn pop_cc_sets_every_bit() {
+    assert_eq!(after(stm8_asm!("push #0xFF\n pop cc\n jra .")).cc, 0xFF);
+    assert_eq!(after(stm8_asm!("push #0x40\n pop cc\n jra .")).cc, 0x40);
 }

@@ -1587,6 +1587,15 @@ fn halt_mode_stops_fmaster_until_the_chip_wakes() {
     assert!(mcu.chip.domains().running(uart1));
 }
 
+/// CLR reads its operand, but uses nothing of it, so clearing RAM after
+/// power-on is not a finding.
+#[test]
+fn clr_of_ram_nothing_has_written_is_no_finding() {
+    let mut mcu = chip(stm8_asm!("clr 0x0010\n sim\n wfi"));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0010), Some(0));
+}
+
 /// CLK stops fMASTER in Halt mode, so a chip without one cannot halt.
 #[test]
 fn halt_on_a_chip_without_a_clk_faults() {

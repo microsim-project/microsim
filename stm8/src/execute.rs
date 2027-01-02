@@ -224,6 +224,7 @@ impl Cpu {
             Op::Div(index) => {
                 let dividend = self.index(index)?;
                 let divisor = self.st.a;
+                self.cycles = division_cycles(dividend, u16::from(divisor));
                 self.flag_set(flag::V, false);
                 self.flag_set(flag::H, false);
                 self.flag_set(flag::N, false);
@@ -231,11 +232,10 @@ impl Cpu {
                     // "The register values are unchanged in the case of a
                     // division by zero", and C is set. PM0044 rev 3,
                     // section 7.4, DIV.
-                    // TODO: PM0044 gives Z from the quotient, which a
-                    // division by zero has none of. This takes the
-                    // dividend, which the register still holds. Check on
-                    // an STM8S.
-                    self.flag_set(flag::Z, dividend == 0);
+                    // PM0044 gives Z from the quotient, which a division
+                    // by zero has none of. On an STM8S103F3 Z is clear,
+                    // for a dividend of 0 too.
+                    self.flag_set(flag::Z, false);
                     self.flag_set(flag::C, true);
                 } else {
                     let quotient = dividend / u16::from(divisor);
@@ -248,6 +248,7 @@ impl Cpu {
             Op::Divw => {
                 let dividend = self.index(Index::X)?;
                 let divisor = self.index(Index::Y)?;
+                self.cycles = division_cycles(dividend, divisor);
                 self.flag_set(flag::V, false);
                 self.flag_set(flag::H, false);
                 self.flag_set(flag::N, false);
@@ -260,8 +261,8 @@ impl Cpu {
                     // "The quotient and remainder values are indeterminate
                     // in the case of a division by zero", and C is set.
                     // PM0044 rev 3, section 7.4, DIVW.
-                    // TODO: Z, as for DIV. Check on an STM8S.
-                    self.flag_set(flag::Z, dividend == 0);
+                    // Z is clear on an STM8S103F3, as for DIV.
+                    self.flag_set(flag::Z, false);
                     self.flag_set(flag::C, true);
                     self.forget_indexes();
                 }
@@ -629,13 +630,17 @@ impl Cpu {
 
     /// A read-modify-write operation on the byte at the mode's address.
     ///
-    /// TNZ reads without writing. CLR writes without reading, as it needs
-    /// no value, which PM0044 does not say.
-    // TODO: check on an STM8S whether CLR reads its operand, which a
-    // peripheral's register would notice.
+    /// TNZ reads without writing. CLR needs no value, but reads its operand
+    /// too, as an STM8S103F3 does: CLR of TIM1_CNTRH latches TIM1_CNTRL.
+    /// PM0044 does not say so.
     fn rmw_memory<B: Bus>(&mut self, bus: &mut B, op: Rmw, mode: Mode) -> Result<(), Stop> {
         let addr = self.address(bus, mode)?;
-        let m = if op == Rmw::Clr { 0 } else { self.read(bus, addr)? };
+        let m = if op == Rmw::Clr {
+            self.read_unused(bus, addr)?;
+            0
+        } else {
+            self.read(bus, addr)?
+        };
         let result = self.rmw8(op, m);
         if op != Rmw::Tnz {
             self.write(bus, addr, result)?;
@@ -843,4 +848,35 @@ impl Cpu {
         self.st.pc = u32::from(ext) << 16 | u32::from(pc);
         Ok(())
     }
+}
+
+/// The cycles that DIV and DIVW take to divide `dividend` by `divisor`.
+///
+/// PM0044 rev 3, section 7.4, gives "2 to 17" for both, without saying what
+/// decides. This is measured on an STM8S103F3, of which it gives all 894
+/// divisions timed. The divider keeps a signed remainder, and skips the
+/// zeros: each cycle it lines the divisor up with the remainder's first
+/// significant bit, and subtracts it from a positive remainder or adds it
+/// to a negative one. It ends once the remainder has fewer bits than the
+/// divisor, or is positive and less. A division by 0 or 1 takes none of
+/// those cycles.
+fn division_cycles(dividend: u16, divisor: u16) -> u32 {
+    /// The significant bits of `value`, without its sign.
+    fn bits(value: i32) -> u32 {
+        32 - (if value < 0 { !value } else { value }).leading_zeros()
+    }
+    let (mut remainder, divisor) = (i32::from(dividend), i32::from(divisor));
+    let mut cycles = 2;
+    if divisor < 2 {
+        return cycles;
+    }
+    while let Some(shift) = bits(remainder).checked_sub(bits(divisor)) {
+        if (0..divisor).contains(&remainder) {
+            break;
+        }
+        let aligned = divisor << shift;
+        remainder += if remainder < 0 { aligned } else { -aligned };
+        cycles += 1;
+    }
+    cycles
 }
