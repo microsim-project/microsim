@@ -16,8 +16,8 @@
 //!   blocked: time can skip ahead to whatever wakes it.
 //! - A chip may have two cores, see [`Machine::with_second_core`]. The one that
 //!   is furthest behind goes next, so that each sees what the other has done up
-//!   to its own cycle. They do not contend for memory: on hardware, an access
-//!   of one may have to wait for that of the other.
+//!   to its own cycle. They wait for each other at the memories and the
+//!   peripherals only on a chip that has a [`crossbar`].
 //! - A reset of the chip resets the core and every peripheral, at the cycle the
 //!   core has reached. Memory keeps what it holds.
 //! - A chip whose supply is off does nothing and drives nothing. When the
@@ -48,6 +48,7 @@ use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Effect, Rate, Time};
 use crate::units::Frequency;
 
+pub mod crossbar;
 mod die;
 pub mod domain;
 mod io;
@@ -60,6 +61,7 @@ mod speed;
 mod standalone;
 pub mod wait_states;
 
+use crossbar::Crossbar;
 pub use die::Die;
 use domain::Oscillate;
 pub use domain::{DomainId, Domains, OscillatorSource};
@@ -254,6 +256,8 @@ pub struct Chip {
     /// The core that executes has the memory to itself until this cycle. See
     /// [`Chip::alone_until`].
     alone_until: u64,
+    /// Where the bus masters wait for each other, if they do.
+    crossbar: Option<Box<Crossbar>>,
     /// The access being made is not the core's.
     outside: bool,
     /// A peripheral holds the chip in reset: the core does not run.
@@ -314,6 +318,7 @@ impl Chip {
             hidden: [Lines::NONE; CORES],
             core: 0,
             alone_until: u64::MAX,
+            crossbar: None,
             outside: false,
             held: false,
             clock_stopped: false,
@@ -711,6 +716,7 @@ impl Chip {
             self.powered,
             self.outside,
         );
+        bus.crossbar_set(self.crossbar.as_deref_mut());
         if let Some(time) = polled {
             bus.set_polled(time);
             if time < self.domains.chip().time_of_edge(cycle) {
@@ -858,6 +864,12 @@ impl Chip {
         self.alone_until
     }
 
+    /// Where the chip's bus masters wait for each other, for a core to note
+    /// what it does there: none if they do not. See [`crossbar`].
+    pub fn crossbar(&self) -> Option<&Crossbar> {
+        self.crossbar.as_deref()
+    }
+
     /// The rights of an access that the core that executes makes, which has
     /// `own` as it says: those, unless a peripheral replaces them with
     /// [`BusCx::core_rights_set`].
@@ -919,6 +931,9 @@ impl Chip {
         // The peripherals forget the accesses that they have to answer too.
         self.for_cores = Default::default();
         self.core_reset = true;
+        if let Some(crossbar) = &mut self.crossbar {
+            crossbar.reset();
+        }
         self.clock_stopped = false;
         self.start_from = None;
         self.last_reset = Some((cause, cycle));

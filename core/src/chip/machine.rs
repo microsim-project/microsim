@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use microsim_loader::{LoadError, Segment};
 
+use super::crossbar::When;
 use super::outage::PowerSwitch;
 use super::power::{power, supplies_watch, wire_own_supplies};
 use super::speed::SpeedCheck;
@@ -31,6 +32,8 @@ struct Progress {
     /// While idle: the core is in a loop of this many cycles that changes
     /// nothing, so it may only skip time in multiples of it.
     idle_period: u64,
+    /// Its last instruction was a loop that changes nothing.
+    loops: bool,
     /// What the instruction being executed waits for, and its cycle.
     waiting: Option<(u64, Request)>,
     /// The instruction in progress waits for a peripheral to answer its
@@ -40,8 +43,13 @@ struct Progress {
 }
 
 impl Progress {
-    const START: Progress =
-        Progress { idle_period: 1, waiting: None, parked: None, state: State::Running };
+    const START: Progress = Progress {
+        idle_period: 1,
+        loops: false,
+        waiting: None,
+        parked: None,
+        state: State::Running,
+    };
 }
 
 /// What a core is up to, if it does not wait for an access.
@@ -685,6 +693,9 @@ impl<C: Core> Machine<C> {
                 cpu.advance(&lines, &mut self.mem, &self.chip)?
             }
         };
+        if let Some(crossbar) = &mut self.chip.crossbar {
+            crossbar.notes_take(core);
+        }
         Ok(self.activity(core, step))
     }
 
@@ -697,6 +708,9 @@ impl<C: Core> Machine<C> {
         self.chip.core = core;
         let (cpu, _) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
         let step = cpu.resume(answer, &mut self.mem, &self.chip)?;
+        if let Some(crossbar) = &mut self.chip.crossbar {
+            crossbar.notes_take(core);
+        }
         Ok(self.activity(core, step))
     }
 
@@ -730,6 +744,7 @@ impl<C: Core> Machine<C> {
         let halt = &mut self.chip.for_cores[core].halt;
         let (cpu, progress) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
         progress.state = State::Running;
+        progress.loops = matches!(step, Step::Idle(period) if period > 1);
         match step {
             Step::Waiting(cycle, request) => {
                 progress.waiting = Some((cycle, request));
@@ -773,13 +788,23 @@ impl<C: Core> Machine<C> {
     /// The core numbered `core` is idle. It is blocked unless an interrupt ends
     /// that now.
     fn blocked(&mut self, core: usize, period: u64) -> Activity {
-        if self.core_has_work(core) {
+        if self.core_has_work(core) || period > 1 && self.fetches_matter(core) {
             return Activity::Running;
         }
         let (_, progress) = self.part(core);
         progress.idle_period = period;
         progress.state = State::Idle;
         Activity::Blocked { wake: self.wake_time() }
+    }
+
+    /// Whether others wait for the fetches of the core numbered `core`, or
+    /// count them, so that it has to go round even a loop that changes nothing.
+    /// Two cores in such loops do not matter to each other.
+    fn fetches_matter(&self, core: usize) -> bool {
+        let other = 1 - core;
+        self.chip.crossbar.as_ref().is_some_and(|crossbar| {
+            crossbar.concerns() || crossbar.is_live(other) && !self.progress(other).loops
+        })
     }
 
     /// Whether an interrupt or an event ends the idling of the core numbered
@@ -974,7 +999,9 @@ impl<C: Core> Machine<C> {
         let cpu = self.core(core);
         let event = cpu.next_event().is_some_and(|event| event <= cpu.now());
         let changed = std::mem::take(&mut self.chip.io.memory_changed[core]);
-        let runs = self.core_has_work(core) || event || changed;
+        let loops = self.progress(core).idle_period > 1;
+        let runs =
+            self.core_has_work(core) || event || changed || loops && self.fetches_matter(core);
         self.part(core).1.state = if runs { State::Running } else { State::Idle };
     }
 
@@ -995,6 +1022,7 @@ impl<C: Core> Machine<C> {
         let Some(second) = self.second.as_ref().filter(|_| core == 1) else { return false };
         let Some(seen) = &second.seen else { return false };
         second.progress.state == State::Idle
+            && !(second.progress.idle_period > 1 && self.fetches_matter(core))
             && !self.chip.for_cores[core].event
             && self.chip.for_cores[core].signals.is_empty()
             && !self.chip.io.memory_changed[core]
@@ -1030,6 +1058,84 @@ impl<C: Core> Machine<C> {
         self.chip.alone_until = if core == 0 { until } else { until.saturating_sub(1) };
     }
 
+    /// Have the cores wait for each other, and for other bus masters, where the
+    /// chip's crossbar says so: put what each does next off until it can. What
+    /// happens at `limit` or later is not known yet. Returns whether what comes
+    /// next may have to wait for longer than that.
+    fn contend(&mut self, limit: u64) -> bool {
+        let Some(crossbar) = &mut self.chip.crossbar else { return false };
+
+        let states = [Some(&self.progress), self.second.as_ref().map(|second| &second.progress)];
+        for (core, progress) in states.into_iter().enumerate() {
+            let quiet = progress.is_none_or(|progress| {
+                progress.parked.is_some() || matches!(progress.state, State::Idle | State::Held)
+            });
+            if quiet {
+                crossbar.silence(core);
+            }
+        }
+        for core in 0..self.core_count() {
+            // A loop that changed nothing may be in somebody's way now.
+            let progress = self.progress(core);
+            if progress.state == State::Idle
+                && progress.idle_period > 1
+                && self.fetches_matter(core)
+                && let Some((cycle, ..)) = self.turn(1 - core)
+            {
+                self.idle_skip(core, cycle);
+                self.part(core).1.state = State::Running;
+            }
+        }
+        while self.chip.crossbar.as_ref().is_some_and(|crossbar| crossbar.follows()) {
+            let turns = [self.turn(0), self.turn(1)].into_iter().flatten();
+            let next = turns.map(|(cycle, ..)| cycle).min().unwrap_or(limit).min(limit);
+            let crossbar = self.chip.crossbar.as_mut().expect("the chip has one");
+            crossbar.advance(next);
+            let late = [0, 1].map(|core| self.lateness(core));
+            if late.iter().all(|&(late, _)| late == 0) {
+                return late.iter().any(|&(_, waits)| waits);
+            }
+            for (core, (late, _)) in late.into_iter().enumerate() {
+                if late == 0 {
+                    continue;
+                }
+                let (cpu, progress) = self.part(core);
+                cpu.skip_until(cpu.now() + late);
+                if let Some((cycle, _)) = &mut progress.waiting {
+                    *cycle += late;
+                }
+            }
+        }
+        false
+    }
+
+    /// How much later than it would the core numbered `core` starts its next
+    /// instruction, or makes the access that it waits for, and whether it may
+    /// be later still.
+    fn lateness(&self, core: usize) -> (u64, bool) {
+        let (Some(crossbar), progress) = (&self.chip.crossbar, self.progress(core)) else {
+            return (0, false);
+        };
+        let than = |when: Option<When>, after: u64, cycle: u64| {
+            when.map_or((0, false), |when| {
+                let late = (when.cycle() + after).saturating_sub(cycle);
+                (late, matches!(when, When::NotBefore(_)))
+            })
+        };
+        if let Some((cycle, request)) = progress.waiting {
+            let (Request::Access(access) | Request::AccessAs(access, _)) = request else {
+                return (0, false);
+            };
+            // A write takes effect at the edge that ends its cycle.
+            let after = u64::from(!matches!(access, IoAccess::Read(..)));
+            return than(crossbar.data_done(core, access.addr()), after, cycle);
+        }
+        if progress.parked.is_some() || progress.state != State::Running {
+            return (0, false);
+        }
+        than(crossbar.next_start(core), 0, self.core(core).now())
+    }
+
     /// Have the cores execute in turns until `limit`, or for one step, as
     /// [`Cpu::execute`] and [`Cpu::step`] do.
     fn both_execute(&mut self, limit: Time, once: bool) -> Result<Activity, ComponentFault> {
@@ -1040,6 +1146,7 @@ impl<C: Core> Machine<C> {
             if let Some(activity) = self.chip_follow()? {
                 return Ok(activity);
             }
+            let put_off = self.contend(limit_cycle);
             let Some((cycle, _, core)) = self.turn_next() else {
                 return Ok(self.activity_of_both());
             };
@@ -1057,7 +1164,8 @@ impl<C: Core> Machine<C> {
             if self.progress(core).waiting.is_some() {
                 return Ok(Activity::Waiting(self.chip.clock().time_of_edge(cycle)));
             }
-            if stepped && (once || cycle >= limit_cycle) {
+            // What is put off to the limit may have to wait for longer.
+            if stepped && (once || cycle >= limit_cycle) || put_off && cycle >= limit_cycle {
                 return Ok(Activity::Running);
             }
             stepped = true;
@@ -1093,6 +1201,9 @@ impl<C: Core> Machine<C> {
         let until = self.turn_or_event(other).map_or(limit, |(cycle, ..)| cycle.min(limit));
         loop {
             let activity = self.core_advance(core)?;
+            if self.chip.crossbar.as_ref().is_some_and(|crossbar| crossbar.follows()) {
+                return Ok(None);
+            }
             if let Some((cycle, _)) = self.progress(core).waiting {
                 return Ok((cycle < until).then_some(activity));
             }
@@ -1113,6 +1224,7 @@ impl<C: Core> Machine<C> {
         if self.chip.stands_still().is_some() {
             return self.step(cx.time);
         }
+        self.contend(self.chip.clock().edge_at_or_after(cx.time));
         if let Some((cycle, _, core)) = self.turn_next()
             && self.chip.clock().time_of_edge(cycle) <= cx.time
             && let Some((_, request)) = self.part(core).1.waiting.take()

@@ -10,6 +10,10 @@ What changes for users of `microsim-core`.
   `Peripheral::signal`, not only from a register access.
 - `BusCx::core_signal` has a peripheral tell a core something, for a core that
   takes `Core::signal`.
+- `chip::layout::Layout::crossbar` has the cores and the DMA of a chip wait for
+  each other where they ask for the same port, as `chip::crossbar` says.
+  `BusCx::crossbar` is how a peripheral has its part in it, and
+  `BusCx::chip_cycle` gives the cycle that it counts in.
 - Needs Rust 1.95 or later. It was 1.91.
 - Breaking: `MemoryRequest` has the new variants `ForbidCode`, with which a
   peripheral has the core's fetches from a memory fault, `PowerOffPart`, with

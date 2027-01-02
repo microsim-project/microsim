@@ -838,10 +838,9 @@ impl Io {
     /// the core or by bus masters, are queued, and made in turn once it has
     /// answered. Those of the core come through here then.
     ///
-    /// Bus masters do not contend for the bus: every access is made at
-    /// the cycle it is asked for, beside the core's, however many there
-    /// are. On the RP2040 the bus fabric's arbiters give each master its
-    /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
+    /// Every access is made at the cycle it is asked for, beside the core's,
+    /// however many there are. A bus master that has to wait for others asks
+    /// the chip's [`Crossbar`](super::crossbar::Crossbar) first when its turn is.
     fn accesses_make(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
         for (asker, access, rights) in std::mem::take(&mut self.accesses) {
             if let Asker::Core(core) = asker {

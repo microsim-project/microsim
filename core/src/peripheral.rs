@@ -11,6 +11,7 @@
 use std::any::Any;
 use std::task::Waker;
 
+use crate::chip::crossbar::Crossbar;
 use crate::chip::domain::Oscillate;
 use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
@@ -113,6 +114,8 @@ pub struct BusCx<'a> {
     states: Option<States<'a>>,
     /// See [`BusCx::component`].
     component: Option<ComponentId>,
+    /// See [`BusCx::crossbar`].
+    crossbar: Option<&'a mut Crossbar>,
 }
 
 /// What peripherals rarely ask of the chip.
@@ -410,6 +413,7 @@ impl<'a> BusCx<'a> {
             sources: None,
             states: None,
             component: None,
+            crossbar: None,
         }
     }
 
@@ -448,6 +452,24 @@ impl<'a> BusCx<'a> {
     pub(crate) fn states_set(&mut self, states: States<'a>, component: ComponentId) {
         self.states = Some(states);
         self.component = Some(component);
+    }
+
+    /// For the chip: with its crossbar, if it has one.
+    pub(crate) fn crossbar_set(&mut self, crossbar: Option<&'a mut Crossbar>) {
+        self.crossbar = crossbar;
+    }
+
+    /// The chip's edge being processed, or the first after the time being
+    /// processed: the cycle that the cores count, and not that of the
+    /// peripheral's own clock.
+    pub fn chip_cycle(&self) -> u64 {
+        self.chip_cycle
+    }
+
+    /// Where the chip's bus masters wait for each other, if they do: see
+    /// [`crossbar`](crate::chip::crossbar).
+    pub fn crossbar(&mut self) -> Option<&mut Crossbar> {
+        self.crossbar.as_deref_mut()
     }
 
     /// The component of the board that the chip is.

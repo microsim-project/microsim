@@ -15,6 +15,7 @@ use std::ops::{Deref, DerefMut, RangeInclusive};
 
 use microsim_loader::{LoadError, Segment};
 
+use super::crossbar::{Crossbar, Ports};
 use super::wait_states::WaitStates;
 use super::{CORES, Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
 use crate::fault::ComponentFault;
@@ -739,6 +740,8 @@ pub struct Layout {
     second: Option<SecondCore>,
     /// The peripheral that hears the core's outputs.
     hearer: Option<PeripheralId>,
+    /// See [`Layout::crossbar`].
+    crossbar: Option<Ports>,
 }
 
 impl Layout {
@@ -896,6 +899,14 @@ impl Layout {
         self
     }
 
+    /// Have the bus masters wait for each other at these ports. See
+    /// [`crossbar`](super::crossbar). Only an ARMv6-M core does, in a chip with
+    /// two.
+    pub fn crossbar(&mut self, ports: Ports) -> &mut Self {
+        self.crossbar = Some(ports);
+        self
+    }
+
     /// The index of the region called `name`.
     fn region(&self, name: &str) -> usize {
         let found = self.mem.regions.iter().position(|region| region.name == name);
@@ -1019,7 +1030,8 @@ impl Layout {
         assert_eq!(self.second.is_some(), second.is_some(), "the cores are those of the layout");
         let mut chip = Chip::new(Io::new(self.peripherals, self.map), self.rate);
         let shared = (self.shared)(&mut chip);
-        let chip = chip.with_shared(shared);
+        let mut chip = chip.with_shared(shared);
+        chip.crossbar = self.crossbar.map(|ports| Box::new(Crossbar::new(ports)));
         let mut machine = Machine::new(self.name, core, self.mem, chip, self.pins);
         if let Some((core, second)) = second.zip(self.second) {
             machine = machine.with_second_core(core, second);
@@ -1058,6 +1070,7 @@ impl<K> Builder<K> {
             starts: false,
             second: None,
             hearer: None,
+            crossbar: None,
         };
         Builder { config, second: None, layout }
     }
