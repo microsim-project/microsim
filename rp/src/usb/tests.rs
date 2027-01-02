@@ -1,11 +1,16 @@
 //! Tests of the USB controller against section 4.1 of the RP2040 datasheet,
-//! build 4c5ccacb2c2f, with a USB host on the pins.
+//! build 4c5ccacb2c2f, and section 12.7 of the RP2350's, build f6dffdf503a8,
+//! with a USB host on the pins.
+//!
+//! Most run on both chips, which share the controller: "Existing software for
+//! the RP2040 USB controller will continue to work" but for PHY_ISO (section
+//! 12.7.2). Where a test of both cites only the RP2040's datasheet, the
+//! RP2350's says the same.
 //!
 //! `clk_usb` is the USB PLL's 48 MHz, and `clk_sys` the system PLL's 62.5 MHz.
 //! The tests set the controller up as the datasheet's example does (section
 //! 4.1.3.2.1).
 
-use microsim_arm::mcu::Standalone;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive};
 use microsim_core::units::Frequency;
@@ -14,30 +19,68 @@ use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint as Pipe, Failure};
 
 use super::*;
-use crate::tests::{config, crystal_add, release, rom_with};
+use crate::both::{Chip, Kind, on_both};
 
 mod device;
 mod host;
 mod polls;
 mod registers;
+#[cfg(feature = "rp2350")]
+mod rp2350;
 mod transfers;
 
 const DPSRAM: u32 = 0x5010_0000;
 const REGS: u32 = 0x5011_0000;
-const RESET: u32 = 0x4000_C000;
 const SET: u32 = 0x2000;
 const CLEAR: u32 = 0x3000;
-const USBCTRL: u32 = 1 << 24;
+/// The controller's name in RESETS.
+const USBCTRL: &str = "USBCTRL_REGS";
 
-const CLK_SYS_CTRL: u32 = 0x4000_803C;
-const CLK_USB_CTRL: u32 = 0x4000_8054;
-const CLK_USB_DIV: u32 = 0x4000_8058;
 /// ENABLE of CLK_USB_CTRL, with the USB PLL as the source.
 const CLK_USB_ON: u32 = 1 << 11;
-const PLL_SYS: u32 = 0x4002_8000;
-const PLL_USB: u32 = 0x4002_C000;
-/// The exception of USBCTRL_IRQ, interrupt 5 (section 2.3.2).
-const IRQ: u32 = 16 + 5;
+
+/// Where a chip has the registers for its clocks: section 2.15.7 of the
+/// RP2040's datasheet and section 8.1.6 of the RP2350's.
+struct Clocks {
+    sys_ctrl: u32,
+    usb_ctrl: u32,
+    usb_div: u32,
+    /// Where INT is in CLK_USB_DIV.
+    int_shift: u32,
+    xosc: u32,
+    pll_sys: u32,
+    pll_usb: u32,
+}
+
+const RP2040_CLOCKS: Clocks = Clocks {
+    sys_ctrl: 0x4000_803C,
+    usb_ctrl: 0x4000_8054,
+    usb_div: 0x4000_8058,
+    int_shift: 8,
+    xosc: 0x4002_4000,
+    pll_sys: 0x4002_8000,
+    pll_usb: 0x4002_C000,
+};
+
+const RP2350_CLOCKS: Clocks = Clocks {
+    sys_ctrl: 0x4001_003C,
+    usb_ctrl: 0x4001_0060,
+    usb_div: 0x4001_0064,
+    int_shift: 16,
+    xosc: 0x4004_8000,
+    pll_sys: 0x4005_0000,
+    pll_usb: 0x4005_8000,
+};
+
+fn clocks(kind: Kind) -> Clocks {
+    kind.pick(RP2040_CLOCKS, RP2350_CLOCKS)
+}
+
+/// The number of USBCTRL_IRQ (section 2.3.2, and section 3.2 of the RP2350's
+/// datasheet).
+fn interrupt(kind: Kind) -> u32 {
+    kind.pick(5, 14)
+}
 
 // The offsets of buffer control registers (table 415), and their bits for
 // buffer 0 (table 417).
@@ -51,27 +94,28 @@ const STALL: u32 = 1 << 11;
 const AVAILABLE: u32 = 1 << 10;
 
 struct Bench {
-    chip: Standalone,
-    /// What is on the bus if the RP2040 is the device.
+    chip: Chip,
+    /// What is on the bus if the chip is the device.
     host: Option<Host>,
 }
 
 impl Bench {
-    /// An RP2040 with its USB controller out of reset and clocked, and a host
-    /// that has done nothing yet.
-    fn new() -> Bench {
-        Bench::plugged(Bench::unplugged())
+    /// A chip with its USB controller out of reset and clocked, and a host that
+    /// has done nothing yet.
+    fn new(kind: Kind) -> Bench {
+        Bench::plugged(Bench::unplugged(kind))
     }
 
     /// The same with an RP2040 of the silicon revision `name`.
+    #[cfg(feature = "rp2040")]
     fn of_revision(name: &str) -> Bench {
-        Bench::plugged(Bench::unplugged_of_revision(name))
+        Bench::plugged(Bench::clocked(Chip::rp2040_of_revision(name)))
     }
 
     fn plugged(mut bench: Bench) -> Bench {
         let [dp, dm] = bench.pads();
-        let rails = bench.chip.rails;
-        let mut j1 = bench.chip.sim.component_build("J1", None).on(rails);
+        let rails = bench.chip.rails();
+        let mut j1 = bench.chip.sim().component_build("J1", None).on(rails);
         let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
         for net in [dp, dm] {
             let pull_down = j1.driver_add(net, pulls);
@@ -82,46 +126,59 @@ impl Bench {
     }
 
     /// The same with nothing on the bus.
-    fn unplugged() -> Bench {
-        Bench::unplugged_of_revision("B2")
+    fn unplugged(kind: Kind) -> Bench {
+        Bench::clocked(kind.chip())
     }
 
-    fn unplugged_of_revision(name: &str) -> Bench {
-        // wfi, and a branch back to it.
-        let config = config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7])).revision(name).unwrap();
-        let mut chip = Standalone::new(config).unwrap();
-        crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
-        chip.write(0x4002_400C, Size::Word, 1).unwrap();
-        chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
+    /// `chip` with its clocks running and its USB controller out of reset.
+    fn clocked(mut chip: Chip) -> Bench {
+        let kind = chip.kind();
+        let clocks = clocks(kind);
+        chip.crystal_add(Crystal::new(Frequency::from_mhz(12)));
+        chip.write(clocks.xosc + 0xC, Size::Word, 1).unwrap();
+        chip.write(clocks.xosc, Size::Word, 0xFAB_AA0).unwrap();
         chip.advance_to(chip.now() + Time::from_us(22)).unwrap();
         for (name, pll, fbdiv, prim) in [
-            ("PLL_SYS", PLL_SYS, 125, 6 << 16 | 4 << 12),
-            ("PLL_USB", PLL_USB, 100, 5 << 16 | 5 << 12),
+            ("PLL_SYS", clocks.pll_sys, 125, 6 << 16 | 4 << 12),
+            ("PLL_USB", clocks.pll_usb, 100, 5 << 16 | 5 << 12),
         ] {
-            release(&mut chip, name);
+            chip.release(name);
             chip.write(pll + 0x8, Size::Word, fbdiv).unwrap();
             chip.write(pll + 0x4, Size::Word, 0xC).unwrap();
             chip.write(pll + 0xC, Size::Word, prim).unwrap();
             chip.write(pll + 0x4, Size::Word, 0x4).unwrap();
         }
-        crate::tests::pll_lock(&mut chip);
-        chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
-        chip.write(CLK_USB_CTRL, Size::Word, CLK_USB_ON).unwrap();
-        release(&mut chip, "USBCTRL");
+        chip.advance_to(chip.now() + crate::pll::LOCK_TIME + Time::from_us(1)).unwrap();
+        if kind.is_rp2350() {
+            // It starts on the auxiliary source, which cannot change under it.
+            chip.write(clocks.sys_ctrl, Size::Word, 2 << 5).unwrap();
+        }
+        chip.write(clocks.sys_ctrl, Size::Word, 0).unwrap();
+        chip.write(clocks.sys_ctrl, Size::Word, 1).unwrap();
+        chip.write(clocks.usb_ctrl, Size::Word, CLK_USB_ON).unwrap();
+        chip.release(USBCTRL);
         Bench { chip, host: None }
     }
 
+    /// Without the fixes of the RP2350, which the RP2040 has not.
+    fn unfixed(mut self) -> Bench {
+        if self.chip.kind().is_rp2350() {
+            self.set(LINESTATE_TUNING, 0);
+        }
+        self
+    }
+
     fn pads(&self) -> [NetId; 2] {
-        crate::rp2040::USB.map(|name| self.chip.pad(name).unwrap())
+        ["USB_DP", "USB_DM"].map(|name| self.chip.pad(name))
     }
 
     fn host(&self) -> Host {
-        self.host.clone().expect("the RP2040 is the device")
+        self.host.clone().expect("the chip is the device")
     }
 
     /// The same with the controller set up, but not attached.
-    fn ready() -> Bench {
-        let mut bench = Bench::new();
+    fn ready(kind: Kind) -> Bench {
+        let mut bench = Bench::new(kind);
         bench.set_up();
         bench
     }
@@ -134,8 +191,8 @@ impl Bench {
     }
 
     /// The same with the device attached, and reset by the host.
-    fn attached() -> Bench {
-        Bench::ready().attach()
+    fn attached(kind: Kind) -> Bench {
+        Bench::ready(kind).attach()
     }
 
     fn attach(mut self) -> Bench {
@@ -205,11 +262,8 @@ impl Bench {
     /// Whether the interrupt is requested.
     fn interrupted(&mut self) -> bool {
         self.wait(Time::from_us(1));
-        // Its bit of NVIC_ICPR, at 0xE000E280.
-        let cycle = self.chip.cycles();
-        self.chip.cpu.scs.write(0x280, 1 << (IRQ - 16), cycle, 0).unwrap();
-        self.wait(Time::from_us(1));
-        self.chip.cpu.scs.is_pending(IRQ)
+        let line = interrupt(self.chip.kind());
+        self.chip.interrupts(self.chip.cycles()) >> line & 1 != 0
     }
 
     /// Have the host do `script`, to its end.
@@ -228,11 +282,11 @@ impl Bench {
         F: Future<Output = T> + Send + 'static,
     {
         let host = self.host();
-        let mut part = self.chip.sim.component_build("the test's script", None);
+        let mut part = self.chip.sim().component_build("the test's script", None);
         let task = part.spawn(move |_| script(host));
         for _ in 0..20_000 {
             self.try_wait(Time::from_us(5))?;
-            if let Some(result) = self.chip.sim.result_take(&task) {
+            if let Some(result) = self.chip.sim().result_take(&task) {
                 return Ok(result);
             }
         }
@@ -284,7 +338,7 @@ impl Bench {
     }
 
     fn findings(&self, kind: FindingKind) -> usize {
-        self.chip.sim.findings().iter().filter(|finding| finding.kind == kind).count()
+        self.chip.findings().iter().filter(|finding| finding.kind == kind).count()
     }
 }
 

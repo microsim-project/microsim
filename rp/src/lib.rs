@@ -87,12 +87,7 @@ mod timer;
 #[cfg(feature = "rp2350")]
 mod trng;
 mod uart;
-#[cfg(feature = "rp2040")]
 mod usb;
-#[cfg(feature = "rp2350")]
-mod usb_off;
-#[cfg(feature = "rp2350")]
-mod usb_ram;
 mod voltage_select;
 mod wake;
 mod watchdog;

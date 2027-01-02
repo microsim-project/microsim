@@ -13,8 +13,9 @@
 //! the revisions A2, A3 and A4 as `bootrom-combined.bin` in the releases of
 //! <https://github.com/raspberrypi/pico-bootrom-rp2350>.
 //!
-//! It starts a program for either architecture from the flash. The USB and UART
-//! boot loaders stop the run at the first register without a model. Core 1
+//! It starts a program for either architecture from the flash. Its USB and UART
+//! boot loaders are not tested, and stop the run at the first register without
+//! a model. Core 1
 //! sleeps in it until core 0 launches it. In a ROM of your own both cores run
 //! the same code, which the SIO's CPUID tells apart.
 //!
@@ -119,11 +120,14 @@
 //! last sample of the data and the core's use of it, and which line the cache
 //! evicts, are the model's own, as the datasheet does not give them.
 //!
+//! The USB controller, as a full-speed device or a host, on the pins [`USB`].
+//! Its PHY is isolated after reset, and no host sees the device before firmware
+//! clears PHY_ISO of MAIN_CTRL. Devices behind a hub, VBUS on a GPIO, the
+//! watchdog of the device's state machine and the pins as GPIOs have no model.
+//!
 //! What else the boot ROM uses: the cause of the last reset, the scratch
-//! registers and the boot vector of POWMAN, the RAM of the USB controller, and
-//! of ACCESSCTRL and SYSCFG a register each. The USB controller itself can only
-//! have its transceiver powered down, as the Pico SDK does. The power domains
-//! are all on.
+//! registers and the boot vector of POWMAN, and of ACCESSCTRL and SYSCFG a
+//! register each. The power domains are all on.
 //!
 //! No other peripheral has a model yet, such as the HSTX: touching one stops
 //! the run with a fault that names the register. So does the use of the debug
@@ -213,8 +217,7 @@ use crate::ticks::{self, Ticks};
 use crate::timer::{self, Timer};
 use crate::trng::{self, Trng};
 use crate::uart::{self, Uart};
-use crate::usb_off::{self, UsbOff};
-use crate::usb_ram::UsbRam;
+use crate::usb::{self, Controller, Usb};
 use crate::watchdog::{self, Watchdog};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset, voltage_select};
@@ -313,6 +316,9 @@ pub const GPIOS: [&str; 48] = pad::GPIOS;
 
 /// The pins of the QSPI bank.
 pub const QSPI: [&str; 6] = pad::QSPI;
+
+/// The pins of the USB, D+ and D−.
+pub const USB: [&str; 2] = ["USB_DP", "USB_DM"];
 
 /// The chip's external reset, which holds it in reset while low. It has a
 /// pull-up.
@@ -548,7 +554,9 @@ impl Config {
 
         // The addresses that something has, to find those that nothing has.
         let (outputs, mut domains) = (Outputs::new(sim), Domains::default());
-        let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
+        let (on_usb, in_banks) = named[CRYSTAL.len() + 1..].split_at(USB.len());
+        let dpsram = memory(chip, "usb_dpsram").map_err(refused)?;
+        let mut claimed = areas_add(&mut builder, &dpsram);
         for peripheral in in_order(chip) {
             let base = peripheral
                 .base
@@ -568,6 +576,7 @@ impl Config {
                 oscillators: [rosc_hz, lposc_hz],
                 gpios: gpios(chip, part).len(),
                 outputs,
+                usb: ([on_usb[0].1, on_usb[1].1], *dpsram.start()),
                 adc: &adc,
                 socket: &socket,
                 boot_arch: self.boot_arch,
@@ -597,8 +606,7 @@ impl Config {
         reset::add(sim, &mut builder, run, &characteristics, None);
         voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
-        let [on_qspi, on_bank0] =
-            banks_add(sim, &named[CRYSTAL.len() + 1..], outputs, &characteristics, !from_a3);
+        let [on_qspi, on_bank0] = banks_add(sim, in_banks, outputs, &characteristics, !from_a3);
         shared_add(Shared::new(common, on_qspi, on_bank0), domains, &mut builder);
         builder.starts_as_built();
         Ok(builder)
@@ -617,19 +625,15 @@ fn memories_add(chip: &Chip, image: Vec<u8>, builder: &mut Builder) -> Result<()
     Ok(())
 }
 
-/// Add what is on the bus of `chip` and is no peripheral with registers: the
-/// USB controller's RAM and [`AREAS`]. Gives their addresses.
-fn areas_add(chip: &Chip, builder: &mut Builder) -> Result<Vec<RangeInclusive<u32>>, String> {
-    let window = memory(chip, "usb_dpsram")?;
-    let held = resets::RP2350.bit("USBCTRL_REGS").expect("RESETS has a bit for it");
-    let ram = UsbRam::new(*window.start(), size(&window), held);
-    builder.peripheral("USBCTRL_DPRAM", *window.start(), *window.end(), ram);
-    let mut claimed = vec![window];
+/// Add [`AREAS`] to the bus. Gives their addresses, and those of the USB
+/// controller's RAM `dpsram`, which are not a peripheral's of the description.
+fn areas_add(builder: &mut Builder, dpsram: &RangeInclusive<u32>) -> Vec<RangeInclusive<u32>> {
+    let mut claimed = vec![dpsram.clone()];
     for (name, area, what) in AREAS {
         builder.peripheral(name, *area.start(), *area.end(), Area(what));
         claimed.push(area);
     }
-    Ok(claimed)
+    claimed
 }
 
 /// The registers that the model of a kind of peripheral implements, if it has
@@ -665,7 +669,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
         "uart" => uart::REGISTERS,
-        "usbctrl_regs" => usb_off::REGISTERS,
+        "usbctrl_regs" => usb::RP2350.registers,
         "xip_ctrl" => qmi::ctrl::REGISTERS,
         "xosc" => xosc::RP2350_REGISTERS,
         _ => return None,
@@ -692,6 +696,8 @@ struct Model<'a> {
     /// How many pins of the user bank its package has.
     gpios: usize,
     outputs: Outputs,
+    /// The nets of [`USB`], and the address of the controller's DPSRAM.
+    usb: ([NetId; 2], u32),
     /// The ADC's supply, and the temperature that its sensor measures.
     adc: &'a (adc::Supply, Option<Measured<f64>>),
     /// What the processors share with the registers, and the architecture that
@@ -732,6 +738,8 @@ struct Domains {
     peri: Vec<(To, PeripheralId)>,
     /// The ADC, on `clk_adc`.
     adc: Option<PeripheralId>,
+    /// The USB controller, on `clk_usb`.
+    usb: Option<PeripheralId>,
     /// The PIO blocks until all are there, each with its name and its
     /// addresses.
     pio: Vec<(String, (u32, u32), PioBus)>,
@@ -880,7 +888,7 @@ impl Model<'_> {
                 self.on_bus(names, Sio::new(&sio::RP2350, self.sio_lines()), builder);
             }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
-            "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
+            "usbctrl_regs" => self.usb(names, sim, builder, domains),
             "ticks" => self.on_bus(names, Ticks, builder),
             "timer" => {
                 let index = usize::from(name != "TIMER0");
@@ -934,6 +942,23 @@ impl Model<'_> {
         let dma = Async::new(self.bus(names, Dma::new(&dma::RP2350, wires)), dma::run);
         let (base, last) = self.range;
         builder.peripheral(&self.peripheral.name, base, last, dma);
+    }
+
+    /// Add the USB controller, which the window of its DPSRAM is of too.
+    fn usb(
+        &self,
+        names: Names,
+        sim: &mut sim::Builder,
+        builder: &mut Builder,
+        domains: &mut Domains,
+    ) {
+        let ([interrupt], (pins, dpsram)) = (self.interrupts(), self.usb);
+        let usb = self.bus(names, Usb::new(sim, pins, interrupt, &usb::RP2350));
+        let usb = Async::new(Controller::new(usb, dpsram), usb::run);
+        let (base, last) = self.range;
+        let id = builder.peripheral(&self.peripheral.name, base, last, usb);
+        builder.claim(id, dpsram, dpsram + (usb::DPSRAM_SIZE - 1));
+        domains.usb = Some(id);
     }
 
     /// Add a UART, an SPI or an I2C, of which there are two each.
@@ -1073,15 +1098,16 @@ fn pulled() -> Vec<String> {
 }
 
 /// The pins of `part` with a model and their nets: those that `pads` gives, and
-/// nets of their own for the others. First XIN and XOUT, then RUN, the QSPI
-/// bank's and the user bank's. Fails if `pads` has another.
+/// nets of their own for the others. First XIN and XOUT, then RUN, the
+/// USB's, the QSPI bank's and the user bank's. Fails if `pads` has another.
 fn wire(
     sim: &mut sim::Builder,
     mut pads: BTreeMap<String, NetId>,
     chip: &Chip,
     part: &Part,
 ) -> Result<Vec<(&'static str, NetId)>, BuildError> {
-    let names = CRYSTAL.into_iter().chain([RUN]).chain(QSPI).chain(gpios(chip, part));
+    let first = CRYSTAL.into_iter().chain([RUN]).chain(USB);
+    let names = first.chain(QSPI).chain(gpios(chip, part));
     let net = |name| (name, pads.remove(name).unwrap_or_else(|| sim.net_add(name)));
     let named: Vec<_> = names.map(net).collect();
     match pads.into_keys().next() {
@@ -1143,6 +1169,9 @@ fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
         let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
         if let Some(id) = domains.adc {
             chip.place(id, clk_adc);
+        }
+        if let Some(id) = domains.usb {
+            chip.place(id, clk_usb);
         }
         Shared { clk_peri, clk_usb, clk_adc, ..shared }
     });

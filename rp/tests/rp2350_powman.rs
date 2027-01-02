@@ -226,8 +226,8 @@ fn the_write_of_the_boot_rom_to_syscfg_in_reset_is_lost() {
 #[test]
 fn the_usb_controllers_ram_holds_data() {
     let mut mcu = chip();
-    let what = "an access to the USB controller's RAM while RESETS holds it in reset";
-    assert_eq!(unmodelled(mcu.read(DPRAM, Word)), ("USBCTRL_DPRAM".into(), what));
+    let what = "an access to the USB controller's DPSRAM while RESETS holds it in reset";
+    assert_eq!(unmodelled(mcu.read(DPRAM, Word)), ("USBCTRL_REGS".into(), what));
     mcu.write(RESETS + CLR, Word, USBCTRL_BIT).unwrap();
     // The boot ROM reads there to give the write time.
     assert_eq!(read(&mut mcu, RESETS + CLR), 0x0FFF_FFFF);
@@ -240,22 +240,6 @@ fn the_usb_controllers_ram_holds_data() {
     mcu.reset(Reset::External).unwrap();
     mcu.write(RESETS + CLR, Word, USBCTRL_BIT).unwrap();
     assert_eq!(mcu.read(DPRAM + 0xFFC, Word), Ok(0xBCDE_569A));
-}
-
-/// Table 1312: PULLDOWN_EN is 1 after reset, and TRANSCEIVER_PD is bit 18. The
-/// Pico SDK sets it as it starts.
-#[test]
-fn the_usb_controller_can_only_be_powered_down() {
-    let mut mcu = chip();
-    let sie_ctrl = 0x5011_004C;
-    mcu.write(RESETS + CLR, Word, USBCTRL_BIT).unwrap();
-    assert_eq!(mcu.read(sie_ctrl, Word), Ok(1 << 15));
-    mcu.write(sie_ctrl + SET, Word, 1 << 18).unwrap();
-    assert_eq!(mcu.read(sie_ctrl, Word), Ok(1 << 18 | 1 << 15));
-    let what = "a use of the USB controller other than to power its transceiver down";
-    // PULLUP_EN.
-    let stopped = mcu.write(sie_ctrl + SET, Word, 1 << 16);
-    assert_eq!(unmodelled(stopped), ("USBCTRL_REGS".into(), what));
 }
 
 /// Section 12.7.1.1.3: fetching "instructions from USB DPRAM unconditionally

@@ -4,48 +4,48 @@
 interrupts = ["USBCTRL_IRQ"]
 
 [register]
-ADDR_ENDP = { offset = 0x000, reset = 0x0000_0000 }
-ADDR_ENDP1 = { offset = 0x004, reset = 0x0000_0000 }
-ADDR_ENDP2 = { offset = 0x008, reset = 0x0000_0000 }
-ADDR_ENDP3 = { offset = 0x00C, reset = 0x0000_0000 }
-ADDR_ENDP4 = { offset = 0x010, reset = 0x0000_0000 }
-ADDR_ENDP5 = { offset = 0x014, reset = 0x0000_0000 }
-ADDR_ENDP6 = { offset = 0x018, reset = 0x0000_0000 }
-ADDR_ENDP7 = { offset = 0x01C, reset = 0x0000_0000 }
-ADDR_ENDP8 = { offset = 0x020, reset = 0x0000_0000 }
-ADDR_ENDP9 = { offset = 0x024, reset = 0x0000_0000 }
-ADDR_ENDP10 = { offset = 0x028, reset = 0x0000_0000 }
-ADDR_ENDP11 = { offset = 0x02C, reset = 0x0000_0000 }
-ADDR_ENDP12 = { offset = 0x030, reset = 0x0000_0000 }
-ADDR_ENDP13 = { offset = 0x034, reset = 0x0000_0000 }
-ADDR_ENDP14 = { offset = 0x038, reset = 0x0000_0000 }
-ADDR_ENDP15 = { offset = 0x03C, reset = 0x0000_0000 }
-MAIN_CTRL = { offset = 0x040, reset = 0x0000_0004 }
-SOF_WR = { offset = 0x044, reset = 0x0000_0000 }
-SOF_RD = { offset = 0x048, reset = 0x0000_0000 }
+ADDR_ENDP = { offset = 0x000, reset = 0x0000_0000, checked = true }
+ADDR_ENDP1 = { offset = 0x004, reset = 0x0000_0000, checked = true }
+ADDR_ENDP2 = { offset = 0x008, reset = 0x0000_0000, checked = true }
+ADDR_ENDP3 = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP4 = { offset = 0x010, reset = 0x0000_0000, checked = true }
+ADDR_ENDP5 = { offset = 0x014, reset = 0x0000_0000, checked = true }
+ADDR_ENDP6 = { offset = 0x018, reset = 0x0000_0000, checked = true }
+ADDR_ENDP7 = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP8 = { offset = 0x020, reset = 0x0000_0000, checked = true }
+ADDR_ENDP9 = { offset = 0x024, reset = 0x0000_0000, checked = true }
+ADDR_ENDP10 = { offset = 0x028, reset = 0x0000_0000, checked = true }
+ADDR_ENDP11 = { offset = 0x02C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP12 = { offset = 0x030, reset = 0x0000_0000, checked = true }
+ADDR_ENDP13 = { offset = 0x034, reset = 0x0000_0000, checked = true }
+ADDR_ENDP14 = { offset = 0x038, reset = 0x0000_0000, checked = true }
+ADDR_ENDP15 = { offset = 0x03C, reset = 0x0000_0000, checked = true }
+MAIN_CTRL = { offset = 0x040, reset = 0x0000_0004, checked = true }
+SOF_WR = { offset = 0x044, reset = 0x0000_0000, checked = true }
+SOF_RD = { offset = 0x048, reset = 0x0000_0000, checked = true }
 SIE_CTRL = { offset = 0x04C, reset = 0x0000_8000, checked = true }
-SIE_STATUS = { offset = 0x050, reset = 0x0000_0000 }
-INT_EP_CTRL = { offset = 0x054, reset = 0x0000_0000 }
-BUFF_STATUS = { offset = 0x058, reset = 0x0000_0000 }
-BUFF_CPU_SHOULD_HANDLE = { offset = 0x05C, reset = 0x0000_0000 }
-EP_ABORT = { offset = 0x060, reset = 0x0000_0000 }
-EP_ABORT_DONE = { offset = 0x064, reset = 0x0000_0000 }
-EP_STALL_ARM = { offset = 0x068, reset = 0x0000_0000 }
-NAK_POLL = { offset = 0x06C, reset = 0x0010_0010 }
-EP_STATUS_STALL_NAK = { offset = 0x070, reset = 0x0000_0000 }
-USB_MUXING = { offset = 0x074, reset = 0x0000_0001 }
-USB_PWR = { offset = 0x078, reset = 0x0000_0000 }
-USBPHY_DIRECT = { offset = 0x07C, reset = 0x0000_0000 }
-USBPHY_DIRECT_OVERRIDE = { offset = 0x080, reset = 0x0000_0000 }
-USBPHY_TRIM = { offset = 0x084, reset = 0x0000_1F1F }
-LINESTATE_TUNING = { offset = 0x088, reset = 0x0000_00F8 }
-INTR = { offset = 0x08C, reset = 0x0000_0000 }
-INTE = { offset = 0x090, reset = 0x0000_0000 }
-INTF = { offset = 0x094, reset = 0x0000_0000 }
-INTS = { offset = 0x098, reset = 0x0000_0000 }
-SOF_TIMESTAMP_RAW = { offset = 0x100, reset = 0x0000_0000 }
-SOF_TIMESTAMP_LAST = { offset = 0x104, reset = 0x0000_0000 }
-SM_STATE = { offset = 0x108, reset = 0x0000_0000 }
-EP_TX_ERROR = { offset = 0x10C, reset = 0x0000_0000 }
-EP_RX_ERROR = { offset = 0x110, reset = 0x0000_0000 }
-DEV_SM_WATCHDOG = { offset = 0x114, reset = 0x0000_0000 }
+SIE_STATUS = { offset = 0x050, reset = 0x0000_0000, checked = true }
+INT_EP_CTRL = { offset = 0x054, reset = 0x0000_0000, checked = true }
+BUFF_STATUS = { offset = 0x058, reset = 0x0000_0000, checked = true }
+BUFF_CPU_SHOULD_HANDLE = { offset = 0x05C, reset = 0x0000_0000, checked = true }
+EP_ABORT = { offset = 0x060, reset = 0x0000_0000, checked = true }
+EP_ABORT_DONE = { offset = 0x064, reset = 0x0000_0000, checked = true }
+EP_STALL_ARM = { offset = 0x068, reset = 0x0000_0000, checked = true }
+NAK_POLL = { offset = 0x06C, reset = 0x0010_0010, checked = true }
+EP_STATUS_STALL_NAK = { offset = 0x070, reset = 0x0000_0000, checked = true }
+USB_MUXING = { offset = 0x074, reset = 0x0000_0001, checked = true }
+USB_PWR = { offset = 0x078, reset = 0x0000_0000, checked = true }
+USBPHY_DIRECT = { offset = 0x07C, reset = 0x0000_0000, checked = true }
+USBPHY_DIRECT_OVERRIDE = { offset = 0x080, reset = 0x0000_0000, checked = true }
+USBPHY_TRIM = { offset = 0x084, reset = 0x0000_1F1F, checked = true }
+LINESTATE_TUNING = { offset = 0x088, reset = 0x0000_00F8, checked = true }
+INTR = { offset = 0x08C, reset = 0x0000_0000, checked = true }
+INTE = { offset = 0x090, reset = 0x0000_0000, checked = true }
+INTF = { offset = 0x094, reset = 0x0000_0000, checked = true }
+INTS = { offset = 0x098, reset = 0x0000_0000, checked = true }
+SOF_TIMESTAMP_RAW = { offset = 0x100, reset = 0x0000_0000, checked = true }
+SOF_TIMESTAMP_LAST = { offset = 0x104, reset = 0x0000_0000, checked = true }
+SM_STATE = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EP_TX_ERROR = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EP_RX_ERROR = { offset = 0x110, reset = 0x0000_0000, checked = true }
+DEV_SM_WATCHDOG = { offset = 0x114, reset = 0x0000_0000, checked = true }

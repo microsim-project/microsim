@@ -1,5 +1,9 @@
 //! The USB controller, as a full-speed device or a host: RP2040 datasheet
-//! section 4.1.
+//! section 4.1, and RP2350 datasheet section 12.7.
+//!
+//! The RP2350's is the same with its errata fixed and some additions, and
+//! [`rp2350`] says what that changes. Sections, tables and measurements are the
+//! RP2040's where the chip is not named.
 //!
 //! It has two blocks on the bus, the registers and the DPSRAM. This has the
 //! registers, [`buffers`] what the controller does with the buffers that the
@@ -10,13 +14,14 @@
 //! be at 48 MHz (section 4.1.2.1), and is a fault otherwise. The model goes at
 //! exactly 48 MHz for one within 0.25% of it, the limit of USB 2.0 section
 //! 7.1.11. An event on the bus while the system clock is not faster by 10% is a
-//! finding, as the chip may lose it (erratum RP2040-E16).
+//! finding, as the chip may lose it (errata RP2040-E16 and RP2350-E12).
 //!
 //! So is an AVAILABLE that firmware sets in a buffer control register together
 //! with the bits next to it, or less than a cycle of `clk_usb` after them. The
 //! controller may see it before the others then (section 4.1.2.7.1). The
 //! datasheet's example, `dev_lowlevel`, does that. It is none while the device
-//! is not attached, or with both clocks at one frequency.
+//! is not attached, or with both clocks at one frequency. Nor is it for a
+//! device with the RP2350's fix.
 //!
 //! The device attaches to the bus with PULLUP_EN of SIE_CTRL. Before that,
 //! firmware has to enable the controller, connect it to the PHY with TO_PHY and
@@ -134,7 +139,7 @@
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault, sim};
 use microsim_proto::usb::{Connection, Pins, Role, Speed};
 
@@ -145,11 +150,13 @@ use crate::clocks::USB_HZ;
 mod buffers;
 mod bus;
 mod host;
-#[cfg(all(test, feature = "rp2040"))]
+mod rp2350;
+#[cfg(test)]
 mod tests;
 
 use buffers::{BUFFER_CONTROLS, Buffers, Settling, word};
 pub(crate) use bus::run;
+use rp2350::Own;
 
 const ADDR_ENDP: u32 = 0x00;
 /// The first and the last of ADDR_ENDP1 to ADDR_ENDP15.
@@ -173,54 +180,130 @@ const USB_PWR: u32 = 0x78;
 const USBPHY_DIRECT: u32 = 0x7C;
 const USBPHY_DIRECT_OVERRIDE: u32 = 0x80;
 const USBPHY_TRIM: u32 = 0x84;
-/// Between USBPHY_TRIM and INTR, where table 418 has no register.
-const NO_REGISTER: u32 = 0x88;
+/// The RP2350's. On the RP2040, table 418 has no register there.
+const LINESTATE_TUNING: u32 = 0x88;
 const INTR: u32 = 0x8C;
 const INTE: u32 = 0x90;
 const INTF: u32 = 0x94;
 const INTS: u32 = 0x98;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
-    Modelled { name: "ADDR_ENDP", offset: ADDR_ENDP, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP1", offset: 0x04, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP2", offset: 0x08, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP3", offset: 0x0C, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP4", offset: 0x10, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP5", offset: 0x14, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP6", offset: 0x18, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP7", offset: 0x1C, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP8", offset: 0x20, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP9", offset: 0x24, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP10", offset: 0x28, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP11", offset: 0x2C, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP12", offset: 0x30, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP13", offset: 0x34, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP14", offset: 0x38, reset: Some(0) },
-    Modelled { name: "ADDR_ENDP15", offset: 0x3C, reset: Some(0) },
-    Modelled { name: "MAIN_CTRL", offset: MAIN_CTRL, reset: Some(0) },
-    Modelled { name: "SOF_WR", offset: SOF_WR, reset: None },
-    Modelled { name: "SOF_RD", offset: SOF_RD, reset: Some(0) },
-    Modelled { name: "SIE_CTRL", offset: SIE_CTRL, reset: Some(0) },
-    Modelled { name: "SIE_STATUS", offset: SIE_STATUS, reset: Some(0) },
-    Modelled { name: "INT_EP_CTRL", offset: INT_EP_CTRL, reset: Some(0) },
-    Modelled { name: "BUFF_STATUS", offset: BUFF_STATUS, reset: Some(0) },
-    Modelled { name: "BUFF_CPU_SHOULD_HANDLE", offset: BUFF_CPU_SHOULD_HANDLE, reset: Some(0) },
-    Modelled { name: "EP_ABORT", offset: EP_ABORT, reset: Some(0) },
-    Modelled { name: "EP_ABORT_DONE", offset: EP_ABORT_DONE, reset: Some(0) },
-    Modelled { name: "EP_STALL_ARM", offset: EP_STALL_ARM, reset: Some(0) },
-    Modelled { name: "NAK_POLL", offset: NAK_POLL, reset: Some(NAK_POLL_RESET) },
-    Modelled { name: "EP_STATUS_STALL_NAK", offset: EP_STATUS_STALL_NAK, reset: Some(0) },
-    Modelled { name: "USB_MUXING", offset: USB_MUXING, reset: Some(0) },
-    Modelled { name: "USB_PWR", offset: USB_PWR, reset: Some(0) },
-    Modelled { name: "USBPHY_DIRECT", offset: USBPHY_DIRECT, reset: None },
-    Modelled { name: "USBPHY_DIRECT_OVERRIDE", offset: USBPHY_DIRECT_OVERRIDE, reset: Some(0) },
-    Modelled { name: "USBPHY_TRIM", offset: USBPHY_TRIM, reset: Some(TRIM_RESET) },
-    Modelled { name: "INTR", offset: INTR, reset: Some(0) },
-    Modelled { name: "INTE", offset: INTE, reset: Some(0) },
-    Modelled { name: "INTF", offset: INTF, reset: Some(0) },
-    Modelled { name: "INTS", offset: INTS, reset: Some(0) },
-];
+/// The registers that the model implements, with the reset values of MAIN_CTRL,
+/// SIE_CTRL and USB_MUXING, and what the chip has beside those of both. The
+/// others are faults.
+macro_rules! registers {
+    ([$main_ctrl:expr, $sie_ctrl:expr, $muxing:expr], [$($own:expr),* $(,)?]) => {
+        &[
+            Modelled { name: "ADDR_ENDP", offset: ADDR_ENDP, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP1", offset: 0x04, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP2", offset: 0x08, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP3", offset: 0x0C, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP4", offset: 0x10, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP5", offset: 0x14, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP6", offset: 0x18, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP7", offset: 0x1C, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP8", offset: 0x20, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP9", offset: 0x24, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP10", offset: 0x28, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP11", offset: 0x2C, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP12", offset: 0x30, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP13", offset: 0x34, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP14", offset: 0x38, reset: Some(0) },
+            Modelled { name: "ADDR_ENDP15", offset: 0x3C, reset: Some(0) },
+            Modelled { name: "MAIN_CTRL", offset: MAIN_CTRL, reset: Some($main_ctrl) },
+            Modelled { name: "SOF_WR", offset: SOF_WR, reset: None },
+            Modelled { name: "SOF_RD", offset: SOF_RD, reset: Some(0) },
+            Modelled { name: "SIE_CTRL", offset: SIE_CTRL, reset: Some($sie_ctrl) },
+            Modelled { name: "SIE_STATUS", offset: SIE_STATUS, reset: Some(0) },
+            Modelled { name: "INT_EP_CTRL", offset: INT_EP_CTRL, reset: Some(0) },
+            Modelled { name: "BUFF_STATUS", offset: BUFF_STATUS, reset: Some(0) },
+            Modelled { name: "BUFF_CPU_SHOULD_HANDLE", offset: BUFF_CPU_SHOULD_HANDLE, reset: Some(0) },
+            Modelled { name: "EP_ABORT", offset: EP_ABORT, reset: Some(0) },
+            Modelled { name: "EP_ABORT_DONE", offset: EP_ABORT_DONE, reset: Some(0) },
+            Modelled { name: "EP_STALL_ARM", offset: EP_STALL_ARM, reset: Some(0) },
+            Modelled { name: "NAK_POLL", offset: NAK_POLL, reset: Some(NAK_POLL_RESET) },
+            Modelled { name: "EP_STATUS_STALL_NAK", offset: EP_STATUS_STALL_NAK, reset: Some(0) },
+            Modelled { name: "USB_MUXING", offset: USB_MUXING, reset: Some($muxing) },
+            Modelled { name: "USB_PWR", offset: USB_PWR, reset: Some(0) },
+            Modelled { name: "USBPHY_DIRECT", offset: USBPHY_DIRECT, reset: None },
+            Modelled { name: "USBPHY_DIRECT_OVERRIDE", offset: USBPHY_DIRECT_OVERRIDE, reset: Some(0) },
+            Modelled { name: "USBPHY_TRIM", offset: USBPHY_TRIM, reset: Some(TRIM_RESET) },
+            Modelled { name: "INTR", offset: INTR, reset: Some(0) },
+            Modelled { name: "INTE", offset: INTE, reset: Some(0) },
+            Modelled { name: "INTF", offset: INTF, reset: Some(0) },
+            Modelled { name: "INTS", offset: INTS, reset: Some(0) },
+            $($own),*
+        ]
+    };
+}
+
+/// What differs between the chips.
+pub(crate) struct Variant {
+    pub registers: &'static [Modelled],
+    /// What the controller is called on the bus.
+    name: &'static str,
+    /// The finding of an event with a system clock too slow for USB.
+    slow: &'static str,
+    /// MAIN_CTRL, SIE_CTRL, USB_MUXING and LINESTATE_TUNING after reset.
+    main_ctrl: u32,
+    sie_ctrl: u32,
+    muxing: u32,
+    /// The last is 0 on the RP2040, which has none of the fixes it enables.
+    tuning: u32,
+    /// The chip has errata RP2040-E2 and RP2040-E5, as a B0 or B1 has.
+    is_b1: bool,
+    is_rp2350: bool,
+}
+
+#[cfg(feature = "rp2040")]
+pub(crate) static RP2040_B1: Variant = Variant { is_b1: true, ..RP2040 };
+#[cfg(feature = "rp2040")]
+pub(crate) static RP2040_B2: Variant = RP2040;
+
+#[cfg(feature = "rp2040")]
+const RP2040: Variant = Variant {
+    registers: registers!([0, 0, 0], []),
+    name: "the RP2040's USB controller",
+    slow: "RP2040-E16, a USB event with clk_sys less than 10% faster than clk_usb",
+    main_ctrl: 0,
+    sie_ctrl: 0,
+    muxing: 0,
+    tuning: 0,
+    is_b1: false,
+    is_rp2350: false,
+};
+
+#[cfg(feature = "rp2350")]
+pub(crate) static RP2350: Variant = Variant {
+    registers: registers!(
+        [PHY_ISO, PULLDOWN_EN, TO_PHY],
+        [
+            Modelled {
+                name: "LINESTATE_TUNING",
+                offset: LINESTATE_TUNING,
+                reset: Some(rp2350::TUNING_RESET),
+            },
+            // It runs on through a reset: see `rp2350`.
+            Modelled { name: "SOF_TIMESTAMP_RAW", offset: rp2350::SOF_TIMESTAMP_RAW, reset: None },
+            Modelled {
+                name: "SOF_TIMESTAMP_LAST",
+                offset: rp2350::SOF_TIMESTAMP_LAST,
+                reset: Some(0),
+            },
+            Modelled { name: "SM_STATE", offset: rp2350::SM_STATE, reset: None },
+            Modelled { name: "EP_TX_ERROR", offset: rp2350::EP_TX_ERROR, reset: Some(0) },
+            Modelled { name: "EP_RX_ERROR", offset: rp2350::EP_RX_ERROR, reset: Some(0) },
+            Modelled { name: "DEV_SM_WATCHDOG", offset: rp2350::DEV_SM_WATCHDOG, reset: Some(0) },
+        ]
+    ),
+    name: "the RP2350's USB controller",
+    slow: "RP2350-E12, a USB event with clk_sys less than 10% faster than clk_usb",
+    main_ctrl: PHY_ISO,
+    sie_ctrl: PULLDOWN_EN,
+    muxing: TO_PHY,
+    tuning: rp2350::TUNING_RESET,
+    is_b1: false,
+    is_rp2350: true,
+};
 
 /// COUNT of SOF_WR and SOF_RD (tables 422 and 423).
 const FRAME: u16 = 0x7FF;
@@ -242,6 +325,8 @@ const NAK_POLL_RESET: u32 = 0x0010_0010;
 
 // MAIN_CTRL (table 421).
 const SIM_TIMING: u32 = 1 << 31;
+/// The RP2350's alone.
+const PHY_ISO: u32 = 1 << 2;
 const HOST_NDEVICE: u32 = 1 << 1;
 const CONTROLLER_EN: u32 = 1 << 0;
 
@@ -251,6 +336,8 @@ const EP0_DOUBLE_BUF: u32 = 1 << 30;
 const EP0_INT_1BUF: u32 = 1 << 29;
 const EP0_INT_2BUF: u32 = 1 << 28;
 const EP0_INT_NAK: u32 = 1 << 27;
+/// The RP2350's alone.
+const EP0_STOP_ON_SHORT_PACKET: u32 = 1 << 19;
 const TRANSCEIVER_PD: u32 = 1 << 18;
 const PULLUP_EN: u32 = 1 << 16;
 const PULLDOWN_EN: u32 = 1 << 15;
@@ -305,10 +392,13 @@ const NAK_REC: u32 = 1 << 28;
 const RX_TIMEOUT: u32 = 1 << 27;
 const BIT_STUFF_ERROR: u32 = 1 << 25;
 const CRC_ERROR: u32 = 1 << 24;
+/// The RP2350's alone, as RX_SHORT_PACKET is.
+const ENDPOINT_ERROR: u32 = 1 << 23;
 const BUS_RESET: u32 = 1 << 19;
 const TRANS_COMPLETE: u32 = 1 << 18;
 const SETUP_REC: u32 = 1 << 17;
 const CONNECTED: u32 = 1 << 16;
+const RX_SHORT_PACKET: u32 = 1 << 12;
 const RESUME: u32 = 1 << 11;
 const SPEED: u32 = 3 << 8;
 const LOW_SPEED: u32 = 1 << 8;
@@ -324,8 +414,10 @@ const TO_PHY: u32 = 1 << 0;
 const VBUS_DETECT_OVERRIDE_EN: u32 = 1 << 3;
 const VBUS_DETECT: u32 = 1 << 2;
 
-/// The enables of USBPHY_DIRECT_OVERRIDE (table 437).
+/// The enables of USBPHY_DIRECT_OVERRIDE (table 437), and those that the RP2350
+/// has besides.
 const OVERRIDES: u32 = 0x9FFF;
+const RP2350_OVERRIDES: u32 = 7 << 16;
 /// DM_PULLDN_TRIM and DP_PULLDN_TRIM of USBPHY_TRIM (table 438).
 const TRIM: u32 = 0x1F1F;
 const TRIM_RESET: u32 = 0x1F1F;
@@ -343,8 +435,13 @@ const INT_HOST_CONN_DIS: u32 = 1 << 0;
 const INT_DEV_RESUME: u32 = 1 << 15;
 const INT_HOST_RESUME: u32 = 1 << 1;
 const INTERRUPTS: u32 = 0xF_FFFF;
+/// The RP2350 has the bits 23 to 20 besides.
+const RP2350_INTERRUPTS: u32 = 0xFF_FFFF;
+const INT_EPX_STOPPED_ON_NAK: u32 = 1 << 23;
 /// The interrupts whose source is a bit of SIE_STATUS, with the bit.
-const FROM_STATUS: [(u32, u32); 9] = [
+const FROM_STATUS: [(u32, u32); 11] = [
+    (1 << 21, ENDPOINT_ERROR),
+    (1 << 20, RX_SHORT_PACKET),
     (1 << 16, SETUP_REC),
     (1 << 12, BUS_RESET),
     (1 << 11, VBUS_DETECTED),
@@ -358,7 +455,7 @@ const FROM_STATUS: [(u32, u32); 9] = [
 
 /// "The DPSRAM is accessible as a 32-bit wide memory at address 0 of the USB
 /// controller (0x50100000)", of 4 kB (section 4.1.2.7).
-const DPSRAM_SIZE: usize = 0x1000;
+pub(crate) const DPSRAM_SIZE: u32 = 0x1000;
 
 /// The pull-up on DP with RPU_OPT clear, "1K2" (table 424).
 const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOLDER };
@@ -404,6 +501,7 @@ pub(crate) struct Usb {
     sie_ctrl: u32,
     /// When firmware last changed a bit of SIE_CTRL other than START_TRANS.
     sie_changed_at: Time,
+    /// The delays of NAK_POLL, and the RP2350's STOP_EPX_ON_NAK.
     nak_poll: u32,
     /// ADDR_ENDP1 to ADDR_ENDP15, after a spare.
     polled: [u32; 16],
@@ -437,9 +535,9 @@ pub(crate) struct Usb {
     /// It has met erratum RP2040-E15, and "must be reset".
     hung: bool,
     buffers: Buffers,
-    /// REVISION of CHIP_ID: 1 for a B0 or B1, which have errata RP2040-E2 and
-    /// RP2040-E5, and 2 for a B2.
-    chip_version: u32,
+    variant: &'static Variant,
+    /// What only the RP2350 has.
+    own: Own,
     /// DEV_SOF, DEV_SUSPEND, DEV_CONN_DIS, HOST_SOF and HOST_CONN_DIS of INTR,
     /// which are bits of their own.
     latched: u32,
@@ -457,32 +555,36 @@ impl Usb {
         sim: &mut sim::Builder,
         [dp, dm]: [NetId; 2],
         interrupt: u32,
-        chip_version: u32,
+        variant: &'static Variant,
     ) -> Usb {
         let pins = Pins { dp, dm };
-        let connection = Connection::new(sim, pins, "the RP2040's USB controller");
+        let connection = Connection::new(sim, pins, variant.name);
         let pull_up = sim.driver_add(dp, PULL_UP);
         let pull_downs = [dp, dm].map(|net| sim.driver_add(net, PULL_DOWN));
         let wires = Wires { pins, connection, pull_up, pull_downs };
-        Usb::with(interrupt, wires, chip_version)
+        let usb = Usb::with(interrupt, wires, variant);
+        for driver in pull_downs {
+            sim.drive(driver, usb.pull_down());
+        }
+        usb
     }
 
     /// The controller after reset.
-    fn with(interrupt: u32, wires: Wires, chip_version: u32) -> Usb {
+    fn with(interrupt: u32, wires: Wires, variant: &'static Variant) -> Usb {
         Usb {
             interrupt,
             wires,
             address: 0,
             endpoint: 0,
-            main_ctrl: 0,
-            sie_ctrl: 0,
+            main_ctrl: variant.main_ctrl,
+            sie_ctrl: variant.sie_ctrl,
             sie_changed_at: Time::ZERO,
             nak_poll: NAK_POLL_RESET,
             polled: [0; 16],
             int_ep_ctrl: 0,
             transfer: None,
             written_in_reset: false,
-            muxing: 0,
+            muxing: variant.muxing,
             pwr: 0,
             trim: TRIM_RESET,
             status: 0,
@@ -494,8 +596,9 @@ impl Usb {
             suspended: false,
             wakes: false,
             hung: false,
-            buffers: Buffers::new(chip_version == 1),
-            chip_version,
+            buffers: Buffers::new(variant),
+            variant,
+            own: Own::new(variant.tuning),
             latched: 0,
             inte: 0,
             intf: 0,
@@ -514,14 +617,37 @@ impl Usb {
     }
 
     /// What the controller is on the bus, if it is on it.
+    ///
+    /// The RP2350's is not while its PHY is isolated. Its pull-downs are on
+    /// after reset, so that they alone do not make it a host: it has to be
+    /// enabled as one, and connected to the PHY or told to do something.
     fn role(&self) -> Option<Role> {
-        if self.is_attached() {
+        let host = HOST_NDEVICE | CONTROLLER_EN;
+        let connected = self.muxing == TO_PHY | SOFTCON;
+        let acts = self.sie_ctrl & HOST_BITS & !PULLDOWN_EN != 0;
+        let pulls_as_host =
+            !self.variant.is_rp2350 || self.main_ctrl & host == host && (connected || acts);
+        if self.is_isolated() {
+            None
+        } else if self.is_attached() {
             Some(Role::Device)
-        } else if self.sie_ctrl & PULLDOWN_EN != 0 {
+        } else if self.sie_ctrl & PULLDOWN_EN != 0 && pulls_as_host {
             Some(Role::Host)
         } else {
             None
         }
+    }
+
+    /// Whether the RP2350's PHY is isolated from the controller.
+    fn is_isolated(&self) -> bool {
+        self.main_ctrl & PHY_ISO != 0
+    }
+
+    /// What the pull-downs of DP and DM do. Isolated, they are as the latches
+    /// of the RP2350's PHY have them after reset, which is on.
+    fn pull_down(&self) -> Drive {
+        let on = self.is_isolated() || self.sie_ctrl & PULLDOWN_EN != 0;
+        if on { Drive::PullDown } else { Drive::HighZ }
     }
 
     /// Whether the model has the controller as it is set up, which it only
@@ -538,7 +664,14 @@ impl Usb {
             ]
         } else {
             let what = "a bit of SIE_CTRL for host mode while the USB controller is a device";
-            &[(self.sie_ctrl & HOST_BITS != 0, what)]
+            let pull_downs = if self.variant.is_rp2350 { PULLDOWN_EN } else { 0 };
+            &[
+                (self.sie_ctrl & HOST_BITS & !pull_downs != 0, what),
+                (
+                    self.role().is_some() && self.sie_ctrl & PULLDOWN_EN != 0,
+                    "a USB device attached with its pull-downs on (PULLDOWN_EN)",
+                ),
+            ]
         };
         if let Some((_, what)) = modes.iter().find(|(is, _)| *is) {
             return Err(Refused::Unmodelled(what));
@@ -634,8 +767,9 @@ impl Usb {
         }
     }
 
-    fn start_of_frame(&mut self, frame: u16) {
+    fn start_of_frame(&mut self, frame: u16, now: Time) {
         self.frame = frame;
+        self.own.frame_at = rp2350::timestamp(now);
         self.latched |= INT_DEV_SOF;
     }
 
@@ -729,7 +863,8 @@ impl Usb {
 
     /// Write SIE_CTRL, with what it does at once.
     fn sie_ctrl_write(&mut self, value: u32, now: Time) -> Result<(), &'static str> {
-        let refused = SIE_CTRL_UNMODELLED.iter().find(|(bits, _)| value & bits != 0);
+        let own = if self.variant.is_rp2350 { EP0_STOP_ON_SHORT_PACKET } else { 0 };
+        let refused = SIE_CTRL_UNMODELLED.iter().find(|(bits, _)| value & !own & bits != 0);
         if let Some((_, what)) = refused {
             return Err(what);
         }
@@ -755,6 +890,50 @@ impl Usb {
         }
         self.transfer_control(value)?;
         (self.sie_ctrl, self.written_in_reset) = (kept, false);
+        Ok(())
+    }
+
+    /// Write a register of those that say how the controller and its PHY are
+    /// connected, MAIN_CTRL or USB_MUXING to LINESTATE_TUNING.
+    fn phy_write(&mut self, offset: u32, value: u32) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let is_rp2350 = self.variant.is_rp2350;
+        match offset {
+            MAIN_CTRL if value & SIM_TIMING != 0 => {
+                return unmodelled("the USB controller with timings for simulation (SIM_TIMING)");
+            }
+            MAIN_CTRL => {
+                let own = if is_rp2350 { PHY_ISO } else { 0 };
+                let was_on_bus = self.role().is_some();
+                self.main_ctrl = value & (own | HOST_NDEVICE | CONTROLLER_EN);
+                if self.is_isolated() && was_on_bus {
+                    return unmodelled("the isolation of the USB PHY (PHY_ISO) on the bus");
+                }
+            }
+            USB_MUXING if is_rp2350 && value & rp2350::USBPHY_AS_GPIO != 0 => {
+                return unmodelled("the USB pins as GPIOs (USBPHY_AS_GPIO)");
+            }
+            USB_MUXING => {
+                let own = if is_rp2350 { rp2350::SWAP_DPDM } else { 0 };
+                self.muxing = value & (own | 0xF);
+            }
+            USB_PWR if value & !(VBUS_DETECT_OVERRIDE_EN | VBUS_DETECT) != 0 => {
+                return unmodelled("the overrides in USB_PWR for host mode");
+            }
+            USB_PWR => self.pwr = value,
+            USBPHY_DIRECT_OVERRIDE
+                if value & OVERRIDES != 0 || is_rp2350 && value & RP2350_OVERRIDES != 0 =>
+            {
+                return unmodelled("the direct control of the USB PHY (USBPHY_DIRECT_OVERRIDE)");
+            }
+            // USBPHY_DIRECT does nothing without an override.
+            USBPHY_DIRECT | USBPHY_DIRECT_OVERRIDE => {}
+            USBPHY_TRIM => self.trim = value & TRIM,
+            // embassy-rp zeroes everything up to INTS, and works on the chip.
+            LINESTATE_TUNING if !is_rp2350 && value == 0 => {}
+            LINESTATE_TUNING if is_rp2350 => self.own.write(offset, value)?,
+            _ => return Err(Refused::NoModel),
+        }
         Ok(())
     }
 
@@ -792,6 +971,7 @@ impl Usb {
                 self.transfer =
                     Some(Transfer { setup, is_out, syncs, after, runs: false, stops: false });
                 self.buffers.host_start();
+                self.own.naks = 0;
             }
         }
         Ok(())
@@ -827,7 +1007,8 @@ impl Usb {
 
     // ---- the interrupt ----
 
-    /// The events that erratum RP2040-E16 lists as able to be lost.
+    /// The events that erratum RP2040-E16 or RP2350-E12 lists as able to be
+    /// lost.
     fn losable(&self) -> u32 {
         self.status & LOSABLE | self.latched & INT_HOST_SOF
     }
@@ -852,6 +1033,12 @@ impl Usb {
             | any(self.buffers.status() != 0, INT_BUFF_STATUS)
             | any(self.buffers.abort_done != 0, INT_ABORT_DONE)
             | any(self.buffers.stall_nak != 0, INT_EP_STALL_NAK)
+            | any(self.own.stopped_on_nak, INT_EPX_STOPPED_ON_NAK)
+    }
+
+    /// The bits of INTE and INTF.
+    fn interrupt_bits(&self) -> u32 {
+        if self.variant.is_rp2350 { RP2350_INTERRUPTS } else { INTERRUPTS }
     }
 
     /// Note at `cycle` which interrupts were raised since the last look.
@@ -882,8 +1069,8 @@ impl Usb {
     }
 }
 
-/// The events in SIE_STATUS that erratum RP2040-E16 lists as able to be lost,
-/// there or in INTR.
+/// The events in SIE_STATUS that errata RP2040-E16 and RP2350-E12 list as able
+/// to be lost, there or in INTR.
 const LOSABLE: u32 = DATA_SEQ_ERROR
     | ACK_REC
     | RX_TIMEOUT
@@ -892,23 +1079,26 @@ const LOSABLE: u32 = DATA_SEQ_ERROR
     | TRANS_COMPLETE
     | SETUP_REC
     | STALL_REC
-    | NAK_REC;
+    | NAK_REC
+    | RX_SHORT_PACKET;
 
 /// Report an event that a system clock too slow for USB may lose on the chip.
 ///
-/// Erratum RP2040-E16: the signals "are correctly registered" only with a
-/// faster `clk_sys`, by "at least 10%".
-fn sys_check(cx: &mut BusCx) {
+/// Errata RP2040-E16 and RP2350-E12: the signals "are correctly registered"
+/// only with a faster `clk_sys`, by "at least 10%".
+fn sys_check(variant: &Variant, cx: &mut BusCx) {
     let sys_hz = cx.shared::<Shared>().clocks.sys_hz(cx.time()).unwrap_or(0);
     if 10 * sys_hz < 11 * USB_HZ {
-        let by = "RP2040-E16, a USB event with clk_sys less than 10% faster than clk_usb";
-        cx.report(Finding::erratum(cx.time(), by));
+        cx.report(Finding::erratum(cx.time(), variant.slow));
     }
 }
 
 impl Block for Usb {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         let value = match offset {
+            LINESTATE_TUNING | rp2350::SOF_TIMESTAMP_RAW.. if self.variant.is_rp2350 => {
+                self.own.read(offset, cx)?
+            }
             SIE_CTRL if self.written_in_reset => {
                 return Err(Refused::Unmodelled("what SIE_CTRL holds after a write in reset"));
             }
@@ -928,7 +1118,7 @@ impl Block for Usb {
             EP_STALL_ARM => self.buffers.stall_arm,
             ADDR_ENDP1..=ADDR_ENDP15 => self.polled[offset as usize / 4],
             INT_EP_CTRL => self.int_ep_ctrl,
-            NAK_POLL => self.nak_poll,
+            NAK_POLL => self.nak_poll | self.own.nak_status(),
             EP_STATUS_STALL_NAK => self.buffers.stall_nak,
             USB_MUXING => self.muxing,
             USB_PWR => self.pwr,
@@ -966,10 +1156,6 @@ impl Block for Usb {
                 new.int_ep_ctrl = value & INT_EP_ACTIVE;
                 new.buffers.poll_added(new.int_ep_ctrl & !self.int_ep_ctrl);
             }
-            MAIN_CTRL if value & SIM_TIMING != 0 => {
-                return unmodelled("the USB controller with timings for simulation (SIM_TIMING)");
-            }
-            MAIN_CTRL => new.main_ctrl = value & (HOST_NDEVICE | CONTROLLER_EN),
             // SOF_RD has the number at once, and the next frame the one after
             // it, as on an RP2040 B1.
             SOF_WR => {
@@ -997,31 +1183,30 @@ impl Block for Usb {
                 return unmodelled("EP_ABORT in host mode, as it is for a device only");
             }
             EP_ABORT => new.buffers.abort_set(value),
-            NAK_POLL => new.nak_poll = value & (NAK_DELAY << DELAY_FS_SHIFT | NAK_DELAY),
+            NAK_POLL => {
+                let own = if self.variant.is_rp2350 { rp2350::STOP_EPX_ON_NAK } else { 0 };
+                new.nak_poll = value & (own | NAK_DELAY << DELAY_FS_SHIFT | NAK_DELAY);
+                new.own.stopped_on_nak &= value & rp2350::EPX_STOPPED_ON_NAK == 0;
+            }
             EP_ABORT_DONE => new.buffers.abort_done &= !value,
             EP_STALL_ARM => new.buffers.stall_arm = value & 3,
             EP_STATUS_STALL_NAK => new.buffers.stall_nak &= !value,
-            USB_MUXING => new.muxing = value & 0xF,
-            USB_PWR if value & !(VBUS_DETECT_OVERRIDE_EN | VBUS_DETECT) != 0 => {
-                return unmodelled("the overrides in USB_PWR for host mode");
+            MAIN_CTRL | USB_MUXING..=LINESTATE_TUNING => new.phy_write(offset, value)?,
+            rp2350::SOF_TIMESTAMP_RAW.. if self.variant.is_rp2350 => {
+                new.own.write(offset, value)?;
             }
-            USB_PWR => new.pwr = value,
-            USBPHY_DIRECT_OVERRIDE if value & OVERRIDES != 0 => {
-                return unmodelled("the direct control of the USB PHY (USBPHY_DIRECT_OVERRIDE)");
-            }
-            // USBPHY_DIRECT does nothing without an override.
-            USBPHY_DIRECT | USBPHY_DIRECT_OVERRIDE => {}
-            USBPHY_TRIM => new.trim = value & TRIM,
-            // embassy-rp zeroes everything up to INTS, and works on the chip.
-            NO_REGISTER if value == 0 => {}
-            INTE => new.inte = value & INTERRUPTS,
-            INTF => new.intf = value & INTERRUPTS,
+            INTE => new.inte = value & self.interrupt_bits(),
+            INTF => new.intf = value & self.interrupt_bits(),
             // Read-only: writes "are ignored" (appendix A.1.2).
-            #[expect(clippy::match_same_arms, reason = "each is ignored for its own reason")]
             SOF_RD | BUFF_CPU_SHOULD_HANDLE | INTR | INTS => {}
             _ => return Err(Refused::NoModel),
         }
         new.check(cx)?;
+        if new.pull_down() != self.pull_down() {
+            for driver in self.wires.pull_downs {
+                cx.drive(driver, new.pull_down());
+            }
+        }
         *self = new;
         if offset == SIE_CTRL && value & START_TRANS != 0 {
             self.start_check(cx);
@@ -1034,6 +1219,7 @@ impl Block for Usb {
     fn clears(&self, offset: u32) -> u32 {
         match offset {
             SIE_STATUS | BUFF_STATUS | EP_ABORT_DONE | EP_STATUS_STALL_NAK => !0,
+            _ if self.variant.is_rp2350 => rp2350::clears(offset),
             _ => 0,
         }
     }
@@ -1041,7 +1227,7 @@ impl Block for Usb {
     fn reset(&mut self) {
         *self = Usb {
             written_in_reset: self.written_in_reset,
-            ..Usb::with(self.interrupt, self.wires, self.chip_version)
+            ..Usb::with(self.interrupt, self.wires, self.variant)
         };
     }
 
@@ -1050,7 +1236,7 @@ impl Block for Usb {
     }
 
     fn write_in_reset(&mut self, offset: u32, value: u32) -> bool {
-        let known = (offset, value) == (SIE_CTRL, TRANSCEIVER_PD);
+        let known = (offset, value) == (SIE_CTRL, self.variant.sie_ctrl | TRANSCEIVER_PD);
         self.written_in_reset |= known;
         known
     }
@@ -1077,15 +1263,15 @@ impl Controller {
         Controller {
             usb,
             start: dpsram,
-            dpsram: vec![0; DPSRAM_SIZE],
+            dpsram: vec![0; DPSRAM_SIZE as usize],
             settling: Settling::default(),
         }
     }
 
     /// The bytes of the DPSRAM that an access is to, if it is to that.
     fn span(&self, address: u32, size: Size) -> Option<std::ops::Range<usize>> {
-        let start = address.checked_sub(self.start)? as usize;
-        (start < DPSRAM_SIZE).then(|| start..start + size.bytes() as usize)
+        let start = address.checked_sub(self.start).filter(|start| *start < DPSRAM_SIZE)? as usize;
+        Some(start..start + size.bytes() as usize)
     }
 
     fn reset_check(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
@@ -1114,7 +1300,14 @@ impl Controller {
         if !self.settling.is_early(register, old, new, now, period) {
             return;
         }
-        if self.usb.block.is_reading(register) && !cx.shared::<Shared>().clocks.usb_is_as_sys(now) {
+        // The RP2350's device takes a register only if it reads it twice alike.
+        let usb = &self.usb.block;
+        let reads_twice =
+            usb.role() == Some(Role::Device) && usb.own.fixes(rp2350::DOUBLE_READ_FIX);
+        if usb.is_reading(register)
+            && !reads_twice
+            && !cx.shared::<Shared>().clocks.usb_is_as_sys(now)
+        {
             let by = "AVAILABLE of a USB buffer control register, set less than a clk_usb cycle \
                       after the bits next to it,";
             let kind = FindingKind::SetupTime;

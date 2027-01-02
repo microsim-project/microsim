@@ -38,8 +38,8 @@ re-exports. The crates' own changelogs have the detail.
 - msp430: Bump to 0.3.0.
 - rp: Bump to 0.3.0, which adds the RP2350 with its two cores, each a Cortex-M33
   or a Hazard3, its memories, its clocks, its GPIOs, its UARTs, its SPIs, its
-  I2Cs, its ADC, its timers, its PWM, its DMA, its PIO blocks and its external
-  flash. The feature `rp2040` has only the RP2040, `rp2350` only the RP2350, and
+  I2Cs, its ADC, its timers, its PWM, its DMA, its PIO blocks, its USB
+  controller and its external flash. The feature `rp2040` has only the RP2040, `rp2350` only the RP2350, and
   `rp` both.
 - lpc: New, at 0.1.0.
 - nrf: New, at 0.1.0.

@@ -2,7 +2,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, Level, Nets};
+use microsim_core::sim::net::{Level, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
@@ -58,9 +58,6 @@ fn transaction_bits(speed: Speed) -> u64 {
 
 /// Be the host, for as long as the controller is in host mode.
 pub(super) async fn run(cx: Cx<Controller>, wires: Wires) {
-    for driver in wires.pull_downs {
-        cx.drive(driver, Drive::PullDown);
-    }
     // The pull-downs act from here on.
     cx.clocks(1).await;
     loop {
@@ -368,6 +365,11 @@ fn ends(cx: Cx<Controller>, due: Transaction, end: End, status: u32) {
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         usb.status_set(status);
+        if let (Some(buffer), End::Received(data)) = (due.buffer(), end)
+            && data.len() < buffer.length()
+        {
+            usb.short_packet();
+        }
         if let Transaction::Poll(_, buffer) = due {
             usb.buffers.host_complete(buffer, end, &mut controller.dpsram);
             return;
@@ -375,19 +377,23 @@ fn ends(cx: Cx<Controller>, due: Transaction, end: End, status: u32) {
         // STOP_TRANS or a write of the registers may have ended it.
         let Some(transfer) = usb.transfer.as_mut() else { return };
         transfer.runs = false;
-        let is_last = match due.buffer() {
-            Some(buffer) => usb.buffers.host_complete(buffer, end, &mut controller.dpsram),
+        let (ends, completes) = match due.buffer() {
+            Some(buffer) => {
+                let ends = usb.buffers.host_complete(buffer, end, &mut controller.dpsram);
+                (ends, buffer.is_last() || end == End::Received(&[]))
+            }
             // "A setup packet is sent when no data in or data out transaction
             // follows" (table 425).
             None => {
                 transfer.setup = false;
-                transfer.is_out.is_none() || end == End::Stalled
+                let ends = transfer.is_out.is_none() || end == End::Stalled;
+                (ends, ends)
             }
         };
-        if is_last && end != End::Stalled {
+        if completes && end != End::Stalled {
             usb.status_set(TRANS_COMPLETE);
         }
-        if is_last || usb.transfer.is_some_and(|transfer| transfer.stops) {
+        if ends || usb.transfer.is_some_and(|transfer| transfer.stops) {
             usb.transfer = None;
         }
     });
@@ -422,7 +428,8 @@ fn again(cx: Cx<Controller>, due: Transaction, status: u32, after: Time) {
             return;
         }
         usb.status_set(status);
-        usb.transfer = usb.transfer.filter(|transfer| !transfer.stops);
+        let stops = status & NAK_REC != 0 && usb.nak_stops();
+        usb.transfer = usb.transfer.filter(|transfer| !transfer.stops && !stops);
         if let Some(transfer) = &mut usb.transfer {
             (transfer.runs, transfer.after) = (false, after);
         }

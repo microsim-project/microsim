@@ -3,10 +3,12 @@
 //! A test takes the [`Kind`] of its chip, and [`on_both`](crate::both::on_both)
 //! makes a test of it for each.
 
+use microsim_core::chip::oscillator::{self, Pins};
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId, Nets, Rails};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, NetId, Nets, Rails};
 use microsim_core::sim::{Sim, Time};
-use microsim_core::{Component, ComponentFault, Fault};
+use microsim_core::units::Capacitance;
+use microsim_core::{Component, ComponentFault, Fault, Finding};
 
 use crate::resets;
 
@@ -191,6 +193,13 @@ macro_rules! with {
 }
 
 impl Chip {
+    /// An RP2040 of the silicon revision `name`, whose cores sleep.
+    #[cfg(feature = "rp2040")]
+    pub(crate) fn rp2040_of_revision(name: &str) -> Chip {
+        let config = crate::tests::config(&Kind::Rp2040.rom(&SLEEP)).revision(name).unwrap();
+        Chip::Rp2040(microsim_arm::mcu::Standalone::new(config).unwrap().into())
+    }
+
     /// An RP2350B as [`Kind::chip_driven`] gives an RP2350A.
     #[cfg(feature = "rp2350")]
     pub(crate) fn rp2350b_driven(pad: &str) -> (Chip, DriverId) {
@@ -213,6 +222,27 @@ impl Chip {
     /// The simulation that the chip is in.
     pub(crate) fn sim(&mut self) -> &mut Sim {
         with!(self, chip => &mut chip.sim)
+    }
+
+    pub(crate) fn rails(&self) -> Rails {
+        with!(self, chip => chip.rails)
+    }
+
+    pub(crate) fn now(&self) -> Time {
+        with!(self, chip => chip.now())
+    }
+
+    /// Put `crystal` on the board as Y1, between XIN and XOUT, with load
+    /// capacitors of 15 pF.
+    pub(crate) fn crystal_add(&mut self, crystal: Crystal) {
+        let [input, output] = ["XIN", "XOUT"].map(|pin| self.pad(pin));
+        let pins = Pins { input, output, ground: self.rails().gnd };
+        let mut y1 = self.sim().component_build("Y1", None);
+        oscillator::crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(15));
+    }
+
+    pub(crate) fn findings(&self) -> &[Finding] {
+        with!(self, chip => chip.sim.findings())
     }
 
     /// Reset the chip by its pin.

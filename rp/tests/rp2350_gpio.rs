@@ -12,7 +12,7 @@ use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
-use microsim_rp::rp2350::{Config, GPIOS, Mcu, Param, QSPI, Standalone, Stop};
+use microsim_rp::rp2350::{Config, GPIOS, Mcu, Param, QSPI, Standalone, Stop, USB};
 
 use crate::rp2350::{CLR, SET, XOR, asm, config, fault, in_peripheral, run, unmodelled, with, x};
 
@@ -540,7 +540,7 @@ fn the_rp2350a_has_no_gpio_30() {
             Err(BuildError::NoSuchPad(pad)) => {
                 assert!(!is_there, "{part} {pin}");
                 let gpios = if part == "RP2350A" { 30 } else { 48 };
-                assert_eq!(pad.pads.len(), 3 + QSPI.len() + gpios);
+                assert_eq!(pad.pads.len(), 3 + USB.len() + QSPI.len() + gpios);
             }
             Err(other) => panic!("{other}"),
         }

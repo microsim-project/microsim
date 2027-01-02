@@ -176,7 +176,9 @@ What changes for users of `microsim-rp`.
   what the core or the DMA writes to it. The OTP can be read, and holds what a
   blank device does. The watchdog resets the chip, and so does a low level on
   the pin RUN. POWMAN has the cause of the last reset, its scratch registers and
-  the boot vector, and the USB controller's RAM holds data. The QMI and the XIP
+  the boot vector. The USB controller is a full-speed device or a host as the
+  RP2040's, without its errata. No host sees it before firmware clears PHY_ISO
+  of MAIN_CTRL, and both lines are pulled down until then. The QMI and the XIP
   cache read a flash on the QSPI bank's pins, as data or as code, and exchange
   bytes with it in direct mode. VOLTAGE_SELECT of both banks selects the input
   thresholds for 1.8 V. TIMER0 and TIMER1 count ticks or the cycles of

@@ -19,6 +19,11 @@ pub(super) const INTERRUPT: u32 = 1 << 31 | 1 << 29 | 3 << 26 | BUFFER;
 pub(super) const DOUBLE: u32 = 1 << 30;
 pub(super) const PER_TWO: u32 = 1 << 28;
 
+/// RX_SHORT_PACKET, which only the RP2350 has.
+pub(super) fn short(kind: Kind) -> u32 {
+    kind.pick(0, RX_SHORT_PACKET)
+}
+
 /// SIE_CTRL between transfers.
 pub(super) const HOST: u32 = PULLDOWN_EN | SOF_EN | KEEP_ALIVE_EN;
 
@@ -51,14 +56,18 @@ pub(super) enum Heard {
 pub(super) type Log = Arc<Mutex<Vec<(Time, Heard)>>>;
 
 /// A host with a device that gives `replies` in turn, long after its reset.
-pub(super) fn hosting(speed: Speed, replies: impl IntoIterator<Item = Reply>) -> (Bench, Log) {
-    let mut bench = Bench::unplugged();
+pub(super) fn hosting(
+    kind: Kind,
+    speed: Speed,
+    replies: impl IntoIterator<Item = Reply>,
+) -> (Bench, Log) {
+    let mut bench = Bench::unplugged(kind);
     bench.set(USB_MUXING, TO_PHY | SOFTCON);
     bench.set(MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN);
     bench.set(SIE_CTRL, HOST);
     let [dp, dm] = bench.pads();
-    let rails = bench.chip.rails;
-    let mut part = bench.chip.sim.component_build("J1", None).on(rails);
+    let rails = bench.chip.rails();
+    let mut part = bench.chip.sim().component_build("J1", None).on(rails);
     let pulls = Electrical { pull_up: 1_500.0, ..Electrical::PLACEHOLDER };
     let pull_up = part.driver_add(if speed == Speed::Full { dp } else { dm }, pulls);
     part.drive(pull_up, Drive::PullUp);
@@ -154,10 +163,9 @@ impl Bench {
 /// the dedicated 8 bytes of space at offset 0x0 of the DPSRAM". Table 425: the
 /// host raises TRANS_COMPLETE if "A setup packet is sent when no data in or
 /// data out transaction follows".
-#[test]
-fn a_setup_sends_the_first_eight_bytes_of_the_dpsram() {
+fn a_setup_sends_the_first_eight_bytes_of_the_dpsram(kind: Kind) {
     for speed in [Speed::Full, Speed::Low] {
-        let (mut bench, log) = hosting(speed, [ACK]);
+        let (mut bench, log) = hosting(kind, speed, [ACK]);
         bench.load(0, &REQUEST);
         bench.start(SEND_SETUP);
         assert_eq!(bench.get(SIE_CTRL), HOST | SEND_SETUP);
@@ -171,9 +179,8 @@ fn a_setup_sends_the_first_eight_bytes_of_the_dpsram() {
 /// Section 4.1.2.9.1: with RECEIVE_TRANS the host will "move to the IN phase
 /// after sending a setup packet". Section 4.1.2.9.2: it sets "FULL, LAST_BUFF
 /// if applicable, DATA_PID, WR_LEN", BUFF_STATUS and TRANS_COMPLETE.
-#[test]
-fn a_setup_is_followed_by_an_in() {
-    let (mut bench, log) = hosting(Speed::Full, [ACK, data_in(DataPid::Data1, b"hello")]);
+fn a_setup_is_followed_by_an_in(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [ACK, data_in(DataPid::Data1, b"hello")]);
     bench.load(0, &REQUEST);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, LAST | DATA1 | AVAILABLE | 64);
@@ -184,15 +191,14 @@ fn a_setup_is_followed_by_an_in() {
     assert_eq!(bench.word(EPX), FULL | LAST | DATA1 | 5);
     assert_eq!(bench.unload(BUFFER, 5), b"hello");
     assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (1, 0));
-    assert_eq!(bench.status(), ACK_REC | TRANS_COMPLETE);
+    assert_eq!(bench.status(), ACK_REC | TRANS_COMPLETE | short(kind));
 }
 
 /// Section 4.1.2.9.3: "AVAILABLE and FULL must be set for the transfer to
 /// start", and in the end "FULL will be set to 0". Bit 0 of BUFF_STATUS is
 /// EPx's for an OUT too: TinyUSB stops at any other (`hw_handle_buff_status`).
-#[test]
-fn an_out_sends_a_full_buffer() {
-    let (mut bench, log) = hosting(Speed::Full, [ACK]);
+fn an_out_sends_a_full_buffer(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [ACK]);
     bench.set(INTE, INT_BUFF_STATUS);
     bench.put(EPX_CTRL, BULK);
     bench.load(BUFFER, b"abc");
@@ -215,8 +221,8 @@ fn an_out_sends_a_full_buffer() {
 /// status can be written back to the BUF1 half", and BUFF_CPU_SHOULD_HANDLE
 /// tells. Erratum RP2040-E4 has that "for a transaction lasting multiple
 /// packets", so the next transfer starts with buffer 0.
-#[test]
-fn every_other_status_of_a_transfer_is_in_the_wrong_half() {
+#[cfg(feature = "rp2040")]
+fn every_other_status_of_a_transfer_is_in_the_wrong_half(kind: Kind) {
     let replies = [
         data_in(DataPid::Data0, &[1; 64]),
         data_in(DataPid::Data1, &[2; 64]),
@@ -224,7 +230,7 @@ fn every_other_status_of_a_transfer_is_in_the_wrong_half() {
         data_in(DataPid::Data1, b"new"),
         data_in(DataPid::Data0, b"."),
     ];
-    let (mut bench, _) = hosting(Speed::Full, replies);
+    let (mut bench, _) = hosting(kind, Speed::Full, replies);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, AVAILABLE | 64);
     bench.start(RECEIVE_DATA);
@@ -261,10 +267,9 @@ fn every_other_status_of_a_transfer_is_in_the_wrong_half() {
 
 /// Section 4.1.2.9.2: in double buffered mode the host "will toggle between
 /// BUF0 and BUF1". Table 416: bit 28 has an interrupt per two buffers.
-#[test]
-fn a_double_buffered_transfer_takes_its_buffers_in_turn() {
+fn a_double_buffered_transfer_takes_its_buffers_in_turn(kind: Kind) {
     let replies = [data_in(DataPid::Data0, &[1; 64]), data_in(DataPid::Data1, b"end")];
-    let (mut bench, _) = hosting(Speed::Full, replies);
+    let (mut bench, _) = hosting(kind, Speed::Full, replies);
     bench.put(EPX_CTRL, BULK & !(1 << 29) | DOUBLE | PER_TWO);
     bench.put(EPX, (LAST | DATA1 | AVAILABLE | 64) << 16 | AVAILABLE | 64);
     bench.start(RECEIVE_DATA);
@@ -276,15 +281,14 @@ fn a_double_buffered_transfer_takes_its_buffers_in_turn() {
     assert_eq!(bench.word(EPX), (FULL | LAST | DATA1 | 3) << 16 | FULL | 64);
     assert_eq!(bench.unload(BUFFER, 64), [1; 64]);
     assert_eq!(bench.unload(BUFFER + 64, 3), b"end");
-    assert_eq!(bench.status(), TRANS_COMPLETE);
+    assert_eq!(bench.status(), TRANS_COMPLETE | short(kind));
 }
 
 /// Section 4.1.2.9.2: with a zero length packet "the host state machine will
 /// stop listening for more data regardless of if the LAST_BUFF flag was set",
 /// and "BUFF_DONE will be set with a data length of 0".
-#[test]
-fn a_packet_without_data_ends_an_in() {
-    let (mut bench, log) = hosting(Speed::Full, [data_in(DataPid::Data0, b"")]);
+fn a_packet_without_data_ends_an_in(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [data_in(DataPid::Data0, b"")]);
     bench.put(EPX_CTRL, BULK & !(1 << 29) | DOUBLE | PER_TWO);
     bench.put(EPX, (DATA1 | AVAILABLE | 64) << 16 | AVAILABLE | 64);
     bench.start(RECEIVE_DATA);
@@ -292,17 +296,16 @@ fn a_packet_without_data_ends_an_in() {
     assert_eq!(heard(&log), [sent(TokenPid::In, None), acked()]);
     assert_eq!(bench.word(EPX) & 0xFFFF, FULL);
     assert_eq!(bench.get(BUFF_STATUS), 1);
-    assert_eq!(bench.status(), TRANS_COMPLETE);
+    assert_eq!(bench.status(), TRANS_COMPLETE | short(kind));
 }
 
 /// Table 418: NAK_POLL "Sets the wait time in microseconds before trying again
 /// if the device replies with a NAK", with a field for each speed (table 432).
 /// Section 4.1.2.9.3: "If NAK received raise SIE_STATUS.NAK_REC and send the
 /// data packet again".
-#[test]
-fn a_nak_has_the_host_try_again_after_a_while() {
+fn a_nak_has_the_host_try_again_after_a_while(kind: Kind) {
     for (speed, poll) in [(Speed::Full, 40 << 16), (Speed::Low, 40)] {
-        let (mut bench, log) = hosting(speed, [NAK, NAK, ACK]);
+        let (mut bench, log) = hosting(kind, speed, [NAK, NAK, ACK]);
         bench.set(NAK_POLL, poll);
         bench.put(EPX_CTRL, BULK);
         bench.load(BUFFER, b"abc");
@@ -327,13 +330,12 @@ fn a_nak_has_the_host_try_again_after_a_while() {
 ///
 /// An IN left 0xe000 in the buffer control register on an RP2040 B1, of
 /// 0x6408, and not STALL.
-#[test]
-fn a_stall_ends_a_transfer() {
+fn a_stall_ends_a_transfer(kind: Kind) {
     let in_control = LAST | DATA1;
     for (flags, control, left) in
         [(SEND_DATA, FULL, 0), (RECEIVE_DATA, in_control, FULL | in_control)]
     {
-        let (mut bench, _) = hosting(Speed::Full, [STALLED]);
+        let (mut bench, _) = hosting(kind, Speed::Full, [STALLED]);
         bench.put(EPX_CTRL, BULK);
         bench.put(EPX, control | AVAILABLE | 3);
         bench.start(flags);
@@ -347,10 +349,9 @@ fn a_stall_ends_a_transfer() {
 
 /// Section 4.1.2.9: RX_TIMEOUT is raised without a reply, to a SETUP, an IN and
 /// an OUT.
-#[test]
-fn a_device_that_does_not_answer_is_a_timeout() {
+fn a_device_that_does_not_answer_is_a_timeout(kind: Kind) {
     for (flags, control) in [(SEND_SETUP, 0), (SEND_DATA, FULL), (RECEIVE_DATA, 0)] {
-        let (mut bench, log) = hosting(Speed::Full, [Reply::Nothing]);
+        let (mut bench, log) = hosting(kind, Speed::Full, [Reply::Nothing]);
         bench.put(EPX_CTRL, BULK);
         bench.put(EPX, control | AVAILABLE | 3);
         bench.start(flags);
@@ -365,10 +366,9 @@ fn a_device_that_does_not_answer_is_a_timeout() {
 /// Section 4.1.2.7.4: "For host interrupt and isochronous packets on EPx, the
 /// buffer full bit will be set on completion even if the transfer was
 /// unsuccessful. The error bits in the SIE_STATUS register can be read".
-#[test]
-fn an_interrupt_or_isochronous_in_without_an_answer_completes_its_buffer() {
+fn an_interrupt_or_isochronous_in_without_an_answer_completes_its_buffer(kind: Kind) {
     for control in [INTERRUPT, ISOCHRONOUS] {
-        let (mut bench, _) = hosting(Speed::Full, [Reply::Nothing]);
+        let (mut bench, _) = hosting(kind, Speed::Full, [Reply::Nothing]);
         bench.put(EPX_CTRL, control);
         bench.put(EPX, LAST | AVAILABLE | 3);
         bench.start(RECEIVE_DATA);
@@ -382,10 +382,9 @@ fn an_interrupt_or_isochronous_in_without_an_answer_completes_its_buffer() {
 /// Section 4.1.2.9.2: "Raise DATA SEQ ERROR if the data packet has wrong DATA
 /// PID". USB 2.0 section 8.6.4: the host acknowledges it, ignores its data and
 /// tries again.
-#[test]
-fn data_with_the_wrong_pid_is_a_sequence_error() {
+fn data_with_the_wrong_pid_is_a_sequence_error(kind: Kind) {
     let replies = [data_in(DataPid::Data1, b"old"), data_in(DataPid::Data0, b"new")];
-    let (mut bench, log) = hosting(Speed::Full, replies);
+    let (mut bench, log) = hosting(kind, Speed::Full, replies);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, LAST | AVAILABLE | 64);
     bench.start(RECEIVE_DATA);
@@ -393,17 +392,16 @@ fn data_with_the_wrong_pid_is_a_sequence_error() {
     let token = || sent(TokenPid::In, None);
     assert_eq!(heard(&log), [token(), acked(), token(), acked()]);
     assert_eq!(bench.unload(BUFFER, 3), b"new");
-    assert_eq!(bench.status(), DATA_SEQ_ERROR | TRANS_COMPLETE);
+    assert_eq!(bench.status(), DATA_SEQ_ERROR | TRANS_COMPLETE | short(kind));
 }
 
 /// Table 425: CRC_ERROR is "Raised by the Serial RX engine". USB 2.0 section
 /// 8.4.6.2: data with an error gets no answer.
-#[test]
-fn an_in_with_a_crc_error_is_not_acknowledged() {
+fn an_in_with_a_crc_error_is_not_acknowledged(kind: Kind) {
     let mut wrong = data(DataPid::Data0, b"abc");
     wrong[1] ^= 1;
-    let (mut bench, log) = hosting(Speed::Full, [Reply::Bytes(wrong)]);
-    bench.chip.sim.allow(FindingKind::Protocol);
+    let (mut bench, log) = hosting(kind, Speed::Full, [Reply::Bytes(wrong)]);
+    bench.chip.sim().allow(FindingKind::Protocol);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, LAST | AVAILABLE | 64);
     bench.start(RECEIVE_DATA);
@@ -415,10 +413,9 @@ fn an_in_with_a_crc_error_is_not_acknowledged() {
 
 /// Section 4.1.2.9.3: "If the endpoint type is Isochronous then there is no ACK
 /// phase". Section 4.1.2.7: its buffers have up to 1023 bytes.
-#[test]
-fn isochronous_transfers_have_no_handshakes() {
+fn isochronous_transfers_have_no_handshakes(kind: Kind) {
     let long: Vec<u8> = (0..700).map(|n| (n % 251) as u8).collect();
-    let (mut bench, log) = hosting(Speed::Full, [Reply::Nothing]);
+    let (mut bench, log) = hosting(kind, Speed::Full, [Reply::Nothing]);
     bench.put(EPX_CTRL, ISOCHRONOUS);
     bench.load(BUFFER, &long);
     bench.put(EPX, FULL | LAST | AVAILABLE | 700);
@@ -428,7 +425,7 @@ fn isochronous_transfers_have_no_handshakes() {
     assert_eq!(bench.word(EPX), LAST | 700);
     assert_eq!(bench.status(), TRANS_COMPLETE);
 
-    let (mut bench, log) = hosting(Speed::Full, [Reply::Data(DataPid::Data0, long.clone())]);
+    let (mut bench, log) = hosting(kind, Speed::Full, [Reply::Data(DataPid::Data0, long.clone())]);
     bench.put(EPX_CTRL, ISOCHRONOUS);
     // Whatever the PID (section 4.1.2.8.3).
     bench.put(EPX, LAST | DATA1 | AVAILABLE | 1023);
@@ -436,14 +433,13 @@ fn isochronous_transfers_have_no_handshakes() {
     bench.wait(Time::from_us(1_500));
     assert_eq!(heard(&log), [sent(TokenPid::In, None), Heard::Handshake(None)]);
     assert_eq!(bench.unload(BUFFER, 700), long);
-    assert_eq!(bench.status(), TRANS_COMPLETE);
+    assert_eq!(bench.status(), TRANS_COMPLETE | short(kind));
 }
 
 /// Section 4.1.2.9: "For longer Isochronous packet the software is responsible
 /// for preventing a collision".
-#[test]
-fn an_isochronous_transfer_over_the_start_of_a_frame_is_undefined() {
-    let (mut bench, _) = hosting(Speed::Full, [Reply::Nothing]);
+fn an_isochronous_transfer_over_the_start_of_a_frame_is_undefined(kind: Kind) {
+    let (mut bench, _) = hosting(kind, Speed::Full, [Reply::Nothing]);
     bench.put(EPX_CTRL, ISOCHRONOUS);
     bench.put(EPX, FULL | LAST | AVAILABLE | 1000);
     bench.wait(Time::from_us(300));
@@ -455,9 +451,8 @@ fn an_isochronous_transfer_over_the_start_of_a_frame_is_undefined() {
 /// Section 4.1.2.9: SOF_SYNC "is used to delay the transaction until after the
 /// next SOF", and "only applies to the first packet". "The Host controller
 /// prevents a transaction of 64bytes from clashing with the SOF packets."
-#[test]
-fn a_transaction_can_wait_for_a_frame_and_never_clashes_with_one() {
-    let (mut bench, log) = hosting(Speed::Full, [NAK, ACK]);
+fn a_transaction_can_wait_for_a_frame_and_never_clashes_with_one(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [NAK, ACK]);
     bench.set(NAK_POLL, 1 << 16);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, FULL | LAST | AVAILABLE | 64);
@@ -469,7 +464,7 @@ fn a_transaction_can_wait_for_a_frame_and_never_clashes_with_one() {
     assert_eq!(kinds(&log), [true, false, false]);
 
     // A long run of transactions keeps each frame on time.
-    let (mut bench, log) = hosting(Speed::Full, vec![NAK; 200]);
+    let (mut bench, log) = hosting(kind, Speed::Full, vec![NAK; 200]);
     bench.set(NAK_POLL, 0);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, FULL | LAST | AVAILABLE | 64);
@@ -488,9 +483,8 @@ fn a_transaction_can_wait_for_a_frame_and_never_clashes_with_one() {
 }
 
 /// Section 4.1.2.9: STOP_TRANS will "Stop the current transfer".
-#[test]
-fn stop_trans_ends_a_transfer() {
-    let (mut bench, log) = hosting(Speed::Full, [NAK, ACK]);
+fn stop_trans_ends_a_transfer(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [NAK, ACK]);
     bench.set(NAK_POLL, 100 << 16);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, FULL | LAST | AVAILABLE | 3);
@@ -514,12 +508,11 @@ fn stop_trans_ends_a_transfer() {
 /// The warning in section 4.1.2.9: START_TRANS "should be set separately to the
 /// rest of the data in the SIE_CTRL register", after "at least two clk_usb
 /// cycles", which are 41.7 ns.
-#[test]
-fn a_start_less_than_two_cycles_after_the_rest_is_a_finding() {
+fn a_start_less_than_two_cycles_after_the_rest_is_a_finding(kind: Kind) {
     // Without a wait, the two writes are one. A cycle of clk_sys is 16 ns.
     for (wait, findings) in [(0, 1), (32, 1), (48, 0)] {
-        let (mut bench, _) = hosting(Speed::Full, [ACK]);
-        bench.chip.sim.allow(FindingKind::SetupTime);
+        let (mut bench, _) = hosting(kind, Speed::Full, [ACK]);
+        bench.chip.sim().allow(FindingKind::SetupTime);
         if wait != 0 {
             bench.set(SIE_CTRL, HOST | SEND_SETUP);
             bench.wait(Time::from_ns(wait));
@@ -531,10 +524,9 @@ fn a_start_less_than_two_cycles_after_the_rest_is_a_finding() {
 
 /// Section 4.1.2.7.1: the controller may see an AVAILABLE before what is
 /// written with it. In host mode it looks for one from START_TRANS on.
-#[test]
-fn an_available_with_the_rest_is_a_finding_while_a_transfer_goes_on() {
-    let (mut bench, _) = hosting(Speed::Full, [ACK]);
-    bench.chip.sim.allow(FindingKind::SetupTime);
+fn an_available_with_the_rest_is_a_finding_while_a_transfer_goes_on(kind: Kind) {
+    let (mut bench, _) = hosting(kind, Speed::Full, [ACK]);
+    bench.chip.sim().allow(FindingKind::SetupTime);
     bench.put(EPX_CTRL, BULK);
     bench.put(EPX, FULL | AVAILABLE | 3);
     bench.put(EPX, 0);
@@ -545,15 +537,14 @@ fn an_available_with_the_rest_is_a_finding_while_a_transfer_goes_on() {
 }
 
 /// The datasheet does not say what these do, or the module lists them.
-#[test]
-fn a_start_that_makes_no_sense_is_refused() {
-    let mut bench = Bench::unplugged();
+fn a_start_that_makes_no_sense_is_refused(kind: Kind) {
+    let mut bench = Bench::unplugged(kind);
     bench.set(USB_MUXING, TO_PHY | SOFTCON);
     bench.set(MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN);
     bench.set(SIE_CTRL, HOST);
     let error = bench.refused(SIE_CTRL, HOST | SEND_SETUP | START_TRANS);
     assert!(error.contains("START_TRANS without a USB device"), "{error}");
-    let (mut bench, _) = hosting(Speed::Full, []);
+    let (mut bench, _) = hosting(kind, Speed::Full, []);
     for (flags, what) in [
         (START_TRANS, "START_TRANS without anything to send or receive"),
         (START_TRANS | SEND_DATA | RECEIVE_DATA, "with both SEND_DATA and RECEIVE_DATA"),
@@ -571,10 +562,35 @@ fn a_start_that_makes_no_sense_is_refused() {
 }
 
 /// Table 416: bit 31 is "Endpoint Enable".
-#[test]
-fn a_transfer_without_an_enabled_endpoint_is_not_modelled() {
-    let (mut bench, _) = hosting(Speed::Full, []);
+fn a_transfer_without_an_enabled_endpoint_is_not_modelled(kind: Kind) {
+    let (mut bench, _) = hosting(kind, Speed::Full, []);
     bench.start(SEND_DATA);
     let error = bench.try_wait(Time::from_us(1)).unwrap_err();
     assert!(error.contains("without ENABLE"), "{error}");
 }
+
+on_both!(
+    both: [
+        a_setup_sends_the_first_eight_bytes_of_the_dpsram,
+        a_setup_is_followed_by_an_in,
+        an_out_sends_a_full_buffer,
+        a_double_buffered_transfer_takes_its_buffers_in_turn,
+        a_packet_without_data_ends_an_in,
+        a_nak_has_the_host_try_again_after_a_while,
+        a_stall_ends_a_transfer,
+        a_device_that_does_not_answer_is_a_timeout,
+        an_interrupt_or_isochronous_in_without_an_answer_completes_its_buffer,
+        data_with_the_wrong_pid_is_a_sequence_error,
+        an_in_with_a_crc_error_is_not_acknowledged,
+        isochronous_transfers_have_no_handshakes,
+        an_isochronous_transfer_over_the_start_of_a_frame_is_undefined,
+        a_transaction_can_wait_for_a_frame_and_never_clashes_with_one,
+        stop_trans_ends_a_transfer,
+        a_start_less_than_two_cycles_after_the_rest_is_a_finding,
+        an_available_with_the_rest_is_a_finding_while_a_transfer_goes_on,
+        a_start_that_makes_no_sense_is_refused,
+        a_transfer_without_an_enabled_endpoint_is_not_modelled,
+    ],
+    rp2040: [every_other_status_of_a_transfer_is_in_the_wrong_half],
+    rp2350: [],
+);

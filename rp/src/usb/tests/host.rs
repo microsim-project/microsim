@@ -42,8 +42,8 @@ impl Device {
 
 impl Bench {
     /// An RP2040 set up as TinyUSB's `hcd_init` does, without a device.
-    fn hosting() -> Bench {
-        let mut bench = Bench::unplugged();
+    fn hosting(kind: Kind) -> Bench {
+        let mut bench = Bench::unplugged(kind);
         bench.set(USB_MUXING, TO_PHY | SOFTCON);
         bench.set(MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN);
         bench.set(SIE_CTRL, HOST);
@@ -54,8 +54,8 @@ impl Bench {
     /// Attach a device that only listens.
     fn plug(&mut self, speed: Speed) -> Device {
         let [dp, dm] = self.pads();
-        let rails = self.chip.rails;
-        let mut part = self.chip.sim.component_build("J1", None).on(rails);
+        let rails = self.chip.rails();
+        let mut part = self.chip.sim().component_build("J1", None).on(rails);
         let pulls = Electrical { pull_up: 1_500.0, ..Electrical::PLACEHOLDER };
         let pull_up = part.driver_add(if speed == Speed::Full { dp } else { dm }, pulls);
         part.drive(pull_up, Drive::PullUp);
@@ -81,7 +81,7 @@ impl Bench {
 
     fn unplug(&mut self, device: &Device) {
         device.is_plugged.store(false, Ordering::Relaxed);
-        self.chip.sim.drive(device.pull_up, Drive::HighZ);
+        self.chip.sim().drive(device.pull_up, Drive::HighZ);
     }
 
     fn speed(&mut self) -> u32 {
@@ -95,10 +95,9 @@ impl Bench {
 /// a write (`hcd_port_speed_get`).
 ///
 /// An RP2040 B1 had the speed about 3 µs after the reset that follows.
-#[test]
-fn a_device_that_attaches_or_detaches_changes_the_speed() {
+fn a_device_that_attaches_or_detaches_changes_the_speed(kind: Kind) {
     for (speed, code) in [(Speed::Low, 0b01), (Speed::Full, 0b10)] {
-        let mut bench = Bench::hosting();
+        let mut bench = Bench::hosting(kind);
         bench.set(INTE, INT_HOST_CONN_DIS);
         assert_eq!(bench.speed(), 0);
         assert!(!bench.interrupted());
@@ -126,9 +125,8 @@ fn a_device_that_attaches_or_detaches_changes_the_speed() {
 
 /// USB 2.0 section 7.1.7.3: a line has to be high "for more than TDCNN", 2.5 µs
 /// (table 7-13), and both low for more than TDDIS, 2 to 2.5 µs.
-#[test]
-fn a_bouncing_contact_is_no_device() {
-    let mut bench = Bench::hosting();
+fn a_bouncing_contact_is_no_device(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Full);
     bench.wait(Time::from_us(2));
     bench.unplug(&device);
@@ -140,15 +138,14 @@ fn a_bouncing_contact_is_no_device() {
     bench.get(SOF_RD);
     bench.unplug(&device);
     bench.wait(Time::from_us(1));
-    bench.chip.sim.drive(device.pull_up, Drive::PullUp);
+    bench.chip.sim().drive(device.pull_up, Drive::PullUp);
     bench.wait(Time::from_us(5));
     assert_eq!((bench.speed(), bench.get(INTR)), (0b10, 0));
 }
 
 /// A device that goes while the host resets the bus is found gone after that.
-#[test]
-fn a_device_may_detach_during_a_reset() {
-    let mut bench = Bench::hosting();
+fn a_device_may_detach_during_a_reset(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Full);
     bench.wait(Time::from_ms(120));
     bench.unplug(&device);
@@ -168,9 +165,8 @@ fn a_device_may_detach_during_a_reset() {
 ///
 /// On an RP2040 B1 SOF_RD had the number of SOF_WR at once, and the next frame
 /// the one after it.
-#[test]
-fn the_host_starts_a_frame_each_millisecond() {
-    let mut bench = Bench::hosting();
+fn the_host_starts_a_frame_each_millisecond(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     // The numbers have 11 bits.
     bench.set(SOF_WR, 0x7FD);
     assert_eq!(bench.get(SOF_RD), 0x7FD);
@@ -192,9 +188,8 @@ fn the_host_starts_a_frame_each_millisecond() {
 
 /// Section 4.1.2.9: "In Low Speed mode, an EOP (end of packet) is sent", with
 /// KEEP_ALIVE_EN, "to keep the device from suspending".
-#[test]
-fn a_keep_alive_holds_a_low_speed_device_awake() {
-    let mut bench = Bench::hosting();
+fn a_keep_alive_holds_a_low_speed_device_awake(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Low);
     bench.wait(Time::from_ms(160));
     // It hears nothing before the host resets it.
@@ -211,9 +206,8 @@ fn a_keep_alive_holds_a_low_speed_device_awake() {
 /// The datasheet does not say that the host resets a device that attaches, nor
 /// for how long. An RP2040 B1 did so 100 ms after it found a keyboard, for 50
 /// ms, and for the same time with RESET_BUS. SPEED was 0 meanwhile.
-#[test]
-fn the_host_resets_a_device_as_it_attaches_and_on_request() {
-    let mut bench = Bench::hosting();
+fn the_host_resets_a_device_as_it_attaches_and_on_request(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Full);
     let lines = |bench: &mut Bench| bench.get(SIE_STATUS) >> 2 & 3;
     bench.wait(Time::from_us(99_990));
@@ -242,9 +236,8 @@ fn the_host_resets_a_device_as_it_attaches_and_on_request() {
 /// Table 425: SUSPENDED is "Valid for device and host. Host and device will go
 /// into suspend if neither Keep Alive / SOF frames are enabled". On an RP2040
 /// B1 SPEED was 0 from then on.
-#[test]
-fn a_bus_without_frames_suspends() {
-    let mut bench = Bench::hosting();
+fn a_bus_without_frames_suspends(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Full);
     bench.wait(Time::from_ms(152));
     bench.set(SIE_CTRL + CLEAR, SOF_EN);
@@ -255,7 +248,7 @@ fn a_bus_without_frames_suspends() {
     bench.set(SIE_STATUS, SUSPENDED);
     assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, 0);
     // A frame does not wake the device as USB 2.0 section 7.1.7.7 has it.
-    bench.chip.sim.allow(FindingKind::Protocol);
+    bench.chip.sim().allow(FindingKind::Protocol);
     bench.set(SIE_CTRL + SET, SOF_EN);
     bench.wait(Time::from_ms(2));
     assert_eq!(bench.findings(FindingKind::Protocol), 1);
@@ -268,9 +261,8 @@ fn a_bus_without_frames_suspends() {
 /// resume after suspend.", but an RP2040 B1 resumed the bus with it as a host.
 /// The lines were in the K state for 20 ms. SUSPENDED was clear from the start
 /// of that, and SPEED came back after it.
-#[test]
-fn the_host_resumes_a_suspended_bus_on_request() {
-    let mut bench = Bench::hosting();
+fn the_host_resumes_a_suspended_bus_on_request(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let device = bench.plug(Speed::Full);
     bench.wait(Time::from_ms(152));
     let error = bench.refused(SIE_CTRL, HOST | WAKE);
@@ -295,20 +287,19 @@ fn the_host_resumes_a_suspended_bus_on_request() {
 /// Table 425: RESUME is "Host: Device has initiated a remote resume". Table
 /// 439: HOST_RESUME is "raised when a device wakes up the host", and "Cleared
 /// by writing to SIE_STATUS.RESUME".
-#[test]
-fn a_remote_wakeup_sets_resume() {
-    let mut bench = Bench::hosting();
+fn a_remote_wakeup_sets_resume(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     bench.plug(Speed::Full);
     bench.wait(Time::from_ms(152));
     bench.set(SIE_CTRL + CLEAR, SOF_EN);
     bench.wait(Time::from_ms(7));
     let [dp, dm] = bench.pads();
-    let rails = bench.chip.rails;
-    let mut part = bench.chip.sim.component_build("J2", None).on(rails);
+    let rails = bench.chip.rails();
+    let mut part = bench.chip.sim().component_build("J2", None).on(rails);
     let mut bus = Transceiver::new(&mut part, Pins { dp, dm }, Role::Device, "the same device");
     part.spawn(async move |_| bus.resume_send(Time::from_ms(2)).await);
     // The host does not drive the resume on, which the device finds.
-    bench.chip.sim.allow(FindingKind::Protocol);
+    bench.chip.sim().allow(FindingKind::Protocol);
     bench.wait(Time::from_us(5));
     assert_eq!(bench.get(SIE_STATUS) & RESUME, RESUME);
     assert_eq!(bench.get(INTR) & (HOST_RESUME | 1 << 15), HOST_RESUME);
@@ -318,37 +309,42 @@ fn a_remote_wakeup_sets_resume() {
 
 /// Table 425: LINE_STATE is the "USB bus line state", here of a bus that the
 /// host pulls down (table 424, PULLDOWN_EN), and of one with a device.
-#[test]
-fn the_host_pulls_both_lines_down() {
-    let mut bench = Bench::hosting();
+fn the_host_pulls_both_lines_down(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
     let pads = bench.pads();
-    let levels = |bench: &Bench| pads.map(|net| bench.chip.sim.nets().level(net));
+    let levels = |bench: &Bench| pads.map(|net| bench.chip.nets().level(net));
     assert_eq!(levels(&bench), [Level::Low; 2]);
     assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 0);
     bench.plug(Speed::Full);
     bench.wait(Time::from_us(1));
     assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 0b01);
-    let mut bench = Bench::hosting();
+    let mut bench = Bench::hosting(kind);
     bench.set(SIE_CTRL, 0);
     bench.wait(Time::from_us(1));
     assert_eq!(levels(&bench), [Level::Floating; 2]);
 }
 
 /// The module lists these. A host needs what a device does, but for VBUS.
-#[test]
-fn a_host_has_to_be_set_up_before_it_is_on_the_bus() {
-    let mut bench = Bench::unplugged();
+fn a_host_has_to_be_set_up_before_it_is_on_the_bus(kind: Kind) {
+    let mut bench = Bench::unplugged(kind);
     bench.set(MAIN_CTRL, HOST_NDEVICE);
+    // The RP2350's pull-downs are on after reset, which makes it no host.
+    let disabled = kind.pick("a USB host with the controller disabled", "");
     for (offset, value, what) in [
         (SIE_CTRL, PULLUP_EN, "the pull-up of a USB device (PULLUP_EN) in host mode"),
         (SIE_CTRL, SOF_EN, "a USB host without its pull-downs (PULLDOWN_EN)"),
-        (SIE_CTRL, PULLDOWN_EN, "a USB host with the controller disabled"),
+        (SIE_CTRL, PULLDOWN_EN, disabled),
         (MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN, ""),
-        (SIE_CTRL, PULLDOWN_EN, "a USB host with USB_MUXING other than TO_PHY and SOFTCON"),
+        (
+            SIE_CTRL,
+            PULLDOWN_EN | SOF_EN,
+            "a USB host with USB_MUXING other than TO_PHY and SOFTCON",
+        ),
         (USB_MUXING, TO_PHY | SOFTCON, ""),
         (SIE_CTRL, PULLDOWN_EN | TRANSCEIVER_PD, "a USB host with its transceiver powered down"),
         (SIE_CTRL, PULLDOWN_EN, ""),
         (SIE_CTRL, PULLDOWN_EN | RESET_BUS, "a reset of the bus (RESET_BUS) without a USB device"),
+        (SIE_CTRL, PULLDOWN_EN | SOF_EN, ""),
         (MAIN_CTRL, CONTROLLER_EN, "a bit of SIE_CTRL for host mode while"),
     ] {
         if what.is_empty() {
@@ -358,20 +354,38 @@ fn a_host_has_to_be_set_up_before_it_is_on_the_bus() {
             assert!(error.contains(what), "{error}");
         }
     }
-    let error = bench.chip.write(CLK_USB_CTRL, Size::Word, 0).unwrap_err().to_string();
+    let error = bench.chip.write(clocks(kind).usb_ctrl, Size::Word, 0).unwrap_err().to_string();
     assert!(error.contains("a change of clk_usb"), "{error}");
 }
 
 /// Erratum RP2040-E16 lists HOST_SOF among the signals that are not "correctly
 /// registered when clk_sys is equal to or slower than clk_usb".
-#[test]
-fn a_frame_with_a_system_clock_too_slow_for_usb_is_a_finding() {
-    let mut bench = Bench::hosting();
-    bench.chip.sim.allow(FindingKind::Erratum);
-    bench.chip.write(CLK_SYS_CTRL, Size::Word, 0).unwrap();
+fn a_frame_with_a_system_clock_too_slow_for_usb_is_a_finding(kind: Kind) {
+    let mut bench = Bench::hosting(kind);
+    bench.chip.sim().allow(FindingKind::Erratum);
+    bench.chip.write(clocks(kind).sys_ctrl, Size::Word, 0).unwrap();
     bench.plug(Speed::Full);
     bench.wait(Time::from_ms(150));
     assert_eq!(bench.findings(FindingKind::Erratum), 0);
     bench.wait(Time::from_ms(2));
     assert_eq!(bench.findings(FindingKind::Erratum), 1);
 }
+
+on_both!(
+    both: [
+        a_device_that_attaches_or_detaches_changes_the_speed,
+        a_bouncing_contact_is_no_device,
+        a_device_may_detach_during_a_reset,
+        the_host_starts_a_frame_each_millisecond,
+        a_keep_alive_holds_a_low_speed_device_awake,
+        the_host_resets_a_device_as_it_attaches_and_on_request,
+        a_bus_without_frames_suspends,
+        the_host_resumes_a_suspended_bus_on_request,
+        a_remote_wakeup_sets_resume,
+        the_host_pulls_both_lines_down,
+        a_host_has_to_be_set_up_before_it_is_on_the_bus,
+        a_frame_with_a_system_clock_too_slow_for_usb_is_a_finding,
+    ],
+    rp2040: [],
+    rp2350: [],
+);

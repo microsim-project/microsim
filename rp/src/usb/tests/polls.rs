@@ -52,9 +52,8 @@ fn polls(log: &Log) -> Vec<usize> {
 /// BUFF_STATUS is set, for an IN "bit 2" (TinyUSB's `hw_handle_buff_status`).
 ///
 /// On an RP2040 B1 neither NAK_REC nor TRANS_COMPLETE was set.
-#[test]
-fn an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data() {
-    let (mut bench, log) = hosting(Speed::Full, [NAK, NAK, data_in(DataPid::Data1, b"key")]);
+fn an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [NAK, NAK, data_in(DataPid::Data1, b"key")]);
     bench.set(INTE, INT_BUFF_STATUS);
     bench.poll(1, 0, 0, LAST | DATA1 | AVAILABLE | 8);
     bench.wait(Time::from_ms(2));
@@ -76,14 +75,13 @@ fn an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data() {
 /// Table 416: the interval is "Specified in ms - 1. For example: a value of 9
 /// would poll the endpoint every 10 ms", and "Only applicable for interrupt
 /// endpoints".
-#[test]
-fn an_interrupt_endpoint_is_polled_at_its_interval() {
-    let (mut bench, log) = hosting(Speed::Full, vec![NAK; 2]);
+fn an_interrupt_endpoint_is_polled_at_its_interval(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, vec![NAK; 2]);
     bench.poll(1, 9 << INTERVAL_SHIFT, 0, LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(12));
     assert_eq!(polls(&log), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
 
-    let (mut bench, log) = hosting(Speed::Full, vec![NAK; 3]);
+    let (mut bench, log) = hosting(kind, Speed::Full, vec![NAK; 3]);
     bench.poll(1, 0, 0, LAST | AVAILABLE | 8);
     let bulk = POLLED & !(1 << 26) | 9 << INTERVAL_SHIFT | buffer(1);
     bench.put(8, bulk);
@@ -93,9 +91,8 @@ fn an_interrupt_endpoint_is_polled_at_its_interval() {
 
 /// Table 420: INTEP_DIR is "In=0, Out=1". TinyUSB: "IEP1 OUT is bit 3" of
 /// BUFF_STATUS.
-#[test]
-fn an_interrupt_endpoint_can_be_an_out() {
-    let (mut bench, log) = hosting(Speed::Full, [NAK, ACK]);
+fn an_interrupt_endpoint_can_be_an_out(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [NAK, ACK]);
     bench.load(buffer(3), b"led");
     bench.poll(3, 0, OUT, FULL | LAST | AVAILABLE | 3);
     bench.wait(Time::from_ms(3));
@@ -106,10 +103,9 @@ fn an_interrupt_endpoint_can_be_an_out() {
 }
 
 /// Section 4.1.2.9.4: "The controller loops from 1 to 15".
-#[test]
-fn the_interrupt_endpoints_have_their_turn_in_order() {
+fn the_interrupt_endpoints_have_their_turn_in_order(kind: Kind) {
     let replies = [1, 2, 15].map(|slot| data_in(DataPid::Data0, &[slot]));
-    let (mut bench, log) = hosting(Speed::Full, replies);
+    let (mut bench, log) = hosting(kind, Speed::Full, replies);
     for slot in [15, 2, 1] {
         bench.poll(slot, 0, 0, LAST | AVAILABLE | 8);
     }
@@ -124,9 +120,8 @@ fn the_interrupt_endpoints_have_their_turn_in_order() {
 /// Section 4.1.2.9: "The Host controller prevents a transaction of 64bytes from
 /// clashing with the SOF packets." At low speed 15 transactions take longer
 /// than a frame, which starts with a keep-alive.
-#[test]
-fn the_interrupt_endpoints_that_a_frame_has_no_time_for_are_next_in_the_next() {
-    let (mut bench, log) = hosting(Speed::Low, vec![ACK; 15]);
+fn the_interrupt_endpoints_that_a_frame_has_no_time_for_are_next_in_the_next(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Low, vec![ACK; 15]);
     for slot in 1..=15 {
         bench.load(buffer(slot), &[slot as u8; 8]);
         bench.poll(slot, 0, OUT, FULL | LAST | AVAILABLE | 8);
@@ -146,9 +141,8 @@ fn the_interrupt_endpoints_that_a_frame_has_no_time_for_are_next_in_the_next() {
 
 /// The model's choice: the endpoints have their turns also while firmware's own
 /// transfer waits for its device.
-#[test]
-fn interrupt_endpoints_are_polled_between_the_transactions_of_a_transfer() {
-    let (mut bench, log) = hosting(Speed::Full, vec![NAK; 40]);
+fn interrupt_endpoints_are_polled_between_the_transactions_of_a_transfer(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, vec![NAK; 40]);
     bench.set(NAK_POLL, 200 << 16);
     bench.put(0x100, BULK);
     bench.put(0x80, FULL | LAST | AVAILABLE | 3);
@@ -165,10 +159,10 @@ fn interrupt_endpoints_are_polled_between_the_transactions_of_a_transfer() {
 
 /// Erratum RP2040-E3: "the controller doesn't reset the buffer selector to
 /// zero", so "the interrupt transfer can potentially raise the buffer done flag
-/// with BUF1 selected instead of BUF0".
-#[test]
-fn an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer() {
-    let (mut bench, _) = hosting(Speed::Full, [ACK, data_in(DataPid::Data0, b"key")]);
+/// with BUF1 selected instead of BUF0". The RP2350 fixes it (section 12.7.2.1
+/// of its datasheet).
+fn an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer(kind: Kind) {
+    let (mut bench, _) = hosting(kind, Speed::Full, [ACK, data_in(DataPid::Data0, b"key")]);
     bench.put(0x100, BULK);
     bench.put(0x80, FULL | LAST | AVAILABLE | 3);
     bench.start(SEND_DATA);
@@ -176,7 +170,8 @@ fn an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer() {
     bench.set(BUFF_STATUS, 1);
     bench.poll(1, 0, 0, LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(1));
-    assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (1 << 2, 1 << 2));
+    let wrong = kind.pick(1 << 2, 0);
+    assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (1 << 2, wrong));
     assert_eq!(bench.word(control(1)), FULL | LAST | 3);
 }
 
@@ -185,9 +180,8 @@ fn an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer() {
 /// "at the next period".
 ///
 /// On an RP2040 B1 a poll without an answer did not set RX_TIMEOUT.
-#[test]
-fn a_poll_without_an_answer_is_tried_again_and_a_stall_ends_it() {
-    let (mut bench, log) = hosting(Speed::Full, [Reply::Nothing, STALLED]);
+fn a_poll_without_an_answer_is_tried_again_and_a_stall_ends_it(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [Reply::Nothing, STALLED]);
     bench.poll(1, 0, 0, LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(1));
     assert_eq!(bench.status(), 0);
@@ -199,9 +193,8 @@ fn a_poll_without_an_answer_is_tried_again_and_a_stall_ends_it() {
 }
 
 /// Section 4.1.2.9.4: "poll any interrupt endpoint with the EP_ACTIVE bit set".
-#[test]
-fn an_interrupt_endpoint_that_is_not_active_is_not_polled() {
-    let (mut bench, log) = hosting(Speed::Full, [NAK]);
+fn an_interrupt_endpoint_that_is_not_active_is_not_polled(kind: Kind) {
+    let (mut bench, log) = hosting(kind, Speed::Full, [NAK]);
     bench.poll(1, 0, 0, LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(1));
     bench.set(INT_EP_CTRL + CLEAR, 1 << 1);
@@ -211,10 +204,9 @@ fn an_interrupt_endpoint_that_is_not_active_is_not_polled() {
 
 /// Section 4.1.2.7.1: the controller may see an AVAILABLE before what is
 /// written with it, of an endpoint that it polls.
-#[test]
-fn an_available_with_the_rest_is_a_finding_for_an_active_endpoint() {
-    let (mut bench, _) = hosting(Speed::Full, vec![NAK; 2]);
-    bench.chip.sim.allow(FindingKind::SetupTime);
+fn an_available_with_the_rest_is_a_finding_for_an_active_endpoint(kind: Kind) {
+    let (mut bench, _) = hosting(kind, Speed::Full, vec![NAK; 2]);
+    bench.chip.sim().allow(FindingKind::SetupTime);
     for (active, findings) in [(0, 0), (1 << 2, 1)] {
         bench.set(INT_EP_CTRL, active);
         bench.put(control(2), LAST | AVAILABLE | 8);
@@ -222,3 +214,20 @@ fn an_available_with_the_rest_is_a_finding_for_an_active_endpoint() {
         bench.put(control(2), 0);
     }
 }
+
+on_both!(
+    both: [
+        an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data,
+        an_interrupt_endpoint_is_polled_at_its_interval,
+        an_interrupt_endpoint_can_be_an_out,
+        the_interrupt_endpoints_have_their_turn_in_order,
+        the_interrupt_endpoints_that_a_frame_has_no_time_for_are_next_in_the_next,
+        interrupt_endpoints_are_polled_between_the_transactions_of_a_transfer,
+        an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer,
+        a_poll_without_an_answer_is_tried_again_and_a_stall_ends_it,
+        an_interrupt_endpoint_that_is_not_active_is_not_polled,
+        an_available_with_the_rest_is_a_finding_for_an_active_endpoint,
+    ],
+    rp2040: [],
+    rp2350: [],
+);

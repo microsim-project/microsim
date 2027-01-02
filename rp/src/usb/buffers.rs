@@ -11,7 +11,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
 use microsim_proto::usb::packet::DataPid;
 
-use super::{EP0_DOUBLE_BUF, EP0_INT_1BUF, EP0_INT_2BUF, EP0_INT_NAK, EP0_INT_STALL};
+use super::{EP0_DOUBLE_BUF, EP0_INT_1BUF, EP0_INT_2BUF, EP0_INT_NAK, EP0_INT_STALL, Variant};
 
 // The endpoint control register (table 416).
 const ENABLE: u32 = 1 << 31;
@@ -234,6 +234,16 @@ impl Buffer {
         self.endpoint.is_out
     }
 
+    /// The number of its endpoint, which is 0 for EPx.
+    pub fn endpoint(&self) -> u8 {
+        self.endpoint.number
+    }
+
+    /// Whether it is the last of a transfer, by LAST_BUFF.
+    pub fn is_last(&self) -> bool {
+        self.half & LAST != 0
+    }
+
     pub fn pid(&self) -> DataPid {
         if self.half & DATA1 != 0 { DataPid::Data1 } else { DataPid::Data0 }
     }
@@ -260,6 +270,9 @@ pub(super) struct Buffers {
     pub abort_done: u32,
     /// The chip has erratum RP2040-E2.
     pub aborts_stick: bool,
+    /// It has none of the RP2040's errata, and ends a transfer of the host at a
+    /// short packet.
+    is_rp2350: bool,
     /// A token to an aborted endpoint has come, by which "the USB device
     /// controller will reply with NAKs forever on all endpoints".
     pub stuck: bool,
@@ -284,9 +297,10 @@ pub(super) struct Buffers {
 }
 
 impl Buffers {
-    /// The state after reset, of a chip that has erratum RP2040-E2 or not.
-    pub fn new(aborts_stick: bool) -> Buffers {
-        Buffers { aborts_stick, ..Buffers::default() }
+    /// The state after reset.
+    pub fn new(variant: &Variant) -> Buffers {
+        let (aborts_stick, is_rp2350) = (variant.is_b1, variant.is_rp2350);
+        Buffers { aborts_stick, is_rp2350, ..Buffers::default() }
     }
 
     /// BUFF_STATUS.
@@ -511,6 +525,10 @@ impl Buffers {
     /// flip the selector. But "the controller doesn't reset the buffer selector
     /// to zero", so that BUFF_CPU_SHOULD_HANDLE can name buffer 1 (erratum
     /// RP2040-E3).
+    ///
+    /// The RP2350 has neither. Its host ends the transfer with a short packet:
+    /// "the current transfer will be stopped early" (RP2350 datasheet, table
+    /// 1313).
     pub fn host_complete(&mut self, buffer: Buffer, end: End, dpsram: &mut [u8]) -> bool {
         let Buffer { endpoint, select, control, half, at } = buffer;
         let mut status = half & (LAST | DATA1);
@@ -539,22 +557,36 @@ impl Buffers {
         // "EPX is bit 0 & 1", and an OUT sets bit 0 too, as TinyUSB has it. An
         // interrupt endpoint has a bit for each direction.
         let endpoint = Endpoint { is_out: endpoint.is_out && !is_epx, ..endpoint };
-        self.host_select ^= is_epx;
+        self.host_select ^= is_epx && (!self.is_rp2350 || control & DOUBLE_BUFFERED != 0);
         // "The device can send a zero length packet to the host to indicate
         // that it has no more data", which "BUFF_DONE" tells.
-        let is_empty = end == End::Received(&[]);
-        let is_second = status_select == 1 || is_empty;
+        let stops = match end {
+            End::Received(data) if self.is_rp2350 => data.len() < buffer.length(),
+            end => end == End::Received(&[]),
+        };
+        let is_second = status_select == 1 || stops;
         let tells = control & INT_1BUF != 0 || control & INT_2BUF != 0 && is_second;
         if tells && !self.completed.contains(&(endpoint, selected)) {
             self.completed.push((endpoint, selected));
         }
-        half & LAST != 0 || is_empty
+        half & LAST != 0 || stops
     }
 
     /// The transaction with `buffer` is over: the status phase of section
     /// 4.1.2.8.2. An OUT has brought `received`. Returns whether it was the
     /// last buffer of the transfer.
-    pub fn complete(&mut self, buffer: Buffer, received: Option<&[u8]>, dpsram: &mut [u8]) -> bool {
+    ///
+    /// If it `stops` at a short packet, "the buffer select will not be
+    /// toggled", which is "to prevent any further transactions on that endpoint
+    /// until the user has reset the buffer control registers" (RP2350
+    /// datasheet, table 1313).
+    pub fn complete(
+        &mut self,
+        buffer: Buffer,
+        received: Option<&[u8]>,
+        stops: bool,
+        dpsram: &mut [u8],
+    ) -> bool {
         let Buffer { endpoint, select, control, half, at } = buffer;
         // "length, pid, and last_buff are set. Everything else is written to
         // zero."
@@ -570,7 +602,7 @@ impl Buffers {
         // upper 2 bytes for buffer 1" (section 4.1.2.7.1).
         let register = endpoint.buffer_control() + 2 * select;
         dpsram[register..register + 2].copy_from_slice(&status.to_le_bytes());
-        if control & DOUBLE_BUFFERED != 0 {
+        if control & DOUBLE_BUFFERED != 0 && !stops {
             self.select ^= endpoint.bit();
         }
         let tells = control & INT_1BUF != 0 || control & INT_2BUF != 0 && select == 1;

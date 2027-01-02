@@ -710,7 +710,8 @@ fn usb_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the USB controller's description has one interrupt")
     };
-    let block = Usb::new(cx.sim, cx.usb, interrupt, cx.chip_version);
+    let variant = if cx.chip_version == 1 { &usb::RP2040_B1 } else { &usb::RP2040_B2 };
+    let block = Usb::new(cx.sim, cx.usb, interrupt, variant);
     let usb = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let (start, size) = cx.dpsram;
     let usb = Async::new(Controller::new(usb, start), usb::run);
@@ -782,7 +783,7 @@ fn model(kind: &str) -> Option<Model> {
         "rtc" => model(rtc::REGISTERS, rtc_add),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, sysinfo_add),
-        "usbctrl_regs" => model(usb::REGISTERS, usb_add),
+        "usbctrl_regs" => model(usb::RP2040_B2.registers, usb_add),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, chip_reset_add),
         "watchdog" => model(watchdog::RP2040.registers, watchdog_add),
