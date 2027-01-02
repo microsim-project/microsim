@@ -16,6 +16,8 @@ struct Rows {
     instructions: Option<(u32, i64)>,
     data: Option<u32>,
     free: i64,
+    /// See [`WaitStates::keeps_address`].
+    keeps: bool,
 }
 
 impl Rows {
@@ -38,7 +40,8 @@ impl WaitStates for Rows {
         {
             return ready.max(at + 1);
         }
-        self.free = earliest.max(self.free) + 1 + self.wait_states;
+        let from = if self.keeps { at } else { earliest };
+        self.free = from.max(self.free) + 1 + self.wait_states;
         self.instructions = Some((addr >> 4, self.free));
         self.free
     }
@@ -49,6 +52,10 @@ impl WaitStates for Rows {
         }
         self.free = at.max(self.free) + 1 + self.wait_states;
         DataRead { arrives: self.free, delays_fetch: 0 }
+    }
+
+    fn keeps_address(&self) -> bool {
+        self.keeps
     }
 
     fn misses(&self, addr: u32) -> bool {
@@ -67,10 +74,15 @@ const BODY: u32 = CODE + 2 * BEFORE.len() as u32;
 /// The cycles of the program `body` at 0, 1, 2 and 3 wait states, after
 /// `setup`.
 fn measure(body: &[u16], setup: impl Fn(&mut M4)) -> [u32; 4] {
+    measure_on(false, body, setup)
+}
+
+/// The same, on a flash that keeps an address if `keeps`.
+fn measure_on(keeps: bool, body: &[u16], setup: impl Fn(&mut M4)) -> [u32; 4] {
     let program = [&BEFORE[..], body, &AFTER].concat();
     [0, 1, 2, 3].map(|wait_states| {
         let all = cycles(&program, |m| {
-            m.mem.wait_states(Rows::new(wait_states));
+            m.mem.wait_states(Rows { keeps, ..Rows::new(wait_states) });
             m.cpu.r[12] = SHCSR;
             setup(m);
         });
@@ -121,6 +133,27 @@ fn branches_wait_for_their_targets() {
     assert_eq!(measure(&load, target(8)), [5, 5, 6, 7]);
     assert_eq!(measure(&pop, target(4)), [5, 5, 5, 5]);
     assert_eq!(measure(&isb, |_| {}), [3, 3, 4, 5]);
+}
+
+/// A flash that keeps an address reads the next row before a branch's target,
+/// and the target of a branch that is not taken.
+///
+/// These cycles are the model's. The rules come from an nRF52840-QIAA-D, whose
+/// cycles the tests of `microsim-nrf` have.
+#[test]
+fn an_address_that_is_kept_delays_branches() {
+    let taken = code(thumb_asm!(
+        cpu = "cortex-m4",
+        ".rept 7\n nop\n .endr\n b 1f\n .rept 20\n nop\n .endr\n 1:"
+    ));
+    let untaken = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "cmp r5, r5\n bne 1f\n .rept 4\n movw r5, #1\n .endr\n .rept 8\n nop\n .endr\n 1:"
+    ));
+    assert_eq!(measure_on(false, &taken, |_| {}), [9, 10, 11, 14]);
+    assert_eq!(measure_on(true, &taken, |_| {}), [9, 10, 12, 15]);
+    assert_eq!(measure_on(false, &untaken, |_| {}), [14, 16, 18, 20]);
+    assert_eq!(measure_on(true, &untaken, |_| {}), [14, 17, 21, 25]);
 }
 
 /// IT folds onto the instruction before it only if it has come in time.

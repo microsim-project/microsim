@@ -17,6 +17,12 @@
 //!   until it executes.
 //! - A conditional branch that is not taken takes one of the unit's cycles, and
 //!   two if its target would have to be read from the flash.
+//! - Where the memory keeps an address ([`WaitStates::keeps_address`]), a
+//!   branch does not take back the fetch of the next word if the unit had space
+//!   for it a cycle before, and while the last one came. The target follows it.
+//!   An untaken conditional branch has its target fetched too, but not after
+//!   such a word, unless on the system bus. CBZ and CBNZ ask for theirs as they
+//!   execute. These rules are fitted to 792 programs on an nRF52840-QIAA-D.
 //! - A load or store pipelines with a load only if it had come by the time the
 //!   load executed.
 //!
@@ -41,6 +47,9 @@ const DEPTH: u32 = 3;
 /// The words whose cycles are kept: those that the unit holds, and those that
 /// the instruction being executed is in.
 const KEPT: usize = 8;
+
+/// The first address that the core fetches from over the system bus.
+const SYSTEM_BUS: u32 = 0x2000_0000;
 
 /// How far ahead of the first instruction the core asks for its word, where
 /// that is not in the cycles of the branch: so that it has it, and the next, in
@@ -87,6 +96,8 @@ pub(super) struct FetchUnit {
     ahead: u32,
     /// The cycle from which it can be asked for, as the last one has come.
     free: i64,
+    /// The cycle in which the last one was asked for.
+    asked: i64,
     /// When the words came and left, by their addresses.
     came: [i64; KEPT],
     left: [i64; KEPT],
@@ -135,25 +146,46 @@ impl FetchUnit {
         self.first = word;
         self.held = word;
         self.free = waits.fetch(word, at, earliest);
+        self.asked = at;
         self.came[slot(word)] = self.free;
         self.ahead = word.wrapping_add(4);
     }
 
-    /// The cycle in which the next word can be asked for. `None` if the unit
-    /// is full until an instruction that has not executed yet.
-    fn room(&self) -> Option<i64> {
+    /// The cycle from which there is space for the next word. `None` if the
+    /// unit is full until an instruction that has not executed yet.
+    fn space(&self) -> Option<i64> {
         let oldest = self.ahead.wrapping_sub(4 * DEPTH);
         if self.ahead.wrapping_sub(self.first) < 4 * DEPTH {
-            return Some(self.free);
+            return Some(i64::MIN);
         }
-        (oldest < self.held).then(|| self.free.max(self.left[slot(oldest)]))
+        (oldest < self.held).then(|| self.left[slot(oldest)])
+    }
+
+    /// The cycle in which the next word can be asked for. `None` as for
+    /// [`FetchUnit::space`].
+    fn room(&self) -> Option<i64> {
+        self.space().map(|from| from.max(self.free))
     }
 
     /// Ask for the next word in cycle `at`.
     fn ask(&mut self, at: i64, waits: &mut dyn WaitStates) {
         self.free = waits.fetch(self.ahead, at, at);
+        self.asked = at;
         self.came[slot(self.ahead)] = self.free;
         self.ahead = self.ahead.wrapping_add(4);
+    }
+
+    /// Ask for the word whose address is on the bus by cycle `at`, if there is
+    /// one, where the memory keeps that: see [`WaitStates::keeps_address`].
+    fn ask_kept(&mut self, at: i64, waits: &mut dyn WaitStates) -> bool {
+        if self.free < at || !waits.keeps_address() {
+            return false;
+        }
+        let kept = self.space().is_some_and(|from| from.max(self.asked + 1) < at);
+        if kept {
+            self.ask(self.free, waits);
+        }
+        kept
     }
 
     /// Ask for what the unit does before cycle `until`.
@@ -244,6 +276,7 @@ impl FetchUnit {
             Asked::At(at) => at,
         };
         self.run_until(at, waits);
+        self.ask_kept(at, waits);
         let at = at.max(self.free);
         let earliest = match asked {
             Asked::DecodeConditional => at.max(self.decoded + 1),
@@ -255,7 +288,13 @@ impl FetchUnit {
     /// The instruction is a conditional branch to `target` that was not taken.
     pub fn branch_not_taken(&mut self, target: u32, waits: &mut dyn WaitStates) {
         self.run_until(self.decoded, waits);
-        if self.free <= self.decoded {
+        if waits.keeps_address() {
+            let kept = self.ask_kept(self.decoded, waits);
+            if !kept || self.decoded < self.free && target >= SYSTEM_BUS {
+                self.asked = self.free.max(self.decoded);
+                self.free = waits.fetch(target & !3, self.asked, self.asked);
+            }
+        } else if self.free <= self.decoded {
             self.free = self.decoded + 1 + i64::from(waits.misses(target));
         }
     }
@@ -271,6 +310,7 @@ impl FetchUnit {
     pub fn skip(&mut self, cycles: i64) {
         for cycle in self.came.iter_mut().chain(&mut self.left).chain([
             &mut self.free,
+            &mut self.asked,
             &mut self.fetched,
             &mut self.decoded,
             &mut self.executed,

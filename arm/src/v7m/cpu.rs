@@ -1559,6 +1559,7 @@ impl Cpu {
         let waits = bus.wait_states().expect("the bus has wait states");
         if self.refilled {
             let asked = match target {
+                Some(_) if waits.keeps_address() && op >> 12 == 0b1011 => Asked::At(at),
                 Some(_) => Asked::DecodeConditional,
                 None if pipeline::is_immediate_branch(op, op2) => Asked::Decode,
                 None => Asked::At(refill),

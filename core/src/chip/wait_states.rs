@@ -20,11 +20,20 @@ pub trait WaitStates: Send {
 
     /// The core asks for the instruction word at `addr` in cycle `at`: the
     /// cycle in which it has it, `at + 1` or later. If the memory has to be
-    /// read for it, that does not start before `earliest`.
+    /// read for it, that does not start before `earliest`, unless it
+    /// [keeps the address](WaitStates::keeps_address).
     fn fetch(&mut self, addr: u32, at: i64, earliest: i64) -> i64;
 
     /// The core reads data at `addr` in cycle `at`.
     fn read(&mut self, addr: u32, at: i64) -> DataRead;
+
+    /// Whether the memory takes the address of a fetch as it reads for the one
+    /// before, so that the core cannot take it back for a branch. If not, the
+    /// core does not fetch the target of a conditional branch before that
+    /// executes.
+    fn keeps_address(&self) -> bool {
+        false
+    }
 
     /// Whether the memory would have to be read for an instruction at `addr`.
     fn misses(&self, addr: u32) -> bool;
