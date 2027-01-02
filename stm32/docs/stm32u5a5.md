@@ -29,7 +29,7 @@ with a fault. The other peripherals lack what they do on the
 [STM32U585](stm32u585.md#not-modelled). It has an OTG_HS in place of the OTG_FS,
 for which these are faults:
 
-- **OTG_HS**: its DMA, high speed as a host, split transactions, SRP, link power
-  management, battery charging detection, and gating its clocks.
+- **OTG_HS**: high speed as a host, the thresholds of its DMA, split transactions,
+  SRP, link power management, battery charging detection, and gating its clocks.
 
 <!-- hardware: STM32U5A5 -->

@@ -124,7 +124,7 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
         Transceiver::connect(cx, phy.connection.without_high_speed().with_speed(speed), Role::Host);
     loop {
         let written = cx.written();
-        let now = Context::now(&cx);
+        let (now, requested) = (Context::now(&cx), cx.regs(|regs| regs.host.requested));
         match act(cx, |regs, _| regs.host_next(now, speed)) {
             Next::Reset => {
                 host_check(cx);
@@ -159,10 +159,12 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
                 });
             }
             Next::Wait(until) => {
-                // `wakes` changes this without a write.
-                let resumes =
-                    becomes(cx, |regs: &Regs| regs.host.port.resumes && regs.is_clocked());
-                host::next_wait(cx, written, until, resumes).await;
+                // `wakes` and the DMA change these without a write.
+                let goes_on = becomes(cx, |regs: &Regs| {
+                    let resumes = regs.host.port.resumes && regs.is_clocked();
+                    resumes || regs.host.requested != requested
+                });
+                host::next_wait(cx, written, until, goes_on).await;
             }
         }
     }

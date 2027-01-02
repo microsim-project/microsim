@@ -59,7 +59,8 @@ What changes for users of `microsim-stm32`.
   itself or with ADC1 in a dual mode: simultaneous, interleaved or with
   alternate triggers, and with ADC12_CDR for the DMA. The OTG_HS is a device at
   high or full speed, or a host of a full-speed or low-speed one, with its PHY,
-  supply and clocks. Its DMA and split transactions are a fault.
+  supply, clocks and DMA. Split transactions and the thresholds of the DMA are a
+  fault.
 - STM32U575 and STM32U585: a comparator or an OPAMP with ANASWVDD clear or
   BOOSTEN set is no finding any more, as only the STM32U535 and STM32U545 have
   that erratum. It is one with VDDA below 2.4 V and both clear.

@@ -12,10 +12,10 @@ use microsim_proto::usb::Speed;
 
 use super::fifo::{self, Entry, Status, Transmit, words};
 use super::registers::{
-    CMOD, DISCINT, FDMOD, FHMOD, FORCEHOSTPD, HCINT, HPRTINT, IPXFR, NPTXFE, PHYLPC, PTXFE,
+    CMOD, DISCINT, DMAEN, FDMOD, FHMOD, FORCEHOSTPD, HCINT, HPRTINT, IPXFR, NPTXFE, PHYLPC, PTXFE,
     PTXFELVL, RXFLVL, SOF, STPPCLK, TXFELVL, WKUPINT, known_check, reg,
 };
-use super::{Regs, Variant, hs, undefined, unmodelled};
+use super::{Regs, Variant, undefined, unmodelled};
 use crate::full_speed::CLOCK_HZ;
 use crate::gate::{self, Hold};
 
@@ -84,9 +84,10 @@ pub const BBERR: u32 = 1 << 8;
 pub const FRMOR: u32 = 1 << 9;
 pub const DTERR: u32 = 1 << 10;
 const HCINT_BITS: u32 = XFRC | CHH | STALL | NAK | ACK | TXERR | BBERR | FRMOR | DTERR;
-/// NYET and AHBERR of the OTG_HS, section 73.14.33, which are never set without
-/// its DMA and high speed.
-const HS_HCINT_BITS: u32 = 1 << 6 | 1 << 2;
+/// Of the OTG_HS, section 73.14.33: with its DMA.
+pub const AHBERR: u32 = 1 << 2;
+/// NYET and AHBERR of the OTG_HS. The first is never set without high speed.
+const HS_HCINT_BITS: u32 = 1 << 6 | AHBERR;
 
 // OTG_HCTSIZx, section 72.15.31.
 const DOPNG: u32 = 1 << 31;
@@ -181,8 +182,9 @@ pub struct Channel {
     is_over: bool,
     /// OTG_HCTSIZx has been written since the last OUT transfer.
     is_sized: bool,
-    /// OTG_HCSPLTx of the OTG_HS, without SPLITEN.
+    /// OTG_HCSPLTx and OTG_HCDMAx of the OTG_HS, the former without SPLITEN.
     split: u32,
+    pub dma: u32,
 }
 
 impl Channel {
@@ -207,13 +209,18 @@ impl Channel {
         self.config & MPSIZ
     }
 
+    /// Whether it still has something to ask for.
+    fn goes_on(&self) -> bool {
+        self.is_enabled && !self.is_over && !self.is_halting
+    }
+
     /// The address and the endpoint of its device.
     fn target(&self) -> (u8, u8) {
         ((self.config >> DAD_SHIFT & 0x7F) as u8, (self.config >> EPNUM_SHIFT & 0xF) as u8)
     }
 
     /// End its transfer, with a last `flag`.
-    fn end(&mut self, flag: u32) {
+    pub(super) fn end(&mut self, flag: u32) {
         self.flags |= flag;
         self.is_over = true;
     }
@@ -280,6 +287,8 @@ pub struct Host {
     pub port: Port,
     channels: Vec<Channel>,
     queues: [Queue; 2],
+    /// How many requests there have been.
+    requested: u64,
     /// The request on the bus, and its queue.
     busy: Option<(usize, Request)>,
     /// FRNUM, and when the frame ends.
@@ -301,6 +310,7 @@ impl Host {
             port: Port::default(),
             channels: vec![Channel::default(); variant.channels],
             queues: Default::default(),
+            requested: 0,
             busy: None,
             frame: LAST_FRAME,
             frame_end: None,
@@ -326,6 +336,11 @@ impl Host {
     /// Whether nothing is in its FIFOs.
     pub fn is_empty(&self) -> bool {
         self.queues.iter().enumerate().all(|(n, queue)| queue.words(self.busy_in(n)) == 0)
+    }
+
+    /// Whether a channel is enabled, or something is in its FIFOs.
+    pub fn is_transferring(&self) -> bool {
+        self.channels.iter().any(|channel| channel.is_enabled) || !self.is_empty()
     }
 
     /// Whether the port is in use and its clock has to run.
@@ -541,11 +556,15 @@ impl Regs {
         let odd = host.frame % 2 == 1;
         let queue = &mut host.queues[PERIODIC];
         let is_late = |request: &Request| request.odd == odd && request.work != Work::Halt;
-        for request in queue.requests.iter().filter(|request| is_late(request)) {
-            host.channels[request.channel].end(FRMOR);
-            self.gintsts |= IPXFR;
-        }
+        let late: Vec<_> =
+            queue.requests.iter().filter(|request| is_late(request)).cloned().collect();
         queue.requests.retain(|request| !is_late(request));
+        for Request { channel, .. } in late {
+            self.host.channels[channel].end(FRMOR);
+            self.gintsts |= IPXFR;
+            self.channel_over(channel);
+        }
+        let host = &mut self.host;
         host.frame = if host.frame == LAST_FRAME { 0 } else { host.frame + 1 };
         let (end, interval) = (host.frame_end, host.interval(phy_hz));
         host.frame_end = end.map(|end| end + interval);
@@ -561,11 +580,15 @@ impl Regs {
         let (queue, odd) = (channel.queue(), channel.config & ODDFRM != 0);
         // Section 72.16.4: "The application must ensure that at least one free
         // space is available".
-        if self.host.slots(queue) == 0 {
+        // With the DMA "the application does not need to check for space", and
+        // the halt waits for it.
+        let waits = self.has_dma() && work == Work::Halt;
+        if self.host.slots(queue) == 0 && !waits {
             return undefined("a request to the OTG with its request queue full");
         }
         let request = Request { channel: n, work, odd, posted: cx.time() };
         self.host.queues[queue].requests.push_back(request);
+        self.host.requested += 1;
         Ok(())
     }
 
@@ -605,7 +628,23 @@ impl Regs {
     /// The transaction on the bus is over.
     fn request_end(&mut self, outcome: Outcome) {
         let Some((queue, request)) = self.host.busy.take() else { return };
-        let n = request.channel;
+        let (n, has_dma) = (request.channel, self.has_dma());
+        // Section 73.15.5, "NAK and NYET handling with internal DMA": "the core
+        // takes care of rewinding the buffer pointers and re-initializing the
+        // Channel". The model keeps what it has fetched. The others have a turn
+        // before it is sent again.
+        let channel = &mut self.host.channels[n];
+        if has_dma && outcome == Outcome::Nak && !channel.is_in() && queue == NON_PERIODIC {
+            channel.flags |= NAK;
+            let requests = &mut self.host.queues[queue].requests;
+            if channel.is_enabled && !channel.is_halting {
+                let (mut own, others): (Vec<_>, Vec<_>) =
+                    requests.drain(..).partition(|request| request.channel == n);
+                own.insert(0, request);
+                requests.extend(others.into_iter().chain(own));
+            }
+            return;
+        }
         let channel = &mut self.host.channels[n];
         match outcome {
             Outcome::Sent { is_acknowledged } => {
@@ -617,11 +656,15 @@ impl Regs {
                 }
                 if channel.packets == 0 {
                     channel.end(XFRC);
-                    channel.is_enabled &= channel.is_halting;
+                    channel.is_enabled &= channel.is_halting || has_dma;
                 }
             }
             Outcome::Received { pid, .. } if pid != channel.pid && !channel.is_isochronous() => {
+                channel.is_over |= has_dma;
                 self.receive.push(Entry::of(Status::ToggleError, n));
+                if has_dma {
+                    return;
+                }
             }
             Outcome::Received { pid, data } => {
                 let is_short = (data.len() as u32) < channel.most();
@@ -636,7 +679,12 @@ impl Regs {
                     channel.is_over = true;
                     self.receive.push(Entry::of(Status::DataDone, n));
                 }
+                if has_dma {
+                    return;
+                }
             }
+            Outcome::Nak if channel.is_in() && has_dma && queue == PERIODIC => channel.end(NAK),
+            Outcome::Failed if channel.is_in() && has_dma => channel.end(TXERR),
             // An IN is asked for again with a new request.
             Outcome::Nak if channel.is_in() => channel.flags |= NAK,
             Outcome::Failed if channel.is_in() => channel.flags |= TXERR,
@@ -648,7 +696,69 @@ impl Regs {
         if channel.is_over {
             let is_others = |request: &Request| request.channel != n || request.work == Work::Halt;
             self.host.queues[queue].requests.retain(is_others);
+            self.channel_over(n);
         }
+    }
+
+    /// With the DMA a channel whose transfer is over halts by itself, which is
+    /// at once for an OUT, and for an IN after what it has received.
+    pub(super) fn channel_over(&mut self, n: usize) {
+        let channel = &mut self.host.channels[n];
+        if self.gahbcfg & DMAEN == 0 || !channel.is_enabled || channel.is_halting {
+            return;
+        }
+        if channel.is_in() {
+            channel.is_halting = true;
+            self.receive.push(Entry::of(Status::Halted, n));
+        } else {
+            channel.halted();
+            self.channel_clear(n);
+        }
+    }
+
+    /// The channel for which the DMA has to ask for a transaction that needs no
+    /// data from the memory: an IN, or an OUT that is empty.
+    pub(super) fn request_due(&self) -> Option<usize> {
+        let host = &self.host;
+        let is_due = |&n: &usize| {
+            let channel = &host.channels[n];
+            let queue = channel.queue();
+            let is_own = |request: &Request| request.channel == n;
+            let is_asked = host.queues[queue].requests.iter().any(is_own)
+                || host.busy_in(queue).is_some_and(is_own);
+            let needs_no_data = channel.is_in() || channel.bytes == 0;
+            channel.goes_on() && needs_no_data && !is_asked && host.slots(queue) > 0
+        };
+        (0..host.channels.len()).filter(|_| host.port.is_enabled).find(is_due)
+    }
+
+    /// Ask for it.
+    pub(super) fn request_post(&mut self, n: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let work = if self.host.channels[n].is_in() { Work::In } else { Work::Out(Vec::new()) };
+        self.post(n, work, cx)
+    }
+
+    /// The bytes of the next packet of OUT channel `n` that the DMA can fetch.
+    pub(super) fn host_packet_due(&self, n: usize) -> Option<u32> {
+        let (host, channel) = (&self.host, &self.host.channels[n]);
+        let (queue, size) = (channel.queue(), channel.most().min(channel.bytes));
+        let wants = host.port.is_enabled && channel.goes_on() && !channel.is_in() && size > 0;
+        let fits = host.slots(queue) > 0 && self.fifo_free(queue) >= words(size as usize);
+        (wants && fits).then_some(size)
+    }
+
+    /// Whether the DMA goes on with the packet of channel `n` that it is
+    /// fetching.
+    pub(super) fn host_goes_on(&self, n: usize) -> bool {
+        self.host.port.is_enabled && self.host.channels[n].goes_on()
+    }
+
+    pub(super) fn channels_count(&self) -> usize {
+        self.host.channels.len()
+    }
+
+    pub(super) fn channel_mut(&mut self, n: usize) -> &mut Channel {
+        &mut self.host.channels[n]
     }
 
     /// The device still sends at the end of the frame: section 72.16.4,
@@ -677,17 +787,27 @@ impl Regs {
 
     /// Do what reading a status word of host mode does.
     pub(super) fn host_status_popped(&mut self, entry: &Entry) {
+        let has_dma = self.has_dma();
         let channel = &mut self.host.channels[entry.endpoint];
         match entry.status {
             Status::DataDone => {
                 channel.flags |= XFRC;
+                if has_dma && !channel.is_halting {
+                    channel.halted();
+                    return;
+                }
                 // Section 72.16.4 has firmware disable a channel of the
                 // periodic ones only with packets left.
                 if channel.queue() == PERIODIC && channel.packets == 0 {
                     channel.is_enabled &= channel.is_halting;
                 }
             }
-            Status::ToggleError => channel.flags |= DTERR,
+            Status::ToggleError => {
+                channel.flags |= DTERR;
+                if has_dma && !channel.is_halting {
+                    channel.halted();
+                }
+            }
             Status::Halted => channel.halted(),
             _ => {}
         }
@@ -807,6 +927,9 @@ impl Regs {
         let queue = channel.queue();
         let other = self.fifo_config(1 - queue);
         let config = self.fifo_config(queue);
+        if self.has_dma() && config >> 16 < words(channel.most().min(channel.bytes) as usize) {
+            return undefined("a transmit FIFO of the OTG_HS too small for a packet, with its DMA");
+        }
         fifo::transmit_check(config, &self.receive, self.variant.words, [other].into_iter())
     }
 
@@ -856,7 +979,7 @@ impl Regs {
                     HCINTMSK => channel.mask,
                     HCTSIZ => channel.pid << 29 | channel.packets << 19 | channel.bytes,
                     HCSPLT => channel.split,
-                    HCDMA => 0,
+                    HCDMA => channel.dma,
                     _ => return Err(self.names.no_model(offset)),
                 }
             }
@@ -1019,7 +1142,7 @@ impl Regs {
                 known_check(value, SPLIT, "a reserved bit of OTG_HCSPLTx")?;
                 channel.split = value;
             }
-            HCDMA if is_hs && value != 0 => return unmodelled(hs::DMA),
+            HCDMA if is_hs => channel.dma = value,
             HCSPLT | HCDMA => {}
             _ => return Err(self.names.no_model(offset)),
         }
@@ -1078,6 +1201,11 @@ impl Regs {
         } else if channel.is_over || !channel.is_in() {
             return Ok(());
         }
+        if self.has_dma() {
+            // It asks for what the transfer needs by itself.
+            self.dma_fetch_drop(n);
+            return Ok(());
+        }
         if !self.host.port.is_enabled {
             // Its device has gone, and firmware is yet to hear of it.
             return Ok(());
@@ -1124,6 +1252,9 @@ impl Regs {
             }
             if !channel.is_in() && channel.packets > 1 {
                 return unmodelled("more than one packet in a periodic OUT of the OTG");
+            }
+            if self.has_dma() && channel.packets > 1 {
+                return unmodelled("more than one packet in a periodic IN with the OTG_HS's DMA");
             }
         }
         match self.host.port.speed {

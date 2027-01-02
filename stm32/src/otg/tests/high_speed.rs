@@ -20,11 +20,11 @@ const ENUMSPD: u32 = 0b11 << 1;
 
 /// The words of the FIFOs that [`ready`] sets up: two packets to receive, and
 /// for endpoint 1 what a microframe has at most.
-const RECEIVES: u32 = 400;
-const TRANSMITS: u32 = 400;
+pub const RECEIVES: u32 = 400;
+pub const TRANSMITS: u32 = 400;
 
 /// The bit that has a transfer go in the microframe `number`.
-fn parity(number: u32) -> u32 {
+pub fn parity(number: u32) -> u32 {
     if number.is_multiple_of(2) { SET_EVEN } else { SET_ODD }
 }
 
@@ -41,7 +41,7 @@ fn attached(dspd: u32, is_host_high: bool) -> Bench {
 }
 
 /// A device at high speed, with its FIFOs.
-fn ready() -> Bench {
+pub fn ready() -> Bench {
     let mut b = attached(HIGH, true);
     b.host_reset();
     b.set(reg::GRXFSIZ, RECEIVES).set(reg::DIEPTXF0, 64 << 16 | RECEIVES);
@@ -50,12 +50,12 @@ fn ready() -> Bench {
     b
 }
 
-fn bulk() -> Pipe {
+pub fn bulk() -> Pipe {
     Pipe { max_packet: MOST, ..Pipe::new(0, 1) }
 }
 
 /// An endpoint for up to three packets of 1024 bytes in a microframe.
-fn isochronous() -> Pipe {
+pub fn isochronous() -> Pipe {
     Pipe { max_packet: 1024, transactions: 3, ..Pipe::new(0, 1) }
 }
 
@@ -63,14 +63,14 @@ impl Bench {
     /// Activate endpoint 1 in both directions with `kind` and packets of `most`
     /// bytes.
     #[track_caller]
-    fn both_open(&mut self, kind: u32, most: usize) {
+    pub fn both_open(&mut self, kind: u32, most: usize) {
         let control = kind | SET_EVEN | USBAEP | most as u32;
         self.set(ins(1, 0), control | 1 << 22).set(outs(1, 0), control);
     }
 
     /// Have OUT endpoint 1 take `packets` packets of `most` bytes.
     #[track_caller]
-    fn out_take(&mut self, packets: u32, most: usize) -> &mut Bench {
+    pub fn out_take(&mut self, packets: u32, most: usize) -> &mut Bench {
         self.set(outs(1, reg::TSIZ), size(packets, packets * most as u32));
         self.add(outs(1, 0), EPENA | CNAK)
     }
@@ -81,7 +81,7 @@ impl Bench {
     }
 
     /// Wait for the next SOF, and return FNSOF.
-    fn microframe(&mut self) -> u32 {
+    pub fn microframe(&mut self) -> u32 {
         self.set(reg::GINTSTS, SOF);
         while self.read(reg::GINTSTS) & SOF == 0 {
             self.pass(US(5));

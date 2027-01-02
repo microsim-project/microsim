@@ -131,7 +131,11 @@ fn the_registers_of_the_core_are_those_that_tinyusb_lists() {
 fn registers_keep_the_fields_of_the_otg_hs() {
     let mut b = new();
     for (offset, value) in [
-        (reg::GAHBCFG, 0b0111 << 1 | GINTMSK),
+        (reg::GAHBCFG, DMAEN | 0b0111 << 1 | GINTMSK),
+        (ins(0, reg::DMA), 0x2000_0000),
+        (ins(8, reg::DMA), 0x2000_0004),
+        (outs(0, reg::DMA), 0x2000_0008),
+        (outs(8, reg::DMA), 0xFFFF_FFFC),
         (reg::GUSBCFG, FDMOD | TURNAROUND | PHYLPC),
         (reg::DCFG, RSVD_DCFG | 0b10 << 24 | FULL),
         (reg::DIEPMSK, 1 << 8 | 1 << 2),
@@ -145,14 +149,11 @@ fn registers_keep_the_fields_of_the_otg_hs() {
     assert_eq!(b.set(reg::DAINTMSK, u32::MAX).read(reg::DAINTMSK), 0x01FF_01FF);
 }
 
-/// The registers of the DMA keep 0, which firmware writes for no threshold.
+/// Those that are not modelled take 0, which firmware writes.
 #[test]
 fn what_is_not_modelled_is_a_fault_by_name() {
     for (offset, value, why) in [
-        (reg::GAHBCFG, 1 << 5, "the DMA of the OTG_HS"),
-        (reg::DTHRCTL, 1, "the DMA of the OTG_HS"),
-        (ins(8, reg::DMA), 0x2000_0000, "the DMA of the OTG_HS"),
-        (outs(0, reg::DMA), 0x2000_0000, "the DMA of the OTG_HS"),
+        (reg::DTHRCTL, 1, "the thresholds of the DMA"),
         (reg::PCGCCTL1, 1, "the clock gating of the OTG_HS"),
         (reg::GUSBCFG, 1 << 22, "SRP"),
         (reg::GUSBCFG, PHYSEL, "a reserved bit of OTG_GUSBCFG"),
@@ -168,7 +169,7 @@ fn what_is_not_modelled_is_a_fault_by_name() {
         assert!(refused.contains(why), "{offset:#x} {value:#x}: {refused}");
     }
     let mut b = new();
-    for offset in [reg::DTHRCTL, ins(8, reg::DMA), outs(8, reg::DMA), reg::PCGCCTL1] {
+    for offset in [reg::DTHRCTL, reg::PCGCCTL1] {
         assert_eq!(b.set(offset, 0).read(offset), 0, "{offset:#x}");
     }
     // The chip has none of these, which the OTG_FS has.

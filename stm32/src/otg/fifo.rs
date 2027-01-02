@@ -150,6 +150,11 @@ impl Receive {
         self.queue.push_back(entry);
     }
 
+    /// Whether data of a packet is still to be read whose status word has been.
+    pub fn is_reading(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Take the first entry, whose data follows.
     pub fn pop(&mut self) -> Result<Option<Entry>, PeripheralFault> {
         if self.current.is_some() {
@@ -239,6 +244,11 @@ impl Transmit {
         self.partial.truncate(size);
         self.packets.push_back(std::mem::take(&mut self.partial));
         Ok(0)
+    }
+
+    /// Whether it has space for a whole packet of `size` bytes.
+    pub fn takes(&self, size: usize) -> bool {
+        self.packets.len() < MOST_PACKETS && self.free() >= words(size)
     }
 
     /// The packet to send next, which stays until it is [`taken`](Self::take).

@@ -24,6 +24,7 @@ use crate::stm32u585::{Config, Param, Standalone, device};
 
 mod clocks;
 mod control;
+mod dma;
 mod errata;
 mod high_speed;
 mod host;

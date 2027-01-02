@@ -16,7 +16,7 @@ use microsim_proto::usb::{Event, LineState, Role, Speed, Transceiver};
 use super::endpoint::{BERR, ITTXFE, NAK, NYET, OTEPDIS, TOC, Way};
 use super::fifo::Transmit;
 use super::registers::{CIDSCHG, ISOODRP, NZLSOHSK, RWUSIG, STPPCLK, TCTL, test_mode};
-use super::{Regs, Wires, host, undefined};
+use super::{Regs, Wires, dma, host, undefined};
 use crate::Shared;
 use crate::full_speed::{self, Phy, Task, next_event, pid, waits};
 
@@ -30,7 +30,7 @@ const SOF_CYCLES: u64 = 20;
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     let wires = cx.regs(|regs| regs.wires);
     // The timers come after what sets them.
-    let tasks: [Task; 12] = [
+    let tasks: [Task; 13] = [
         Box::pin(clock_follow(cx, wires.phy)),
         Box::pin(vbus_follow(cx, wires)),
         Box::pin(id_follow(cx, wires)),
@@ -43,6 +43,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
         Box::pin(sof_pulses(cx, wires)),
         Box::pin(quiet_follow(cx, wires.phy)),
         Box::pin(period_end(cx)),
+        Box::pin(dma::run(cx)),
     ];
     first(tasks).await;
 }

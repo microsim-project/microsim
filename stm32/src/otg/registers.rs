@@ -10,7 +10,7 @@ use super::endpoint::{
     STALL, TXFE, TXFNUM, USBAEP, Way,
 };
 use super::fifo::{self, Entry, Status};
-use super::{FLUSH_CLOCKS, Quiet, RESET_CLOCKS, Regs, hs, undefined, unmodelled};
+use super::{FLUSH_CLOCKS, Quiet, RESET_CLOCKS, Regs, undefined, unmodelled};
 use crate::ModelledRegister;
 
 /// The offsets.
@@ -103,7 +103,7 @@ pub const SEDET: u32 = 1 << 2;
 pub const PTXFELVL: u32 = 1 << 8;
 pub const TXFELVL: u32 = 1 << 7;
 /// Of the OTG_HS, section 73.14.3.
-const DMAEN: u32 = 1 << 5;
+pub const DMAEN: u32 = 1 << 5;
 const HBSTLEN: u32 = 0b1111 << 1;
 pub const GINTMSK: u32 = 1 << 0;
 
@@ -505,6 +505,9 @@ impl Regs {
             reg::GINTSTS => self.interrupt_status(),
             reg::GINTMSK => self.gintmsk,
             reg::GRXSTSR => self.receive.first().map_or(0, Entry::word),
+            reg::GRXSTSP | reg::FIFO.. if self.has_dma() => {
+                return undefined("a read of the receive FIFO of the OTG_HS, which its DMA reads");
+            }
             reg::GRXSTSP => return self.status_pop(),
             reg::GRXFSIZ => self.receive.size,
             reg::DIEPTXF0 => self.transmit[0].config,
@@ -585,7 +588,7 @@ impl Regs {
             (reg::INT, Way::In) => endpoint.flags | if self.fifo_has_room(n) { TXFE } else { 0 },
             (reg::INT, Way::Out) => endpoint.flags | OUT_FLAGS_RESET,
             (reg::TSIZ, _) => endpoint.size(),
-            (reg::DMA, _) if self.variant.is_hs => 0,
+            (reg::DMA, _) if self.variant.is_hs => endpoint.dma,
             (reg::DTXFSTS, Way::In) => {
                 self.transmit.get(endpoint.fifo()).map_or(0, fifo::Transmit::free)
             }
@@ -655,7 +658,9 @@ impl Regs {
             reg::DIEPMSK | reg::DOEPMSK | reg::DAINTMSK | reg::DIEPEMPMSK => {
                 return self.endpoint_mask_write(offset, value);
             }
-            reg::DTHRCTL if self.variant.is_hs && value != 0 => return unmodelled(hs::DMA),
+            reg::DTHRCTL if self.variant.is_hs && value != 0 => {
+                return unmodelled("the thresholds of the DMA of the OTG_HS (OTG_DTHRCTL)");
+            }
             reg::PCGCCTL1 if self.variant.is_hs && value != 0 => {
                 return unmodelled("the clock gating of the OTG_HS (OTG_PCGCCTL1)");
             }
@@ -665,6 +670,9 @@ impl Regs {
             }
             reg::DIEPCTL0..0xD00 => return self.endpoint_write(offset, value, cx),
             reg::PCGCCTL => return self.pcgcctl_write(value, cx),
+            reg::FIFO.. if self.has_dma() => {
+                return undefined("a write to a transmit FIFO of the OTG_HS, which its DMA fills");
+            }
             reg::FIFO.. => {
                 let n = (offset / reg::FIFO - 1) as usize;
                 return match self.host.is_on {
@@ -683,11 +691,17 @@ impl Regs {
     }
 
     fn gahbcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if self.variant.is_hs && value & DMAEN != 0 {
-            return unmodelled(hs::DMA);
-        }
-        let known = self.known(PTXFELVL | TXFELVL | GINTMSK, HBSTLEN);
+        let known = self.known(PTXFELVL | TXFELVL | GINTMSK, DMAEN | HBSTLEN);
         known_check(value, known, "a reserved bit of OTG_GAHBCFG")?;
+        let burst = (value & HBSTLEN) >> HBSTLEN.trailing_zeros();
+        if value & DMAEN != 0 && !matches!(burst, 0b0000 | 0b0001 | 0b0011 | 0b0101 | 0b0111) {
+            return undefined("the DMA of the OTG_HS with a reserved HBSTLEN of OTG_GAHBCFG");
+        }
+        if (self.gahbcfg ^ value) & DMAEN != 0 && self.is_transferring() {
+            return undefined(
+                "DMAEN of OTG_GAHBCFG changed with a transfer of the OTG_HS going on",
+            );
+        }
         self.gahbcfg = value;
         Ok(())
     }
@@ -811,6 +825,8 @@ impl Regs {
             }
             let flushed = self.transmit.iter_mut().enumerate().filter(|(n, _)| is_flushed(*n));
             flushed.for_each(|(_, fifo)| fifo.flush());
+            let of_flushed = (0..self.ins.len()).filter(|&n| is_flushed(self.ins[n].fifo()));
+            of_flushed.collect::<Vec<_>>().into_iter().for_each(|n| self.dma_fetch_drop(n));
             self.lacks_word = None;
         }
         if value & RXFFLSH != 0 {
@@ -873,6 +889,7 @@ impl Regs {
         self.transmit = fifo::transmits(self.variant.endpoints);
         (self.naks_in, self.naks_out, self.is_out_nak_read) = (false, false, false);
         (self.setup_ends, self.is_status_out, self.lacks_word) = (false, false, None);
+        self.dma = super::Dma::default();
         // Without FHMOD and FDMOD, the cable decides.
         let (is_host, mode_due) = match self.gusbcfg & (FDMOD | FHMOD) {
             0 => (self.is_cable_host(cx), None),
@@ -971,8 +988,10 @@ impl Regs {
             }
             (reg::TSIZ, _) => self.size_write(way, n, value),
             (reg::DTXFSTS, Way::In) => Ok(()),
-            (reg::DMA, _) if self.variant.is_hs && value != 0 => unmodelled(hs::DMA),
-            (reg::DMA, _) if self.variant.is_hs => Ok(()),
+            (reg::DMA, _) if self.variant.is_hs => {
+                self.endpoint_mut(way, n).dma = value;
+                Ok(())
+            }
             _ => Err(self.names.no_model(offset)),
         }
     }
@@ -989,11 +1008,16 @@ impl Regs {
         known_check(value, known, "a reserved bit of OTG_DIEPTSIZx or OTG_DOEPTSIZx")?;
         let fifo = (way == Way::In).then(|| self.ins[n].fifo());
         let fifo = fifo.and_then(|fifo| self.transmit.get(fifo)).cloned();
+        let has_dma = self.has_dma();
         let endpoint = self.endpoint_mut(way, n);
         // Section 72.6.3: "Once the endpoint is enabled, these fields are
         // read-only". Embassy gives a packet that the host did not collect to
         // the next frame so.
-        if endpoint.is_enabled && !endpoint.is_stale && !endpoint.is_isochronous() {
+        // With the DMA endpoint 0 is enabled for a SETUP too, and a buffer for
+        // data then takes the place of that one's: ST's HAL and TinyUSB do so.
+        let is_for_setup = has_dma && way == Way::Out && n == 0 && endpoint.naks;
+        let is_going_on = endpoint.is_enabled && !endpoint.is_stale && !is_for_setup;
+        if is_going_on && !endpoint.is_isochronous() {
             return undefined("a write to the transfer size of an enabled endpoint of the OTG");
         }
         endpoint.size_set(value, masks, fifo.as_ref());
@@ -1071,6 +1095,8 @@ impl Regs {
         fifo::receive_check(&self.receive, self.variant.words)?;
         if way == Way::In {
             self.fifo_check(n)?;
+            self.dma_fifo_check(n)?;
+            self.dma_fetch_drop(n);
             // Section 72.16.5: "If (sp > 0), then packet count[EPNUM] = x + 1.
             // Otherwise, packet count[EPNUM] = x".
             if it.packets != it.bytes.div_ceil(most).max(1) {

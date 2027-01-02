@@ -23,7 +23,7 @@ fn new(speed: Speed, bits: u32) -> HostBench {
 
 /// The same with the device reset, and OTG_HCFG and OTG_HFIR at `clock` and
 /// `clocks`.
-fn ready(speed: Speed, bits: u32, (clock, clocks): (u32, u32)) -> HostBench {
+pub fn ready(speed: Speed, bits: u32, (clock, clocks): (u32, u32)) -> HostBench {
     let mut b = new(speed, bits);
     b.plug();
     b.port_reset();
@@ -33,7 +33,7 @@ fn ready(speed: Speed, bits: u32, (clock, clocks): (u32, u32)) -> HostBench {
 }
 
 /// What ST's HAL has at full speed.
-const FULL: (u32, u32) = (MHZ_60, 60_000);
+pub const FULL: (u32, u32) = (MHZ_60, 60_000);
 
 /// Section 73.14.63, for the registers of host mode.
 #[test]
@@ -156,15 +156,13 @@ fn the_last_channel_transfers_data() {
 #[test]
 fn the_registers_of_a_channel_keep_the_fields_of_the_otg_hs() {
     let mut b = new(Speed::Full, 0);
-    for (register, value) in [(HCSPLT, 0x1_C123), (HCINTMSK, 0x7FF), (HCDMA, 0)] {
+    for (register, value) in [(HCSPLT, 0x1_C123), (HCINTMSK, 0x7FF), (HCDMA, 0x2000_0000)] {
         b.set(channel(15, register), value);
         assert_eq!(b.read(channel(15, register)), value, "{register:#x}");
     }
-    for (register, value, why) in [
-        (HCSPLT, 1 << 31, "split"),
-        (HCSPLT, 1 << 17, "a reserved bit of OTG_HCSPLTx"),
-        (HCDMA, 0x2000_0000, "the DMA of the OTG_HS"),
-    ] {
+    for (register, value, why) in
+        [(HCSPLT, 1 << 31, "split"), (HCSPLT, 1 << 17, "a reserved bit of OTG_HCSPLTx")]
+    {
         let refused = b.refused(channel(2, register), value);
         assert!(refused.contains(why), "{refused}");
     }

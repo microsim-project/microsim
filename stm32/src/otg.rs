@@ -135,6 +135,7 @@ use crate::gate::{self, Gate, Hold};
 use crate::{Context, Description, Direction, Names, PeripheralDescription, Shared, crs};
 
 mod bus;
+mod dma;
 mod endpoint;
 mod fifo;
 mod host;
@@ -143,7 +144,8 @@ mod registers;
 #[cfg(test)]
 mod tests;
 
-use endpoint::{B2BSTUP, Endpoint, STUP, USBAEP, Way, XFRC};
+use dma::Dma;
+use endpoint::{B2BSTUP, Endpoint, STPKTRX, STUP, USBAEP, Way, XFRC};
 use fifo::{Entry, Receive, Status, Transmit};
 use host::Host;
 use registers::{
@@ -345,6 +347,7 @@ pub struct Regs {
     session: bool,
     is_attached: bool,
     bus: BusState,
+    dma: Dma,
     host: Host,
     /// It is a host with power.
     hosts: bool,
@@ -419,6 +422,7 @@ fn add_as(
         session: false,
         is_attached: false,
         bus: BusState::default(),
+        dma: Dma::default(),
         host: Host::new(variant, 0),
         hosts: false,
         lacks_word: None,
@@ -803,6 +807,7 @@ impl Regs {
             self.host_status_popped(&entry);
             return Ok(entry.word());
         }
+        let is_dma = self.has_dma();
         let endpoint = &mut self.outs[entry.endpoint];
         match entry.status {
             Status::GlobalNak => self.is_out_nak_read = self.naks_out,
@@ -810,6 +815,13 @@ impl Regs {
             Status::SetupDone => {
                 endpoint.flags |= STUP;
                 endpoint.is_enabled &= !endpoint.is_stale;
+                if is_dma {
+                    // Section 73.14.55: "the OTG_HS closes the buffer and
+                    // disables the corresponding endpoint after SETUP_COMPLETE
+                    // status is seen in the Rx FIFO".
+                    (endpoint.is_enabled, endpoint.is_stale) = (false, false);
+                    endpoint.flags |= STPKTRX;
+                }
             }
             Status::Data if entry.data.is_empty() => Regs::packet_read(endpoint, &entry),
             Status::Data | Status::Setup | Status::ToggleError | Status::Halted => {}

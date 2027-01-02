@@ -1,24 +1,16 @@
 //! The IDMA of an SDMMC: section 31.5.6 of RM0456 rev 7.
 
-use std::ops::Range;
-
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
 use microsim_core::peripheral::task::Cx;
 
 use super::bus::when;
 use super::{ABR, FIFO, FIFORST, IDMABNDT, IDMABTC, IDMALA, Regs, ULA, ULS, Work, undefined};
-use crate::{Shared, trustzone};
+use crate::master::data_access;
 
 /// "The IDMA is enabled by the IDMAEN bit and supports burst transfers of 8
 /// beats."
 const BURST: usize = 8;
-
-/// Where the IDMA's bus goes, section 2.1.10: "internal flash memory, internal
-/// SRAMs (SRAM1, SRAM2, SRAM3, SRAM5, and SRAM6) and external memories through
-/// FSMC, HSPI1, or OCTOSPIs".
-const TARGETS: [Range<u32>; 3] =
-    [0x0800_0000..0x0A00_0000, 0x2000_0000..0x2800_0000, 0x6000_0000..0xB000_0000];
 
 /// The transfer that the IDMA makes.
 #[derive(Clone, Debug)]
@@ -257,24 +249,11 @@ pub(super) async fn run(cx: &Cx<Regs>) {
     }
 }
 
-/// The address outside the secure aliases, which a chip with TrustZone on has.
-fn target_of(address: u32, cx: &Cx<Regs>) -> u32 {
-    let has_aliases = cx.access(|_, bus| bus.shared::<Shared>().u5.gtzc.has_trustzone());
-    if has_aliases { trustzone::canonical(address) } else { address }
-}
-
 /// Make an access. Returns what was read, or `None` for "a reserved address
 /// space".
 async fn access(cx: &Cx<Regs>, &Beat { address, size, value }: &Beat) -> Option<u32> {
-    if !TARGETS.iter().any(|target| target.contains(&target_of(address, cx))) {
-        return None;
-    }
-    // Section 3.5.4: the GTZC gives them their rights.
-    let rights = cx.access(|regs, bus| bus.shared::<Shared>().u5.gtzc.master(regs.source));
-    match value {
-        Some(value) => cx.bus_write_as(rights, address, size, value).await.ok().map(|()| 0),
-        None => cx.bus_read_as(rights, address, size).await.ok(),
-    }
+    let source = cx.regs(|regs| regs.source);
+    data_access(cx, source, address, size, value).await
 }
 
 /// Load the next item of the linked list, and go on with its buffer.

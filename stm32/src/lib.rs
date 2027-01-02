@@ -111,6 +111,8 @@ mod lpgpio;
 #[doc(hidden)]
 pub mod lptim;
 #[cfg(feature = "stm32u5")]
+mod master;
+#[cfg(feature = "stm32u5")]
 pub mod pka;
 mod pwr;
 #[cfg(feature = "stm32u5")]

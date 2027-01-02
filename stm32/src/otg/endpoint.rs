@@ -39,11 +39,15 @@ pub const ITTXFE: u32 = 1 << 4;
 pub const INEPNE: u32 = 1 << 6;
 /// Of OUT endpoint 0 of the OTG_HS.
 pub const B2BSTUP: u32 = 1 << 6;
+/// Of every endpoint of the OTG_HS, with its DMA.
+pub const AHBERR: u32 = 1 << 2;
 pub const TXFE: u32 = 1 << 7;
 pub const BERR: u32 = 1 << 12;
 pub const NAK: u32 = 1 << 13;
 /// Of an OUT endpoint of the OTG_HS.
 pub const NYET: u32 = 1 << 14;
+/// Of OUT endpoint 0 of the OTG_HS, with its DMA.
+pub const STPKTRX: u32 = 1 << 15;
 
 /// The way of its data, from the host's point of view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +91,8 @@ pub struct Endpoint {
     /// The frame that a part of its isochronous transfer has gone in, which the
     /// rest has to be in too.
     pub part_in: Option<u16>,
+    /// OTG_DIEPDMAx or OTG_DOEPDMAx.
+    pub dma: u32,
     /// The cycle at which it was enabled.
     pub enabled_at: u64,
 }

@@ -29,11 +29,29 @@
 //!   device detaches.
 // TODO: measure these on hardware.
 //!
-//! High speed as a host is not modelled, and neither are the DMA of the OTG_HS,
-//! split transactions, SRP, battery charging detection, link power management
-//! and the gating of its clock. They are faults. The registers of the DMA read
-//! 0 and take only 0. A device that is capable of high speed stays at full
-//! speed on this host, as with FSLSS of OTG_HCFG.
+//! With DMAEN of OTG_GAHBCFG its DMA moves the data between the FIFOs and the
+//! memory, and firmware has no access to the FIFOs:
+//!
+//! - It moves a word in each cycle of HCLK, whatever HBSTLEN says. Received
+//!   data goes first, and then a packet for each endpoint or channel in turns.
+//! - Its buffers start at a word, or it is a fault. It stores whole words, so
+//!   that up to three zeros follow data that ends within one.
+//! - A SETUP needs EPENA of OTG_DOEPCTL0, and waits for it in the receive FIFO.
+//!   The end of the setup stage clears EPENA and sets STPKTRX with STUP.
+//! - AHBERR, for an address that is none of the data memories or that the GTZC
+//!   does not allow, stops the DMA of a device until a soft reset. A host's
+//!   channel halts.
+//! - A channel halts by itself when its transfer is over, with CHH next to the
+//!   flag that says why: XFRC, STALL, TXERR, BBERR, DTERR, FRMOR, or NAK if it
+//!   is periodic. Another NAK has the host try again, without reading the
+//!   memory a second time.
+// TODO: measure these on hardware.
+//!
+//! High speed as a host is not modelled, and neither are the thresholds of the
+//! DMA, more than one packet in a periodic transfer of its channels, split
+//! transactions, SRP, battery charging detection, link power management and the
+//! gating of its clock. They are faults. A device that is capable of high speed
+//! stays at full speed on this host, as with FSLSS of OTG_HCFG.
 //!
 //! The host counts frames with the clock of the PHY, which is 60 MHz, or 48 MHz
 //! with PHYLPC in OTG_GUSBCFG set. OTG_HFIR resets to a frame of the former.
@@ -64,8 +82,6 @@ pub(super) const UTMI_HZ: u64 = 60_000_000;
 pub(super) const LEAST_TRDT: u32 = 9;
 pub(super) const LOW_TRDT: &str =
     "TRDT of OTG_GUSBCFG below 9 on the OTG_HS (RM0456 rev 7 section 73.14.4)";
-
-pub(super) const DMA: &str = "the DMA of the OTG_HS";
 
 static HS: Variant = Variant {
     is_hs: true,
