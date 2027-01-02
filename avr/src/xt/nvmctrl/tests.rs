@@ -3,7 +3,7 @@
 
 use microsim_asm::avr_asm;
 use microsim_core::ComponentFault;
-use microsim_core::peripheral::Reset;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 
 use crate::xt::chip::Config;
@@ -663,4 +663,32 @@ fn a_page_of_the_eeprom_of_a_chip_of_32_kb_is_64_bytes() {
             assert_eq!(mcu.mem.peek(addr), Some(0x5A), "{addr:#x}");
         }
     }
+}
+
+/// DS80000902F section 2.5.1: "In some cases, the reset value of NVMCTRL.CTRLA
+/// will not be '0'." A program can only read it after a write. DS80000886C does
+/// not have the erratum.
+#[test]
+fn with_the_erratum_a_read_of_ctrla_before_the_first_command_is_a_finding() {
+    let read = avr_asm!(mcu = "attiny1627", "lds r18, 0x1000\n rjmp .-2");
+    let error = Bench::two(read).run(100).unwrap_err().to_string();
+    assert!(error.contains("erratum"), "{error}");
+    let written = avr_asm!(
+        mcu = "attiny1627",
+        "ldi r16, 0x9D
+        ldi r17, 4
+        out 0x34, r16
+        sts 0x1000, r17
+        lds r18, 0x1000
+        rjmp .-2"
+    );
+    let mut mcu = Bench::two(written);
+    mcu.halt();
+    assert_eq!(mcu.r(18), 4);
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert!(mcu.read(0x1000, Size::Byte).is_err(), "a reset has it anew");
+
+    let mut mcu = Bench::new(avr_asm!(mcu = "attiny1614", "lds r18, 0x1000\n rjmp .-2"));
+    mcu.halt();
+    assert_eq!(mcu.r(18), 0);
 }

@@ -36,6 +36,11 @@
 //! They have to read 0 "before the page buffer can be filled or NVM commands
 //! can be issued" (DS40002205A section 6.10.4.5), so that either faults.
 //!
+//! # Errata
+//!
+//! With [`Erratum::NvmctrlCommand`] CTRLA may hold anything after a reset. A
+//! read of it before the first write is a finding, and gives 0.
+//!
 //! # Not modelled
 //!
 //! These fault: the command CHER, which erases the program that gives it, and a
@@ -57,12 +62,14 @@
 //!   says so, but names that fuse, and gives no time. In the model they do not.
 // TODO: test these on an ATtiny1614.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Signal, Size};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::description::{Description, Memories, ModelledRegister};
+use super::errata::{Errata, Erratum};
+use super::fuses::Selected;
 use super::temp::Temp;
 
 /// CTRLA, which CCP protects with the signature SPM.
@@ -189,6 +196,9 @@ pub struct Regs {
     stored: Option<(Area, bool)>,
     temp: Temp,
     ctrla: u8,
+    /// Whether CTRLA may hold another value than `ctrla`, as nothing has
+    /// written it since the reset.
+    is_doubtful: bool,
     ctrlb: u8,
     error: bool,
     enabled: bool,
@@ -212,27 +222,30 @@ pub struct Regs {
 
 pub type Nvmctrl = Async<Regs>;
 
-/// The controller at `base` of the memories of `device`, requesting `irq`.
-/// `block` is for how long it blocks writes after a power-on reset.
+/// The controller at `base` of the memories of `device`, whose sections the
+/// fuses have `selected`, requesting `irq`. `block` is for how long it blocks
+/// writes after a power-on reset.
 pub fn new(
     base: u16,
     irq: u32,
     device: &Description,
-    sections: Sections,
+    selected: &Selected,
     times: Times,
     block: Option<Time>,
+    errata: Errata,
 ) -> Nvmctrl {
     let regs = Regs {
         base: base.into(),
         irq,
         memories: device.memories,
         page: device.page,
-        sections,
+        sections: selected.sections,
         times,
         buffer: vec![(0xFF, false); device.page.into()],
         stored: None,
         temp: Temp::default(),
         ctrla: 0,
+        is_doubtful: errata.has(Erratum::NvmctrlCommand),
         ctrlb: 0,
         error: false,
         enabled: false,
@@ -507,7 +520,14 @@ impl MemoryMapped for Regs {
         };
         let is_high = offset & 1 != 0;
         let value = match offset {
-            CTRLA => self.ctrla,
+            CTRLA => {
+                if self.is_doubtful {
+                    let by = "a read of NVMCTRL.CTRLA before the first command, whose reset value \
+                              an erratum has as anything,";
+                    cx.report(Finding::erratum(cx.time(), by));
+                }
+                self.ctrla
+            }
             CTRLB => self.ctrlb,
             STATUS => {
                 let error = if self.error { WRERROR } else { 0 };
@@ -539,7 +559,7 @@ impl MemoryMapped for Regs {
         let is_high = offset & 1 != 0;
         match offset {
             CTRLA => {
-                self.ctrla = value & CMD;
+                (self.ctrla, self.is_doubtful) = (value & CMD, false);
                 self.command(value & CMD, cx)?;
             }
             CTRLB => {

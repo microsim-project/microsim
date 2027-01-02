@@ -1504,7 +1504,7 @@ fn peripherals(
                 let irq = peripheral.interrupt("EE")?;
                 let block = selected.blocks_writes.then_some(time_out);
                 let registers =
-                    nvmctrl::new(*base, irq, device, selected.sections, values.nvm, block);
+                    nvmctrl::new(*base, irq, device, &selected, values.nvm, block, bonded.errata);
                 let id = peripherals.push(name, registers);
                 claim_memories(&mut map, &device.memories, id);
                 id

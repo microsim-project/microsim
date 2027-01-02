@@ -14,8 +14,6 @@
 //! - The drift of the 16/20 MHz oscillator "at High Supply and High
 //!   Temperature", as the simulation has no temperature.
 //! - "IDD Power-Down Current Consumption", as the simulation has no currents.
-//! - "Wrong Reset Value of NVMCTRL.CTRLA Register", which comes "in some
-//!   cases".
 //! - "ADC Wake-Up with WCMP": the ADC starts anew after standby mode whatever
 //!   wakes the chip.
 
@@ -42,6 +40,8 @@ pub enum Erratum {
     CclLatch,
     /// "Running CRC Scan on Part of The Flash is Non-Functional".
     CrcscanPart,
+    /// "Wrong Reset Value of NVMCTRL.CTRLA Register".
+    NvmctrlCommand,
     /// "Selecting Alternative Output Pin for TCA0 Waveform Output 0-2 also
     /// Changes Waveform Output 3-5".
     PortmuxWaveforms,
@@ -88,10 +88,10 @@ pub enum Erratum {
 
 use Erratum::{
     AcFlag, AdcAmplifierDelay, AdcFreeRunning, AdcLowLatency, AdcPendingEvent, AdcResultHigh,
-    AdcSampleLength, CclLatch, CclLink, CrcscanPart, LostWrite, PortmuxWaveforms, RtcHalfPeriod,
-    RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents,
-    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartDeafAfterSync, UsartFalseStart,
-    UsartOpenDrain, UsartStartOfFrame, UsartSyncField,
+    AdcSampleLength, CclLatch, CclLink, CrcscanPart, LostWrite, NvmctrlCommand, PortmuxWaveforms,
+    RtcHalfPeriod, RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate,
+    TcdFalseEvents, TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartDeafAfterSync,
+    UsartFalseStart, UsartOpenDrain, UsartStartOfFrame, UsartSyncField,
 };
 
 /// Each erratum of a document with the silicon revisions that have it.
@@ -128,6 +128,7 @@ const ATTINY212_214_412_414_416: Table = &[
     (CclLink, "ABC"),
     (CclLatch, "ABC"),
     (LostWrite, "ABC"),
+    (NvmctrlCommand, "ABC"),
     (RtcPrescaler, "ABC"),
     (RtcHalfPeriod, "ABC"),
     (RtcStopsPit, "ABC"),
@@ -153,6 +154,7 @@ const ATTINY417_814_816_817: Table = &[
     (CclLink, "B"),
     (CclLatch, "B"),
     (LostWrite, "B"),
+    (NvmctrlCommand, "B"),
     (RtcPrescaler, "B"),
     (RtcHalfPeriod, "B"),
     (RtcStopsPit, "B"),
@@ -197,6 +199,7 @@ const ATTINY3216_3217: Table = &[
     (CclLink, "A"),
     (CclLatch, "A"),
     (LostWrite, "AC"),
+    (NvmctrlCommand, "AC"),
     (RtcPrescaler, "A"),
     (RtcHalfPeriod, "A"),
     (RtcStopsPit, "A"),
@@ -213,6 +216,7 @@ const ATTINY202_204_402_404_406: Table = &[
     (CclLink, "BC"),
     (CclLatch, "BC"),
     (LostWrite, "BC"),
+    (NvmctrlCommand, "BC"),
     (PortmuxWaveforms, "BC"),
     (RtcPrescaler, "BC"),
     (RtcHalfPeriod, "BC"),
@@ -232,11 +236,16 @@ const ATTINY804_806_807_1604_1606_1607: Table = &[
 ];
 
 /// DS80000902F chapter 1. Revision E is the only one.
-const ATTINY1624_1626_1627: Table =
-    &[(UsartOpenDrain, "E"), (UsartStartOfFrame, "E"), (UsartDeafAfterSync, "E")];
+const ATTINY1624_1626_1627: Table = &[
+    (NvmctrlCommand, "E"),
+    (UsartOpenDrain, "E"),
+    (UsartStartOfFrame, "E"),
+    (UsartDeafAfterSync, "E"),
+];
 
 /// DS80000955D chapter 1. Revision A is the only one.
-const ATTINY424_426_427_824_826_827: Table = &[(UsartStartOfFrame, "A"), (UsartDeafAfterSync, "A")];
+const ATTINY424_426_427_824_826_827: Table =
+    &[(NvmctrlCommand, "A"), (UsartStartOfFrame, "A"), (UsartDeafAfterSync, "A")];
 
 /// DS40002342C chapter 1. Revision A is the only one.
 const ATTINY3224_3226_3227: Table = &[
@@ -244,6 +253,7 @@ const ATTINY3224_3226_3227: Table = &[
     (AdcAmplifierDelay, "A"),
     (CrcscanPart, "A"),
     (LostWrite, "A"),
+    (NvmctrlCommand, "A"),
     (UsartStartOfFrame, "A"),
     (UsartDeafAfterSync, "A"),
 ];
@@ -361,7 +371,8 @@ mod tests {
     /// Chapter 1 of DS80000902F, DS80000955D and DS40002342C.
     #[test]
     fn the_chips_of_the_2_series_have_the_errata_of_their_documents() {
-        let common = Errata(0).with(UsartStartOfFrame).with(UsartDeafAfterSync);
+        let common =
+            Errata(0).with(NvmctrlCommand).with(UsartStartOfFrame).with(UsartDeafAfterSync);
         let of_32_kb = [AdcLowLatency, AdcAmplifierDelay, CrcscanPart, LostWrite];
         for pins in [4, 6, 7] {
             let of = |flash: u32, revision| Errata::of(&format!("ATtiny{flash}2{pins}"), revision);
@@ -376,5 +387,26 @@ mod tests {
     fn a_chip_without_a_document_is_refused() {
         let why = Errata::of("ATtiny3228", "A").unwrap_err();
         assert!(why.contains("ATtiny3228"), "{why}");
+    }
+
+    /// DS80000933D section 2.6.1, DS80000934B section 2.6.1, DS80000887C
+    /// section 2.5.1 and DS80000956C section 2.5.1. DS80000886C and DS80000951A
+    /// do not have it.
+    #[test]
+    fn the_erratum_of_nvmctrl_is_that_of_every_revision_of_some_chips() {
+        for (chip, revisions, expected) in [
+            ("ATtiny212", "ABC", true),
+            ("ATtiny416", "ABC", true),
+            ("ATtiny817", "B", true),
+            ("ATtiny3217", "AC", true),
+            ("ATtiny402", "BC", true),
+            ("ATtiny1614", "AB", false),
+            ("ATtiny1607", "A", false),
+        ] {
+            for revision in revisions.chars() {
+                let errata = Errata::of(chip, &revision.to_string()).unwrap();
+                assert_eq!(errata.has(NvmctrlCommand), expected, "{chip} {revision}");
+            }
+        }
     }
 }
