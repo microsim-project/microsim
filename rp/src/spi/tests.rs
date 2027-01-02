@@ -257,6 +257,29 @@ fn a_frame_starts_two_cycles_after_the_write() {
     assert_eq!(waves(&mut chip, at, 4)[0], "HHLL");
 }
 
+/// A frame starts with a pulse of the prescaler, which comes every half of
+/// CPSDVSR from the SPI's enabling.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.2.3 has the prescaler
+/// "free-running". Measured on an RP2040 B1 with CPSDVSR 2, 4 and 8.
+#[test]
+fn a_frame_starts_with_a_pulse_of_the_prescaler() {
+    for period in [1, 2, 4] {
+        for late in 0..8 {
+            let mut chip = chip();
+            write(&mut chip, SPI0 + CPSR, 2 * period as u32);
+            write(&mut chip, SPI0 + CR0, BITS4);
+            write(&mut chip, SPI0 + CR1, SSE);
+            let first = chip.cycles() + 1;
+            run_to(&mut chip, first + 4 + late);
+            let ready = send(&mut chip, 0);
+            let csn = &waves(&mut chip, ready, 10)[0];
+            let pulse = first + (ready - first).next_multiple_of(period);
+            assert_eq!(csn.find('L'), Some((pulse - ready) as usize), "{period}, {late}");
+        }
+    }
+}
+
 /// TX goes low half a bit after the last capture, half a bit before CSn goes
 /// high, whatever the last bit is.
 ///
@@ -345,7 +368,10 @@ fn the_bit_rate_is_clk_peri_divided_by_cpsdvsr_and_one_more_than_scr() {
     write(&mut chip, SPI0 + CPSR, 4);
     write(&mut chip, SPI0 + CR0, 2 << 8 | BITS4);
     write(&mut chip, SPI0 + CR1, SSE);
-    let at = send(&mut chip, 0);
+    // The frame starts with a pulse of the prescaler, one every other cycle.
+    let pulses_from = chip.cycles() + 1;
+    let ready = send(&mut chip, 0);
+    let at = pulses_from + (ready - pulses_from).next_multiple_of(2);
     let sck = &waves(&mut chip, at, 60)[1];
     assert_eq!(sck, &("L".repeat(12) + &"HHHHHHLLLLLL".repeat(4)));
 }

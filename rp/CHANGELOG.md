@@ -61,6 +61,8 @@ What changes for users of `microsim-rp`.
   0, and not for a bit, TX goes low half a bit before CSn goes high, and SCK is
   low while the SPI is disabled, also with SPO 1. The RP2350 has the same
   controller.
+- An SPI's frame starts with a pulse of the prescaler, which runs from the SPI's
+  enabling, as on an RP2040 B1. With a CPSDVSR of more than 2 it can start later.
 - A UART's character starts with a period of the baud rate generator, which runs
   freely, at least three cycles of `clk_peri` after the write of UARTDR, as on an
   RP2040 B1. It started at once. CTS, DSR, DCD and RI read as 1 in UARTFR, and

@@ -43,15 +43,16 @@
 //! The SPI is in the clock domain of `clk_peri` (see [`crate::clocks`]),
 //! and counts its cycles. A frame starts two cycles after the first edge of
 //! `clk_peri` at or after the write that gives the empty transmit FIFO a word,
-//! or that enables the SPI with one there. CSn stays high for half a bit
-//! between frames. An interrupt that is raised at an edge of `clk_peri` is
-//! requested from its next.
+//! or that enables the SPI with one there, or with the next pulse of the
+//! prescaler, which divides `clk_peri` by half of CPSDVSR from the SPI's
+//! enabling. CSn stays high for half a bit between frames. An interrupt that is
+//! raised at an edge of `clk_peri` is requested from its next.
 //!
-//! The two cycles, the half bit, the level of TX after the last bit and that of
-//! SCK while the SPI is disabled are an RP2040 B1's, measured at two cycles to
-//! a bit. Sections 4.4.3.10 to 4.4.3.13 do not give them. That the start takes
-//! as long after the SPI is enabled, that the gap is half a bit at any bit rate
-//! and that SCK is low again once the SPI is disabled is the model's choice.
+//! The two cycles, the prescaler's pulses, the half bit, the level of TX after
+//! the last bit and that of SCK while the SPI is disabled are an RP2040 B1's,
+//! measured at two to eight cycles to a bit. Sections 4.4.3.10 to 4.4.3.13 do
+//! not give them. That the start takes as long after the SPI is enabled and
+//! that SCK is low again once the SPI is disabled is the model's choice.
 //!
 //! The system clock can change without an SPI noticing. If `clk_peri`
 //! changes or stops, what is left of a frame on the line goes at the new
@@ -59,10 +60,7 @@
 //! `clk_peri` is stopped, or giving it a word to send then: the registers
 //! are on the system clock and hold it, and nothing is sent until `clk_peri`
 //! runs.
-// TODO: measure on hardware: the phase of SSPCLKOUT, whose prescaler is
-// "free-running" (section 4.4.2.3), against a write of SSPDR, how long CSn
-// stays high between frames at a slower bit rate, and where the 32 bits of the
-// receive timeout begin.
+// TODO: measure on hardware where the 32 bits of the receive timeout begin.
 
 use std::collections::VecDeque;
 
@@ -171,6 +169,9 @@ const INTERRUPTS: u32 = 0xF;
 /// its frame, for the "Synchronization registers and handshaking logic" between
 /// the two clocks (section 4.4.2.9).
 const TO_START: u64 = 2;
+/// The cycles of `clk_peri` from the SPI's enabling to the first pulse of its
+/// prescaler. Any other as many pulses later would do as well.
+const PRESCALER: u64 = 1;
 /// The receive timeout: "a fixed 32 bit period" (DDI0194H section
 /// 3.4.4), in halves of a bit.
 const TIMEOUT: u64 = 64;
@@ -278,6 +279,8 @@ pub(crate) struct Spi {
     tx: VecDeque<u16>,
     /// The cycle of `clk_peri` from which the SPI sends what `tx` holds.
     ready_at: u64,
+    /// The cycle of `clk_peri` that the prescaler counts from.
+    enabled_at: u64,
     rx: VecDeque<u16>,
     /// The words the DREQs last carried, TX's and RX's.
     offered: [usize; 2],
@@ -303,6 +306,7 @@ impl Spi {
             raised_at: 0,
             tx: VecDeque::new(),
             ready_at: 0,
+            enabled_at: 0,
             rx: VecDeque::new(),
             offered: [0; 2],
             sending: false,
@@ -407,6 +411,14 @@ impl Spi {
         if self.cr1 & SSE != 0 {
             clocks::needs_peri(cx, To::Spi(self.index), self.name());
         }
+    }
+
+    /// The edge of `clk_peri` at which the frame of a word that arrives now in
+    /// the empty transmit FIFO can start: once it is through to that clock,
+    /// with the next pulse of the prescaler, one in half of CPSDVSR.
+    fn ready_from(&self, cx: &BusCx) -> u64 {
+        let (at, period) = (cx.next_edge() + TO_START, u64::from(self.cpsr / 2).max(1));
+        self.enabled_at + at.saturating_sub(self.enabled_at).next_multiple_of(period)
     }
 
     /// The edge of `clk_peri` at which the frame of the next word of the
@@ -683,7 +695,8 @@ impl Block for Spi {
                 self.share(cx);
                 self.rest(cx);
                 if enables {
-                    self.ready_at = cx.next_edge() + TO_START;
+                    self.enabled_at = cx.next_edge() + PRESCALER;
+                    self.ready_at = self.ready_from(cx);
                     self.needs_clock(cx);
                 }
                 self.update(cx);
@@ -697,7 +710,7 @@ impl Block for Spi {
                 // "Unused bits at the top are ignored by transmit logic"
                 // (table 520).
                 if self.tx.is_empty() {
-                    self.ready_at = cx.next_edge() + TO_START;
+                    self.ready_at = self.ready_from(cx);
                     self.needs_clock(cx);
                 }
                 self.tx.push_back(value as u16);
