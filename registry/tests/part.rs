@@ -89,6 +89,40 @@ fn an_stm32_wired_by_pin_number_runs_its_firmware() {
     assert_eq!(levels(&sim, led), [Level::Low, Level::High, Level::Low]);
 }
 
+/// The firmware toggles PA5 every 100 ms, as the STM32C031's does: see
+/// `f411_firmware` and `u545_firmware` of `microsim-stm32`.
+#[test]
+fn an_stm32f411_and_an_stm32u545_built_by_name_run_their_firmware() {
+    for (name, path) in [("STM32F411RET", "f411"), ("STM32U545RETQ", "u545")] {
+        let (mut sim, rails, led) = board();
+        let path = format!("stm32/tests/firmware/{path}/blink.elf");
+        part(name)
+            .and_then(|part| part.pad("PA5", led))
+            .and_then(|part| part.firmware(&firmware(&path)))
+            .and_then(|part| part.rails(rails).build("U1", &mut sim))
+            .unwrap_or_else(|error| panic!("{error}"));
+
+        assert_eq!(sim.run_until(Time::from_ms(250)), Ok(Stop::Deadline), "{name}");
+        assert_eq!(levels(&sim, led), [Level::Low, Level::High, Level::Low], "{name}");
+    }
+}
+
+/// `echo.elf` toggles PA5 every 100 ms too, and listens on USART2, whose line
+/// is idle when it is high.
+#[test]
+fn an_stm32f303_built_by_name_runs_its_firmware() {
+    let (mut sim, rails, led) = board();
+    part("STM32F303RET")
+        .and_then(|part| part.pad("PA5", led))
+        .and_then(|part| part.pad("PA3", rails.vcc))
+        .and_then(|part| part.firmware(&firmware("stm32/tests/firmware/f303/echo.elf")))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    assert_eq!(sim.run_until(Time::from_ms(250)), Ok(Stop::Deadline));
+    assert_eq!(levels(&sim, led), [Level::Low, Level::High, Level::Low]);
+}
+
 /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1.
 #[test]
 fn a_builder_tells_its_parts_name_package_and_pins() {
@@ -321,13 +355,15 @@ fn an_msp430fr2433_built_by_name_measures_the_temperature_of_its_die() {
     assert!(error.contains("without a temperature") && error.contains("Die"), "{error}");
 }
 
-/// Every PY32 model has the temperature sensor, and no STM32's.
+/// Every PY32 model has the temperature sensor, and of the STM32s those of the
+/// STM32F411 and the STM32U5s.
 #[test]
 fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
     let py32 =
         ["PY32F002AW15S6", "PY32F002BF15P6", "PY32F002BW15S7-C", "PY32F003W16S6", "PY32F030F18P6"];
-    let stm32 = ["STM32C031C6T"];
-    for (names, has) in [(&py32[..], true), (&stm32[..], false)] {
+    let stm32 = ["STM32F411RET", "STM32U535RETQ", "STM32U585AIIQ", "STM32U5A5ZJTQ"];
+    let without = ["STM32C031C6T", "STM32G071RBT", "STM32F303RET"];
+    for (names, has) in [(&py32[..], true), (&stm32[..], true), (&without[..], false)] {
         for name in names {
             let (mut sim, rails, _) = board();
             let u1 = part(name).unwrap().rails(rails).build("U1", &mut sim).unwrap();

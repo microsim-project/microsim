@@ -27,6 +27,10 @@ What changes for users of `microsim-stm32`.
   which was a fault. ST's `HAL_UART_DeInit` does so. The STM32F411 is as before.
 - STM32F3 and STM32F411: WWDGRST in RCC_APB1RSTR resets the WWDG and stops the
   watchdog, which was a fault.
+- `blueprint` and `CHIPS` have the STM32F303xE, the STM32F411xE and the STM32U5s,
+  so they can be built by the name of a part.
+- STM32U5: a chip built by its name has a `Die`, which sets the temperature that
+  its sensor measures.
 - Adds the STM32U535, in `stm32u535`: the STM32U545 without the AES, the SAES,
   the PKA and OTFDEC1, with 128, 256 or 512 KiB of flash. What the entries below
   say of the STM32U545 holds for it, but for those of these peripherals and of

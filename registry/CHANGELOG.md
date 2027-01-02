@@ -11,6 +11,9 @@ What changes for users of `microsim-registry`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Each series of the STM32 has a feature: `stm32c0`, `stm32f3`, `stm32f4`,
   `stm32g0` and `stm32u5`. `stm32` turns on all of them, as before.
+- The STM32F303xE, the STM32F411xE and the STM32U5s are parts now, such as the
+  `STM32F411RET`. Those of the STM32F411xE and the STM32U5s have a `Die`, for the
+  temperature that their sensor measures.
 - The feature `avr-classic` has the classic AVRs, `avr-rc` those and the
   ATtiny4, ATtiny5, ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and
   ATtiny104, and `avr-xt` the tinyAVR 0-, 1- and 2-series. `avr` turns on all of them.

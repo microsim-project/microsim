@@ -303,8 +303,24 @@ mod testing;
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     #[cfg(feature = "stm32c0")]
     c0::stm32c031,
+    #[cfg(feature = "stm32f3")]
+    f3::stm32f303xe,
+    #[cfg(feature = "stm32f4")]
+    f4::stm32f411xe,
     #[cfg(feature = "stm32g0")]
     g0::stm32g071,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u535,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u545,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u575,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u585,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u595,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u5a5,
 ];
 
 use bypass::ClockPin;

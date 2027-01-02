@@ -433,7 +433,7 @@ impl Family {
             ramcfg::ecc::add(chip, cx);
         },
         options_check: flash::u5::options_check,
-        temperature_sensor: false,
+        temperature_sensor: true,
     };
 }
 

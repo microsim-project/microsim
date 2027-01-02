@@ -81,11 +81,10 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         ),
         "pwr" => (PWR, pwr::G0_REGISTERS, &[]),
         "rcc" => (rcc::g0_add, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
-        // The timestamp, the reference clock and the outputs are refused.
+        // Smooth calibration, shifts and the reference clock are refused.
         "rtc" => (RTC, rtc::G0_REGISTERS, &[]),
         "spi" => return Some(spi::G0_MODEL),
         "syscfg" => return Some(syscfg::G0_MODEL),
-        // The tamper inputs are refused.
         "tamp" => (tamp::add, tamp::REGISTERS, &[]),
         "tim1" => (TIM1, timer::G0_TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "tim2" => (TIM2, timer::G0_TIM2_REGISTERS, timer::TIM3_SIGNALS),

@@ -21,7 +21,8 @@ re-exports. The crates' own changelogs have the detail.
 - core: Bump to 0.3.0.
 - loader: Bump to 0.3.0.
 - desc: Bump to 0.3.0.
-- registry: Bump to 0.2.0.
+- registry: Bump to 0.2.0, which builds the STM32F303xE, the STM32F411xE and the
+  STM32U5s by their names.
 - proto: Bump to 0.3.0.
 - arm: Bump to 0.3.0.
 - avr: Bump to 0.3.0. The feature `avr-classic` has only the chips with the

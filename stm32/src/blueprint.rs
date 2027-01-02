@@ -6,6 +6,10 @@ use std::sync::{Mutex, PoisonError};
 
 #[cfg(feature = "armv6m")]
 use microsim_arm::Cpu;
+#[cfg(any(feature = "stm32f3", feature = "stm32f4"))]
+use microsim_arm::v7m;
+#[cfg(feature = "stm32u5")]
+use microsim_arm::v8m;
 use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{Blueprint, Handle, Item, Part, SetupError};
@@ -54,8 +58,16 @@ fn family(chip: &Chip) -> Result<(Family, Place), Error> {
     match &chip.name[..] {
         #[cfg(feature = "stm32c0")]
         "STM32C031" => Ok((Family::C0, microsim_core::part::place::<Cpu>)),
+        #[cfg(feature = "stm32f3")]
+        "STM32F303xE" => Ok((Family::F3, microsim_core::part::place::<v7m::Cpu>)),
+        #[cfg(feature = "stm32f4")]
+        "STM32F411xE" => Ok((Family::F4, microsim_core::part::place::<v7m::Cpu>)),
         #[cfg(feature = "stm32g0")]
         "STM32G071" => Ok((Family::G0, microsim_core::part::place::<Cpu>)),
+        #[cfg(feature = "stm32u5")]
+        "STM32U535" | "STM32U545" | "STM32U575" | "STM32U585" | "STM32U595" | "STM32U5A5" => {
+            Ok((Family::U5, microsim_core::part::place::<v8m::Cpu>))
+        }
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }
 }

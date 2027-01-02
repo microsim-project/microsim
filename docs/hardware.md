@@ -3,8 +3,8 @@
 Firmware that uses something that is not modelled stops the run with a fault
 that names it. The documentation of each crate has the detail. Some chips and
 parts have a page of their own, with their pins, their parameters and what is
-not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr), the
-[STM32C031](../stm32/docs/stm32c031.md) and the
+not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr) and the
+[STM32s](#stmicroelectronics-stm32-in-microsim-stm32), and the
 [74HC595](../parts/docs/74hc595.md).
 
 ## Chips
@@ -43,15 +43,17 @@ The page of each chip has all that is not modelled. These are the main gaps.
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
+The page of each chip has all that is not modelled. These are the main gaps.
+
 | Chip | Core | Not modelled |
 |---|---|---|
-| [STM32C031][stm32c031] | Cortex-M0+ | the ADC, and some functions of other peripherals: see [its page](../stm32/docs/stm32c031.md) |
-| STM32G071 | Cortex-M0+ | the ADC, the DAC, the comparators, VREFBUF, the DMA and its DMAMUX, the CEC, the UCPDs |
-| STM32F303xD/E | Cortex-M4 | some peripherals, such as the ADCs |
-| STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
-| STM32U535, STM32U545 | Cortex-M33 | some peripherals |
-| STM32U575, STM32U585 | Cortex-M33 | some peripherals, such as UCPD1 |
-| STM32U595, STM32U5A5 | Cortex-M33 | some peripherals, such as UCPD1, and the high speed of the OTG_HS |
+| [STM32C031][stm32c031] | Cortex-M0+ | the ADC |
+| [STM32G071][stm32g071] | Cortex-M0+ | the ADC, the DAC, the comparators, VREFBUF, the DMA and its DMAMUX, the CEC, the UCPDs |
+| [STM32F303xE][stm32f303] | Cortex-M4 | the ADCs, the DAC, the comparators, the operational amplifiers, the TSC, TIM20, the FMC, the USB, the CAN, I2S, Stop and Standby mode, programming the flash |
+| [STM32F411xE][stm32f411] | Cortex-M4 | the OTG_FS, the SDIO, I2S, Stop and Standby mode |
+| [STM32U535][stm32u535], [STM32U545][stm32u545] | Cortex-M33 | the TSC |
+| [STM32U575][stm32u575], [STM32U585][stm32u585] | Cortex-M33 | the TSC, UCPD1 |
+| [STM32U595][stm32u595], [STM32U5A5][stm32u5a5] | Cortex-M33 | the TSC, UCPD1, the high speed of the OTG_HS |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 
@@ -257,7 +259,16 @@ These come with `microsim-board`, and other board files can use them by name:
 [attiny461a]: ../avr/docs/attiny461a.md
 [attiny441]: ../avr/docs/attiny441.md
 [attiny87]: ../avr/docs/attiny87.md
-[stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
+[stm32c031]: ../stm32/docs/stm32c031.md
+[stm32f303]: ../stm32/docs/stm32f303.md
+[stm32f411]: ../stm32/docs/stm32f411.md
+[stm32g071]: ../stm32/docs/stm32g071.md
+[stm32u535]: ../stm32/docs/stm32u535.md
+[stm32u545]: ../stm32/docs/stm32u545.md
+[stm32u575]: ../stm32/docs/stm32u575.md
+[stm32u585]: ../stm32/docs/stm32u585.md
+[stm32u595]: ../stm32/docs/stm32u595.md
+[stm32u5a5]: ../stm32/docs/stm32u5a5.md
 [py32f0]: https://www.puyasemi.com/en/py32_series.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
