@@ -218,6 +218,11 @@ impl Timer {
         self.counting.map_or(self.stopped_at, |counting| counting.count(now))
     }
 
+    /// Whether the timer does not count.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.counting.is_none()
+    }
+
     /// Whether the timer runs from `source`, or is about to.
     fn needs(&self, source: Source) -> bool {
         self.counting.is_some_and(|counting| counting.source == source)

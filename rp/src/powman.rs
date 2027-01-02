@@ -189,6 +189,9 @@ pub(crate) struct Powman {
     interrupts: [u32; 2],
     requests: Requests,
     wake: Wake,
+    /// It has nothing more to do until a register is written or a processor
+    /// sleeps.
+    settled: bool,
 }
 
 impl Powman {
@@ -211,6 +214,7 @@ impl Powman {
             interrupts,
             requests: Requests::default(),
             wake: Wake::default(),
+            settled: false,
         }
     }
 
@@ -250,6 +254,7 @@ impl Powman {
         let next = [self.timer.next_at(), power].into_iter().flatten().min();
         let next = next.map(|at| cx.clock.edge_at_or_after(at).max(cx.cycle + 1));
         self.wake.set(next, cx);
+        self.settled = self.power.is_steady() && self.timer.is_stopped();
         Ok(())
     }
 
@@ -353,7 +358,9 @@ impl Block for Powman {
     fn reset(&mut self) {}
 
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(Refused::Unmodelled(what)) = self.settle(cx) {
+        if !self.settled
+            && let Err(Refused::Unmodelled(what)) = self.settle(cx)
+        {
             return cx.fault(PeripheralFault::Unmodelled { what });
         }
         self.supply.detector.follow(self.wake.waker(), cx);
@@ -391,6 +398,7 @@ impl Block for Powman {
     /// ROM recognises two presses of a button.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         self.wake.chip_reset();
+        self.settled = false;
         self.supply.detector.chip_reset();
         self.power.chip_reset(cause, cx);
         match cause {

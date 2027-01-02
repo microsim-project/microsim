@@ -178,7 +178,7 @@ impl Platform {
     /// there.
     fn gate_follow(&mut self, cx: &BusCx) {
         let gates = &cx.shared::<Shared>().clocks.gates;
-        match (gates.has(gates.layout.of_registers("SIO")), self.gated) {
+        match (gates.has(gates.layout.sio), self.gated) {
             (false, None) => self.gated = Some(self.time(cx)),
             (true, Some(time)) => {
                 self.gated = None;

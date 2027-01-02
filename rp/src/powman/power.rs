@@ -377,6 +377,11 @@ impl Power {
         cx.memory(MemoryRequest::Restrict { addr, areas: area.into_iter().collect() });
     }
 
+    /// Whether no move to another state is under way.
+    pub(super) fn is_steady(&self) -> bool {
+        self.phase == Phase::Steady
+    }
+
     /// When there is something to do next, if nothing outside comes before.
     pub(super) fn next_at(&self, timer: &Timer, now: Time) -> Option<Time> {
         match self.phase {

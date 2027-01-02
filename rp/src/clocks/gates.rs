@@ -85,6 +85,8 @@ pub(crate) struct Layout {
     dma: Mask,
     /// `clk_ref` at the tick generators, if that has a gate.
     ticks: Mask,
+    /// The gate of the SIO.
+    pub(crate) sio: Mask,
     /// What only the SLEEP state can gate here.
     memories: Mask,
     /// The destinations in the order of [`To::ALL`], and the gate of `clk_sys`
@@ -118,6 +120,7 @@ pub(crate) static RP2040: Layout = Layout {
     busfabric: 1 << 4,
     dma: 1 << 5,
     ticks: 0,
+    sio: 1 << 23,
     // The ROM, the SRAM and the XIP.
     memories: 1 << 19 | 0x3F << 28 | 1 << 45,
     to: [
@@ -196,6 +199,7 @@ pub(crate) static RP2350: Layout = Layout {
     busfabric: 1 << 6,
     dma: 1 << 7,
     ticks: 1 << 49,
+    sio: 1 << 31,
     // The boot RAM, the OTP, the ROM, the ten banks of the SRAM and the XIP.
     memories: 1 << 4 | 0b11 << 15 | 1 << 27 | 0x3FF << 36 | 1 << 61,
     // The last is that of clk_hstx, in the place of the RP2040's clk_rtc.

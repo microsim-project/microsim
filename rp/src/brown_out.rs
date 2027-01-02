@@ -210,6 +210,15 @@ struct Seen {
     look_at: Option<Time>,
 }
 
+/// When the detector last looked at DVDD, and how long that holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Looked {
+    /// The changes of DVDD and of the chip's clock up to then.
+    changes: (u64, usize),
+    /// When it has to look again, if nothing changes before.
+    until: Option<Time>,
+}
+
 /// The brown-out detector.
 #[derive(Clone)]
 pub(crate) struct Detector {
@@ -234,6 +243,8 @@ pub(crate) struct Detector {
     seen: Time,
     /// What it waits for, by [`LOOK_WAIT`] and the like.
     waits: [Option<WaitFor>; 3],
+    /// Its last look, unless a register or a reset has changed it since.
+    looked: Option<Looked>,
 }
 
 /// The voltage that `vsel` of BOD selects: 0.473 V, and 43 mV more for each
@@ -278,6 +289,7 @@ impl Detector {
             from: None,
             seen: now,
             waits: [None; 3],
+            looked: None,
         }
     }
 
@@ -290,7 +302,7 @@ impl Detector {
     /// threshold tBOD.PROG.
     pub(crate) fn write(&mut self, value: u32, now: Time) {
         let (old, new) = (self.bod, value & (self.variant.vsel | EN));
-        self.bod = new;
+        (self.bod, self.looked) = (new, None);
         if new & EN & !old != 0 {
             self.from = Some(now + self.limits.enable);
         }
@@ -307,18 +319,28 @@ impl Detector {
     pub(crate) fn reset(&mut self, cause: Reset, now: Time) {
         let reset = self.variant.reset;
         (self.bod, self.vsel, self.next) = (reset, reset & self.variant.vsel, None);
+        self.looked = None;
         let by_supply = matches!(cause, Reset::PowerOn | Reset::BrownOut);
         self.from = (!by_supply).then_some(now + self.limits.enable);
     }
 
     /// A reset of the chip has forgotten the waits.
     pub(crate) fn chip_reset(&mut self) {
-        self.waits = [None; 3];
+        (self.waits, self.looked) = ([None; 3], None);
     }
 
     /// Have the detector look at DVDD, and reset the chip for it. `waker` has
     /// the chip poll the detector's block when it has to look again.
     pub(crate) fn follow(&mut self, waker: Option<&Waker>, cx: &mut BusCx) {
+        // Its block is polled at every access to a register of the chip. To
+        // look each time took 5 % of the time of a pin toggled by an RP2350.
+        let changes = (cx.nets.changes(self.dvdd), cx.clock.changes());
+        if let Some(looked) = self.looked
+            && looked.changes == changes
+            && looked.until.is_none_or(|until| cx.moment() < until)
+        {
+            return;
+        }
         let seen = self.look(cx);
         if cx.shared::<Shared>().brown_out != seen.watch {
             cx.shared_mut::<Shared>().brown_out = seen.watch;
@@ -339,6 +361,7 @@ impl Detector {
             }
             *before = on;
         }
+        self.looked = Some(Looked { changes, until: seen.look_at });
     }
 
     /// Look at DVDD, with the comparator at the threshold in effect.

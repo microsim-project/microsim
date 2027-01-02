@@ -389,6 +389,33 @@ fn a_low_run_ends_a_power_down() {
     assert_eq!(read(&mut mcu, LAST_SWCORE_PWRUP), 1);
 }
 
+/// Table 558: INTF forces an interrupt, and resets to 0. Table 95:
+/// POWMAN_IRQ_POW is interrupt 44, bit 12 of NVIC_ISPR1.
+#[test]
+fn a_reset_ends_a_forced_interrupt() {
+    // SCRATCH1 of the watchdog has the pending interrupts.
+    let program = thumb!(
+        "
+            ldr r0, =0xE000E204
+            ldr r1, =0x400D8010
+        1:  ldr r2, [r0]
+            str r2, [r1]
+            b 1b
+        "
+    );
+    let mut mcu = running(Arm, program);
+    let run = host_add(&mut mcu, "RUN");
+    write(&mut mcu, 0x4010_00E8, 1);
+    wait(&mut mcu, Time::from_us(50));
+    assert_eq!(read(&mut mcu, 0x400D_8010), 1 << 12);
+    mcu.drive(run, Drive::Low);
+    wait(&mut mcu, Time::from_us(10));
+    mcu.drive(run, Drive::HighZ);
+    wait(&mut mcu, Time::from_ms(1));
+    assert!(!mcu.chip.held_in_reset());
+    assert_eq!(read(&mut mcu, 0x400D_8010), 0);
+}
+
 /// Section 6.2.3.1: the switched core waits "until both processors enter
 /// __wfi()". One that slept and has been reset since runs.
 #[test]

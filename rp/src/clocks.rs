@@ -1015,25 +1015,26 @@ impl Clocks {
     /// and no channel of the DMA is busy. See [`gates`].
     fn sleep_follow(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let shared = cx.shared::<Shared>();
-        let tree = shared.clocks;
+        let before = shared.clocks.gates;
         // A reset wakes core 1.
         self.asleep[1] = self.asleep[1].filter(|&resets| resets == shared.core_1_resets);
         let [core_0, core_1] = self.asleep.map(|core| core.is_some());
-        if core_0 && shared.core_1_held && tree.gates.sleep_differs() {
+        if core_0 && shared.core_1_held && before.sleep_differs() {
             return Err(Refused::Unmodelled("sleep while processor 1 is held in reset"));
         }
         let asleep = core_0 && core_1 && !shared.dma_busy;
-        if asleep && self.stalled.contains(&true) && tree.gates.sleep_differs() {
+        if asleep && self.stalled.contains(&true) && before.sleep_differs() {
             return Err(Refused::Unmodelled(
                 "the SLEEP state with a Hazard3 that sleeps without msleep.POWERDOWN",
             ));
         }
-        let gates = tree.gates.with_asleep(asleep);
+        let gates = before.with_asleep(asleep);
         // Without gates of its own, the SLEEP state "will do nothing" (section
         // 2.15.3.5.2).
-        if gates == tree.gates || !gates.sleep_differs() {
+        if gates == before || !gates.sleep_differs() {
             return Ok(());
         }
+        let tree = shared.clocks;
         if self.counter.is_counting(cx.clock.time_of_edge(cx.cycle)) && !gates.keeps_clocks_asleep()
         {
             let what = "the frequency counter in the SLEEP state without the clock of CLOCKS";
