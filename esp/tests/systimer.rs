@@ -60,7 +60,7 @@ fn unit_0_counts_at_16_mhz_after_a_reset() {
     let mut mcu = idle();
     mcu.advance_to(Time::from_ms(1)).unwrap();
     let first = count(&mut mcu, 0);
-    assert!((16_000..=16_002).contains(&first), "{first}");
+    assert!((16_000..=16_004).contains(&first), "{first}");
     wait(&mut mcu, Time::from_ms(1));
     assert!((16_000..=16_004).contains(&(count(&mut mcu, 0) - first)));
     // UNIT1 does not work.
@@ -76,7 +76,7 @@ fn the_count_does_not_depend_on_the_clock_of_the_cpu() {
     mcu.set(SYSTEM + 0x58, 1 << 10);
     let first = count(&mut mcu, 0);
     wait(&mut mcu, Time::from_ms(1));
-    assert!((16_000..=16_002).contains(&(count(&mut mcu, 0) - first)));
+    assert!((16_000..=16_004).contains(&(count(&mut mcu, 0) - first)));
 }
 
 /// Section 10.4.1: VALUE_VALID "is asserted" when the count is logged, and
@@ -91,7 +91,10 @@ fn an_update_logs_the_count() {
     mcu.set(SYSTIMER + 0x04, 1 << 30);
     assert_eq!(mcu.get(SYSTIMER + 0x04), 0);
     assert_eq!(mcu.get(SYSTIMER + 0x44), first);
+    // An ESP32-C3 of revision 0.4 took 130 to 260 ns.
     wait(&mut mcu, Time::from_ns(100));
+    assert_eq!(mcu.get(SYSTIMER + 0x04), 0);
+    wait(&mut mcu, Time::from_ns(150));
     assert_eq!(mcu.get(SYSTIMER + 0x04), 1 << 29);
     assert!(mcu.get(SYSTIMER + 0x44) > first);
 }

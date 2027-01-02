@@ -12,9 +12,9 @@
 //! # Timing model
 //!
 //! No document has the time that a block takes. Here it is a cycle of
-//! CRYPTO_CLK (table 6.2-5) for each round of the algorithm: 80 with SHA-1 and
-//! 64 with the others.
-// TODO: measure on hardware.
+//! CRYPTO_CLK (table 6.2-5) for each round of the algorithm, 80 with SHA-1 and
+//! 64 with the others, and [`MORE`]. On an ESP32-C3 of revision 0.4 a program
+//! that waits for BUSY took as long with that.
 //!
 //! # Not modelled
 //!
@@ -45,6 +45,10 @@ const DATE: u32 = 0x2C;
 const H_0: u32 = 0x40;
 const H_7: u32 = 0x5C;
 const M_0: u32 = 0x80;
+
+/// The cycles of a block besides its rounds. With 4 to 8 a program sees the end
+/// as it did on the chip.
+const MORE: u64 = 6;
 const M_15: u32 = 0xBC;
 
 /// The values of SHA_MODE_REG (table 21.3-2).
@@ -140,7 +144,7 @@ impl Sha {
             // CPU_CLK, which APB_CLK is then too (table 6.2-4).
             _ => clocks.apb.beat(),
         };
-        self.done = clock.time_of(clock.edges(bus.time()) + rounds);
+        self.done = clock.time_of(clock.edges(bus.time()) + rounds + MORE);
     }
 }
 

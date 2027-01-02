@@ -613,8 +613,8 @@ impl Model for Timg {
             WDTCONFIG0..=WDTCONFIG5 => self.watchdog.conf[((offset - WDTCONFIG0) / 4) as usize],
             WDTWPROTECT => self.watchdog.key,
             // ESP-IDF sets a bit of it with a read before the write, which
-            // would clear other interrupts if it read anything but 0.
-            // TODO: measure on hardware.
+            // would clear other interrupts if it read anything but 0. So it is
+            // on an ESP32-C3 of revision 0.4.
             INT_CLR => 0,
             T0LOAD | WDTFEED => return Err(WRITE_ONLY),
             RTCCALICFG => {

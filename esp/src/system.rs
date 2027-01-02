@@ -21,9 +21,8 @@
 //! - the CRC of the RTC memory, and the encryption of the flash
 //!
 //! With CPU_WAIT_MODE_FORCE_ON clear, the CPU's clock stops while it waits for
-//! an interrupt. That changes nothing here.
-// TODO: measure on hardware whether the CPU's performance counter stands still
-// then. Here it counts on.
+//! an interrupt. That changes nothing here. The CPU's performance counter
+//! stands still with the bit set too, as on an ESP32-C3 of revision 0.4.
 
 use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
@@ -64,6 +63,7 @@ pub(crate) const CACHE_CONTROL_RESET: u32 = 0x5;
 const PRE_DIV_CNT: u32 = 0x3FF;
 const SOC_CLK_SEL: u32 = 3 << 10;
 const CLK_XTAL_FREQ: u32 = 12;
+const CLK_DIV_EN: u32 = 1 << 19;
 
 /// The first interrupt source of software's (table 8.3-1).
 const FROM_CPU_0: u32 = 50;
@@ -81,6 +81,8 @@ pub(crate) struct Gate {
     /// 0 for PERIP_CLK_EN0 and PERIP_RST_EN0, and 1 for the others.
     register: usize,
     bit: u32,
+    /// The bits that reset it.
+    resets: u32,
 }
 
 impl Gate {
@@ -97,12 +99,19 @@ impl Gate {
             "TIMG1" => (0, 15),
             // The place of SPI1 too.
             "SPI0" => return Some(SPI01),
-            "SHA" => (1, 2),
+            // "Resetting this bit also resets the SHA accelerator" goes for
+            // those of the digital signature and the HMAC. On an ESP32-C3 of
+            // revision 0.4 SHA stays at 0 while either is set.
+            "SHA" => return Some(Gate { register: 1, bit: 2, resets: 1 << 2 | 1 << 4 | 1 << 5 }),
             "USB_DEVICE" => return Some(USB_DEVICE),
             "SYSTIMER" => (0, 29),
             _ => return None,
         };
-        Some(Gate { register, bit })
+        Some(Gate::new(register, bit))
+    }
+
+    const fn new(register: usize, bit: u32) -> Gate {
+        Gate { register, bit, resets: 1 << bit }
     }
 
     /// Whether the clock is on.
@@ -112,18 +121,18 @@ impl Gate {
 
     /// Whether the peripheral is held in reset.
     pub fn is_held(self, bus: &BusCx) -> bool {
-        bus.shared::<Shared>().clocks.resets[self.register] >> self.bit & 1 != 0
+        bus.shared::<Shared>().clocks.resets[self.register] & self.resets != 0
     }
 }
 
 /// That of the USB Serial/JTAG.
-pub(crate) const USB_DEVICE: Gate = Gate { register: 0, bit: 23 };
+pub(crate) const USB_DEVICE: Gate = Gate::new(0, 23);
 
 /// That of SPI0 and SPI1.
-pub(crate) const SPI01: Gate = Gate { register: 0, bit: 1 };
+pub(crate) const SPI01: Gate = Gate::new(0, 1);
 
 /// That of the RAM of the UARTs.
-pub(crate) const UART_MEM: Gate = Gate { register: 0, bit: 24 };
+pub(crate) const UART_MEM: Gate = Gate::new(0, 24);
 
 #[derive(Clone)]
 pub(crate) struct System {
@@ -239,10 +248,10 @@ impl System {
             return Err(Refused::Unmodelled("a reset of the UARTs' RAM (SYSTEM_UART_MEM_RST)"));
         }
         let resets = &mut bus.shared_mut::<Shared>().clocks.resets[register];
-        let changed = std::mem::replace(resets, value) ^ value;
+        let before = std::mem::replace(resets, value);
         for &(gate, address) in &self.gates {
-            if gate.register == register && changed >> gate.bit & 1 != 0 {
-                let is_held = value >> gate.bit & 1 != 0;
+            let is_held = value & gate.resets != 0;
+            if gate.register == register && is_held != (before & gate.resets != 0) {
                 bus.peripheral_reset(address, is_held);
                 if !is_held {
                     bus.peripheral_signal(address, Signal { number: RELEASED, data: [0; 2] });
@@ -281,9 +290,16 @@ impl Model for System {
             RSA_PD_CTRL => self.rsa_pd_ctrl,
             CACHE_CONTROL => bus.shared::<Shared>().clocks.cache,
             CLOCK_GATE => 1,
-            // "This field is used to read XTAL frequency in MHz."
-            // TODO: measure on hardware. The same register has it reset to 0.
-            SYSCLK_CONF => self.sysclk_conf | ((XTAL_HZ / 1_000_000) as u32) << CLK_XTAL_FREQ,
+            // "This field is used to read XTAL frequency in MHz", and is 40 on
+            // an ESP32-C3 of revision 0.4, though the same register has it
+            // reset to 0. Bit 19 was set there with the crystal divided by 2.
+            // It is CLK_DIV_EN in ESP-IDF's `system_reg.h`, so it is clear here
+            // without a division.
+            SYSCLK_CONF => {
+                let crystal = ((XTAL_HZ / 1_000_000) as u32) << CLK_XTAL_FREQ;
+                let divides = self.sysclk_conf & PRE_DIV_CNT != 0;
+                self.sysclk_conf | crystal | if divides { CLK_DIV_EN } else { 0 }
+            }
             DATE => self.date,
             _ => return Err(Refused::NoModel),
         })

@@ -67,7 +67,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, Refused, WRITE_ONLY, cycle_of};
+use crate::block::{Block, Model, READ_ONLY, Refused, cycle_of};
 use crate::clocks::{Beat, Clocks, Counted};
 use crate::pads::{Input, U0TXD, output_set, pins_drive};
 use crate::system::UART_MEM;
@@ -696,7 +696,8 @@ impl Model for Uart {
             INT_RAW => self.int_raw,
             INT_ST => self.requests(),
             INT_ENA => self.int_ena,
-            INT_CLR => return Err(WRITE_ONLY),
+            // As on an ESP32-C3 of revision 0.4.
+            INT_CLR => 0,
             CLKDIV => self.registers.clkdiv,
             STATUS => self.status(),
             CONF0 => self.registers.conf0,

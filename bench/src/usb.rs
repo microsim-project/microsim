@@ -173,6 +173,9 @@ const ESP32C3: &[u8] = esp32c3_asm!(
         la a2, pll_end
     1:  lw a3, 0(a1)
         sw a3, 0(a0)
+    2:  lw a3, 0(a0)
+        slli a3, a3, 6
+        bltz a3, 2b             # I2C_RTC_BUSY
         addi a1, a1, 4
         bne a1, a2, 1b
 

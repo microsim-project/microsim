@@ -6,10 +6,11 @@
 //! run at, and while the clock of the registers is off. The longer cycle is the
 //! first after the start of the simulation.
 //!
-//! SYSTIMER_TIMER_UNITn_UPDATE logs the count at the next edge of CNT_CLK, and
-//! VALUE_VALID is clear until then.
-// TODO: measure on hardware how long VALUE_VALID takes, and the synchronisation
-// of the loads, which takes no time here.
+//! SYSTIMER_TIMER_UNITn_UPDATE logs the count at the third edge of CNT_CLK, and
+//! VALUE_VALID is clear until then. On an ESP32-C3 of revision 0.4 VALUE_VALID
+//! was set between 130 and 260 ns after the write, by the phase of the two.
+// TODO: measure on hardware the synchronisation of the loads, which takes no time
+// here, and the edge whose count is logged.
 //!
 //! A comparator starts as its WORK_EN or its PERIOD_MODE is set, and as its
 //! COMPn_LOAD is written: a target that it has met can be met again, and a
@@ -58,6 +59,8 @@ const CONF_BITS: u32 = 0xFFC0_0001;
 
 /// The fields of SYSTIMER_UNITn_OP_REG (registers 10.2 and 10.8).
 const VALUE_VALID: u32 = 1 << 29;
+/// The edges of CNT_CLK from an UPDATE to its log.
+const LOG_EDGES: u64 = 3;
 const UPDATE: u32 = 1 << 30;
 
 /// The fields of SYSTIMER_TARGETn_CONF_REG (register 10.16).
@@ -282,8 +285,8 @@ impl Model for Systimer {
             }
             COMP0_LOAD..=UNIT1_LOAD => return Err(WRITE_ONLY),
             // ESP-IDF sets a bit of it with a read before the write, which
-            // would clear other interrupts if it read anything but 0.
-            // TODO: measure on hardware.
+            // would clear other interrupts if it read anything but 0. So it is
+            // on an ESP32-C3 of revision 0.4.
             INT_CLR => 0,
             INT_ENA => self.int_ena,
             INT_RAW => self.int_raw,
@@ -302,7 +305,7 @@ impl Model for Systimer {
             UNIT0_OP | UNIT1_OP => {
                 if value & UPDATE != 0 {
                     let unit = &mut self.units[((offset - UNIT0_OP) / 4) as usize];
-                    (unit.logs_at, unit.is_valid) = (Some(now + 1), false);
+                    (unit.logs_at, unit.is_valid) = (Some(now + LOG_EDGES), false);
                 }
             }
             UNIT0_LOAD_HI..=UNIT1_LOAD_LO => {

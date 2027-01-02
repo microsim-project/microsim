@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, Element, Level};
 use microsim_core::units::Resistance;
 use microsim_esp::esp32c3::{Config, Standalone, Stop, device};
 
-use crate::chip::{Bus, IRAM, bench, chip, config, idle, idle_of, iram, level};
+use crate::chip::{Bus, IRAM, bench, chip, config, idle, idle_of, iram, level, wait};
 
 const GPIO: u32 = 0x6000_4000;
 const OUT: u32 = GPIO + 0x004;
@@ -268,21 +268,40 @@ fn a_pins_interrupt_is_pending_by_its_type() {
         mcu.drive(pad, Drive::Low);
         mcu.set(mux(3), MATRIX | IE);
         mcu.set(pin(3), int_type(kind) | INT_ENA);
-        mcu.run(2).unwrap();
+        mcu.run(5).unwrap();
         let mut found = vec![mcu.get(STATUS) == 1 << 3];
         for drive in [Drive::High, Drive::Low] {
             mcu.set(STATUS_W1TC, !0);
             mcu.drive(pad, drive);
-            mcu.run(2).unwrap();
+            mcu.run(5).unwrap();
             found.push(mcu.get(STATUS) == 1 << 3);
             mcu.set(STATUS_W1TC, !0);
-            mcu.run(2).unwrap();
+            mcu.run(5).unwrap();
             found.push(mcu.get(STATUS) == 1 << 3);
         }
         // A level that is over stays pending until its bit is cleared, which
         // the loop does just before the edge.
         assert_eq!(found, expected, "type {kind}");
     }
+}
+
+/// A program on an ESP32-C3 of revision 0.4 drove a pin that was its own input.
+/// A load right after the store had the level in IN and not in STATUS, where
+/// the next one had it, 12 cycles of a CPU at 160 MHz later.
+#[test]
+fn an_edge_gets_to_status_after_it_gets_to_in() {
+    let mut mcu = idle();
+    let pad = bench(&mut mcu, "GPIO3");
+    mcu.drive(pad, Drive::Low);
+    mcu.set(mux(3), MATRIX | IE);
+    mcu.set(pin(3), int_type(1) | INT_ENA);
+    mcu.run(5).unwrap();
+    mcu.drive(pad, Drive::High);
+    // APB_CLK has 20 MHz.
+    wait(&mut mcu, Time::from_ns(50));
+    assert_eq!((mcu.get(IN) >> 3 & 1, mcu.get(STATUS)), (1, 0));
+    wait(&mut mcu, Time::from_ns(200));
+    assert_eq!(mcu.get(STATUS), 1 << 3);
 }
 
 /// Registers 5.10 to 5.13: firmware sets and clears the bits, and PCPU_INT has

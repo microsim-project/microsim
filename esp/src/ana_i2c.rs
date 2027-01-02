@@ -7,9 +7,11 @@
 //! transfer goes, which has the same registers. The names of the fields are
 //! from esp-hal's `soc/esp32c3/regi2c.rs` too.
 //!
-//! A transfer takes no time here.
-// TODO: measure on hardware how long a transfer takes, and the values of the
-// registers after a reset. They read 0 here until the firmware writes them.
+//! A transfer takes [`TRANSFER`], in which `I2C_RTC_BUSY` is set. A register
+//! has its new value at once here, and a read its data.
+// TODO: measure on hardware how long a transfer takes at other clocks, and the
+// values of the registers after a reset. They read 0 here until the firmware
+// writes them.
 //!
 //! The PLL runs at 480 MHz or 320 MHz with the settings that ESP-IDF's
 //! `clk_ll_bbpll_set_config` has for a crystal of 40 MHz. With any other it has
@@ -18,11 +20,17 @@
 //!
 //! # Not modelled
 //!
-//! A fault: a block or a register that the headers do not name, a transfer to a
-//! block that ANA_CONFIG has off, and a change of the PLL's frequency while the
-//! CPU runs from it.
+//! A fault:
+//!
+//! - a block or a register that the headers do not name
+//! - a read from a block that ANA_CONFIG has off. On an ESP32-C3 of revision
+//!   0.4 it gives FF, as does one while other blocks are on too. A write
+//!   arrives.
+//! - a transfer during another
+//! - a change of the PLL's frequency while the CPU runs from it
 
 use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::block::{Model, Refused, is_chip_reset};
@@ -35,6 +43,11 @@ const ANA_CONFIG2: u32 = 0x48;
 
 /// The fields of I2C0_CTRL: `I2C_RTC_WR_CNTL` and, above it, `I2C_RTC_BUSY`.
 const WR_CNTL: u32 = 1 << 24;
+const BUSY: u32 = 1 << 25;
+
+/// How long a transfer takes: a read on an ESP32-C3 of revision 0.4, whose CPU
+/// ran at 160 MHz, to within 12 of its cycles.
+const TRANSFER: Time = Time::from_ns(1_500);
 
 /// The fields of ANA_CONF0: `I2C_MST_BBPLL_STOP_FORCE_LOW` starts the PLL's
 /// calibration, and `I2C_MST_BBPLL_CAL_DONE` says that it is done.
@@ -77,6 +90,8 @@ const O_DONE_FLAGS: u8 = 1 << 3 | 1;
 pub(crate) struct AnaI2c {
     /// I2C0_CTRL as it reads.
     ctrl: u32,
+    /// When the last transfer ends.
+    end: Time,
     ana_conf0: u32,
     ana_config: u32,
     ana_config2: u32,
@@ -88,6 +103,7 @@ impl AnaI2c {
     pub fn new() -> AnaI2c {
         AnaI2c {
             ctrl: 0,
+            end: Time::ZERO,
             ana_conf0: 0,
             ana_config: 0,
             ana_config2: 0,
@@ -123,6 +139,10 @@ impl AnaI2c {
     }
 
     fn transfer(&mut self, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
+        if bus.time() < self.end {
+            let what = "a transfer on the internal I2C bus during another (I2C_RTC_BUSY)";
+            return Err(Refused::Undefined(what));
+        }
         let [id, register, data, _] = value.to_le_bytes();
         let index = BLOCKS.iter().position(|block| block.id == id);
         let index = index.ok_or(Refused::Unmodelled("a block on the internal I2C bus"))?;
@@ -131,15 +151,12 @@ impl AnaI2c {
             return Err(Refused::Unmodelled("a register on the internal I2C bus"));
         }
         let held = self.registers[index][usize::from(register)];
-        // ESP-IDF v5.5.2 writes the registers of the PLL once more as the app
-        // starts, with the block off, and changes nothing by it.
-        // TODO: measure on hardware whether such a write arrives.
-        let changes_nothing = value & WR_CNTL != 0 && data == held;
-        if self.ana_config & block.off != 0 && !changes_nothing {
-            let what = "a transfer on the internal I2C bus to a block that ANA_CONFIG has off";
-            return Err(Refused::Undefined(what));
-        }
         if value & WR_CNTL == 0 {
+            if self.ana_config & block.off != 0 {
+                let what = "a read on the internal I2C bus from a block that ANA_CONFIG has off";
+                return Err(Refused::Undefined(what));
+            }
+            self.end = bus.time() + TRANSFER;
             self.ctrl = value & 0xFFFF | u32::from(held) << 16;
             return Ok(());
         }
@@ -150,6 +167,7 @@ impl AnaI2c {
             let what = "a change of the PLL's frequency while the CPU runs from it";
             return Err(Refused::Undefined(what));
         }
+        self.end = bus.time() + TRANSFER;
         if (id, register) == (ULP, 0) {
             let done = if data & IR_RESETB != 0 { O_DONE_FLAGS } else { 0 };
             self.registers[index][3] = done;
@@ -163,9 +181,9 @@ impl AnaI2c {
 }
 
 impl Model for AnaI2c {
-    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+    fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused> {
         Ok(match offset {
-            I2C0_CTRL => self.ctrl,
+            I2C0_CTRL => self.ctrl | if bus.time() < self.end { BUSY } else { 0 },
             ANA_CONF0 => {
                 let is_done = self.ana_conf0 & STOP_FORCE_LOW != 0 && self.pll_hz().is_some();
                 self.ana_conf0 | if is_done { CAL_DONE } else { 0 }

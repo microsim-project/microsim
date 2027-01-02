@@ -23,7 +23,8 @@ fn the_cpu_has_sram_0_until_the_cache_gets_it() {
         lui a0, 0x4037C
         lw a1, 0(a0)
         lui a2, 0x600C1
-        sw zero, 0x1C(a2)
+        li a3, 0xE
+        sw a3, 0x1C(a2)
         nop
         nop
         lw a1, 0(a0)
@@ -31,6 +32,15 @@ fn the_cpu_has_sram_0_until_the_cache_gets_it() {
         "
     ));
     assert_refuses(mcu.run(100), "an access of the CPU's to SRAM 0 while the cache has it");
+}
+
+/// Register 14.6 has bits 3 to 1 as reserved, with 7 after a reset. Once they
+/// were 0, an ESP32-C3 of revision 0.4 that ran from SRAM 1 stopped.
+#[test]
+fn clearing_the_reserved_bits_of_the_usage_of_the_sram_is_a_fault() {
+    for value in [0, 1, 0x6] {
+        assert_refuses(idle().try_set(USAGE_1, value), "PMS_INTERNAL_SRAM_USAGE_1_REG");
+    }
 }
 
 /// Register 14.5: the lock keeps PMS_INTERNAL_SRAM_USAGE_1_REG as it is, and

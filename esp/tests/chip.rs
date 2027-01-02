@@ -102,6 +102,8 @@ pub const ANA_I2C: u32 = 0x6000_E000;
 /// Write `data` to a register of the block `block` on the internal I2C bus.
 pub fn ana_write(mcu: &mut Standalone, block: u32, register: u32, data: u32) {
     mcu.set(ANA_I2C, 1 << 24 | data << 16 | register << 8 | block);
+    // I2C_RTC_BUSY.
+    wait(mcu, Time::from_us(2));
 }
 
 /// Set the PLL up for `mhz`, as ESP-IDF's `clk_ll_bbpll_set_config` does.

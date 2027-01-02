@@ -12,10 +12,11 @@
 //! A pin sets its bit in STATUS by INT_TYPE of its PINn register, whether or
 //! not INT_ENA enables the interrupt. The pins are looked at on each edge of
 //! the clock, and a level is pending for as long as it lasts: clearing its bit
-//! has no effect before.
-// TODO: measure on hardware:
-// - whether STATUS is set without INT_ENA, and what clearing the bit of a level does
-// - how many cycles there are from a pin to STATUS and to IN
+//! has no effect before. An ESP32-C3 of revision 0.4 did the same.
+//!
+//! On that chip a load right behind the store that changes a pin had the level
+//! in IN, and not yet in STATUS. The next one, 12 cycles of a CPU at 160 MHz
+//! later, had it in STATUS too. Here that takes [`SYNC`] cycles of APB_CLK.
 //!
 //! # Strapping pins
 //!
@@ -40,11 +41,11 @@
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, Refused, is_chip_reset};
+use crate::block::{Block, Model, READ_ONLY, Refused, cycle_of, is_chip_reset};
 use crate::pads::{INPUTS, PINS, Pin, input_select_set, pin_change, select_set};
 
 const OUT: u32 = 0x004;
@@ -71,6 +72,9 @@ const DATE: u32 = 0x6FC;
 /// A bit for each pin. Bits 25 to 22 "are invalid" (register 5.2).
 const ALL: u32 = (1 << PINS) - 1;
 
+/// The cycles of APB_CLK from a change of a pin to STATUS.
+const SYNC: u64 = 3;
+
 /// The fields of GPIO_PINn_REG (register 5.14).
 const SYNC2_BYPASS: u32 = 3;
 const PAD_DRIVER: u32 = 1 << 2;
@@ -93,6 +97,8 @@ pub(crate) struct Gpio {
     /// GPIO_PINn_REG.
     pins: [u32; PINS],
     status: u32,
+    /// What is on its way to STATUS, and when it gets there.
+    coming: Vec<(Time, u32)>,
     /// The levels of the pins when they were last looked at.
     seen: u32,
     clock_gate: u32,
@@ -108,6 +114,7 @@ impl Gpio {
             source,
             pins: [0; PINS],
             status: 0,
+            coming: Vec::new(),
             seen: 0,
             clock_gate: 1,
             date: 0x0200_6130,
@@ -177,26 +184,45 @@ impl Gpio {
         (0..PINS).filter(|&n| self.int_type(n) != 0).fold(0, |bits, n| bits | 1 << n)
     }
 
+    /// Set the bits of STATUS that are due at `now`.
+    fn status_advance(&mut self, now: Time) {
+        let status = &mut self.status;
+        self.coming.retain(|&(due, bits)| {
+            *status |= if due <= now { bits } else { 0 };
+            due > now
+        });
+    }
+
     /// Look at the pins that have an interrupt, and note which are pending.
     fn sense(&mut self, bus: &mut BusCx) {
+        let now = bus.time();
+        self.status_advance(now);
         let watched = self.watched();
         if watched == 0 {
             return;
         }
         let levels = Gpio::levels(bus, watched, "a GPIO's interrupt");
         let (rise, fall) = (levels & !self.seen, self.seen & !levels);
+        let mut changed = 0;
         for n in 0..PINS {
-            let pending = match self.int_type(n) {
-                1 => rise,
-                2 => fall,
-                3 => rise | fall,
-                4 => !levels,
-                5 => levels,
-                _ => 0,
+            // What is pending by a change, and by a level that was there
+            // before.
+            let (change, level) = match self.int_type(n) {
+                1 => (rise, 0),
+                2 => (fall, 0),
+                3 => (rise | fall, 0),
+                4 => (fall, !levels & !self.seen),
+                5 => (rise, levels & self.seen),
+                _ => (0, 0),
             };
-            self.status |= pending & 1 << n;
+            changed |= change & 1 << n;
+            self.status |= level & 1 << n;
         }
         self.seen = levels;
+        if changed != 0 {
+            let apb = bus.shared::<Shared>().clocks.apb.beat().hz();
+            self.coming.push((now + Time::from_ps(SYNC * 1_000_000_000_000 / apb), changed));
+        }
     }
 
     fn pin_write(&mut self, n: usize, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
@@ -276,12 +302,13 @@ impl Gpio {
 
 impl Model for Gpio {
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused> {
+        self.status_advance(bus.time());
         Ok(match offset {
             OUT => Gpio::bits(bus, |pin| pin.out),
             ENABLE => Gpio::bits(bus, |pin| pin.enable),
             // ESP-IDF sets a bit of them with a read before the write, which
-            // would change other pins if it read anything but 0.
-            // TODO: measure on hardware.
+            // would change other pins if it read anything but 0. So it is on an
+            // ESP32-C3 of revision 0.4.
             OUT_W1TS | OUT_W1TC | ENABLE_W1TS | ENABLE_W1TC | STATUS_W1TS | STATUS_W1TC => 0,
             STRAP => self.strap(bus),
             IN => Gpio::levels(bus, ALL, "GPIO_IN"),
@@ -303,6 +330,7 @@ impl Model for Gpio {
     }
 
     fn write(&mut self, offset: u32, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
+        self.status_advance(bus.time());
         match offset {
             OUT => Gpio::out_set(bus, |_| value)?,
             OUT_W1TS => Gpio::out_set(bus, |out| out | value)?,
@@ -350,10 +378,13 @@ pub(crate) async fn run(cx: Cx<Block<Gpio>>) {
     cx.running().await;
     cx.access(|block, bus| block.model.straps_sample(bus));
     loop {
-        let nets = cx.access(|block, bus| {
+        let (nets, due) = cx.access(|block, bus| {
             block.model.sense(bus);
-            block.model.nets(bus)
+            let due = block.model.coming.iter().map(|&(due, _)| due).min();
+            (block.model.nets(bus), due)
         });
-        first(nets.into_iter().map(|net| cx.changed(net)).chain([cx.written()])).await;
+        let due = due.map(|due| cx.until(cycle_of(&cx, due)));
+        let changes = nets.into_iter().map(|net| cx.changed(net));
+        first(changes.chain([cx.written()]).chain(due)).await;
     }
 }

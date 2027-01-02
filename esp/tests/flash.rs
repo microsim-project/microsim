@@ -132,7 +132,7 @@ fn set_up() -> (Standalone, Flash) {
 }
 
 fn cache_set_up(mcu: &mut Standalone) {
-    mcu.set(SRAM_USAGE_1, 0);
+    mcu.set(SRAM_USAGE_1, 0xE);
     mcu.set(SPI0 + CACHE_FCTRL, 5);
     mcu.set(SPI0 + USER1, 23 << 26);
     mcu.set(SPI0 + USER2, 7 << 28 | 0x03);
@@ -491,7 +491,7 @@ fn the_cpu_runs_a_program_in_the_flash() {
     mcu.set(ORDER, 0);
     flash_add(&mut mcu, &code[0].data);
     wait(&mut mcu, READY);
-    mcu.set(SRAM_USAGE_1, 0);
+    mcu.set(SRAM_USAGE_1, 0xE);
     mcu.set(SPI0 + CACHE_FCTRL, 5);
     mcu.set(SPI0 + USER1, 23 << 26);
     mcu.set(SPI0 + USER2, 7 << 28 | 0x03);

@@ -600,6 +600,14 @@ fn a_loopback_connects_the_outputs_to_the_inputs() {
     assert_eq!(mcu.get(UART0 + STATUS) >> 13 & 3, 0);
 }
 
+/// As on an ESP32-C3 of revision 0.4, though the manual has it as write-only.
+#[test]
+fn the_register_that_clears_interrupts_reads_as_zero() {
+    let mut mcu = uart0();
+    mcu.set(UART0 + INT_CLR, u32::MAX);
+    assert_eq!(mcu.get(UART0 + INT_CLR), 0);
+}
+
 /// Section 26.5.1.1: with UART_UPDATE_CTRL clear, the synchronous registers
 /// take effect after UART_REG_UPDATE is written, which hardware clears.
 #[test]
@@ -744,9 +752,7 @@ fn what_has_no_model_is_a_fault() {
     ] {
         assert_refuses(uart0().try_set(UART0 + offset, value), what);
     }
-    for (offset, what) in
-        [(INT_CLR, "a read of a write-only register"), (0x28, "LOWPULSE"), (0x64, "MEM_TX_STATUS")]
-    {
+    for (offset, what) in [(0x28, "LOWPULSE"), (0x64, "MEM_TX_STATUS")] {
         assert_refuses(uart0().try_get(UART0 + offset), what);
     }
 }

@@ -19,7 +19,7 @@ const S0: usize = 8;
 
 /// Store the cycles that 0, 1, 2, 3 and 8 loads from the address in s0 take
 /// with the read of the counter, and then those of the stores, each after a
-/// load.
+/// load. It waits until s0 is set.
 const PROGRAM: &[u8] = iram!(
     "
     .macro measure n, before, access
@@ -41,6 +41,8 @@ const PROGRAM: &[u8] = iram!(
     measure 3, \"\\before\", \"\\access\"
     measure 8, \"\\before\", \"\\access\"
     .endm
+    1:
+    beqz s0, 1b
     lui s1, 0x3FC81
     csrwi 0x7E0, 1
     series \"nop\", \"lw a3, 0(s0)\"

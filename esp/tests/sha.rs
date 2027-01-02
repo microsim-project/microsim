@@ -21,8 +21,23 @@ const PERIP_RST_EN1: u32 = 0x600C_001C;
 fn sha() -> Standalone {
     let mut mcu = idle();
     mcu.set(PERIP_CLK_EN1, 0x204);
-    mcu.set(PERIP_RST_EN1, 0x1FA);
+    mcu.set(PERIP_RST_EN1, 0x1CA);
     mcu
+}
+
+/// Table 16.3-2: a reset of the digital signature or of the HMAC resets SHA
+/// too. Both are in reset from the start (register 16.6), and SHA did not work
+/// on an ESP32-C3 of revision 0.4 before they were let out of it.
+#[test]
+fn the_resets_of_the_digital_signature_and_the_hmac_hold_it_too() {
+    let mut mcu = sha();
+    mcu.set(H_0, 0x123);
+    for reset in [1 << 2, 1 << 4, 1 << 5] {
+        mcu.set(PERIP_RST_EN1, 0x1CA | reset);
+        assert_refuses(mcu.try_get(H_0), "held in reset");
+        mcu.set(PERIP_RST_EN1, 0x1CA);
+        assert_eq!(mcu.get(H_0), 0);
+    }
 }
 
 /// `message` with its padding (section 21.4.1.1), in blocks.

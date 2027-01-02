@@ -1,8 +1,9 @@
 //! The clock of the CPU and the PLL. TRM 1.4 sections 6.2 and 16.4.
 
+use microsim_core::sim::Time;
 use microsim_esp::esp32c3::Standalone;
 
-use crate::chip::{ANA_I2C, Bus, ana_write, assert_refuses, chip, idle, iram, pll_set};
+use crate::chip::{ANA_I2C, Bus, ana_write, assert_refuses, chip, idle, iram, pll_set, wait};
 
 const SYSTEM: u32 = 0x600C_0000;
 const CPU_PER_CONF: u32 = SYSTEM + 0x08;
@@ -114,7 +115,8 @@ fn the_pll_can_be_set_up_again_while_the_cpu_runs_from_it() {
 /// "This field is used to read XTAL frequency in MHz" (register 16.10).
 #[test]
 fn the_frequency_of_the_crystal_reads_40() {
-    assert_eq!(idle().get(SYSCLK_CONF) >> 12 & 0x7F, 40);
+    // With the crystal divided by 2, as on an ESP32-C3 of revision 0.4.
+    assert_eq!(idle().get(SYSCLK_CONF), 0xA_8001);
 }
 
 /// ESP-IDF's `esp_rom_regi2c_read`: the data is in bits 23 to 16.
@@ -123,12 +125,40 @@ fn a_register_on_the_internal_i2c_bus_reads_back() {
     let mut mcu = idle();
     ana_write(&mut mcu, 0x6D, 4, 0x9A);
     mcu.set(ANA_I2C, 4 << 8 | 0x6D);
+    wait(&mut mcu, Time::from_us(2));
     assert_eq!(mcu.get(ANA_I2C), 0x9A << 16 | 4 << 8 | 0x6D);
     assert_refuses(mcu.try_set(ANA_I2C, 3 << 8 | 0x6D), "a register on the internal I2C bus");
     assert_refuses(mcu.try_set(ANA_I2C, 0x42), "a block on the internal I2C bus");
     // ANA_I2C_BBPLL_M: "Clear to enable BBPLL".
     mcu.set(ANA_I2C + 0x44, 0x3FF << 8);
     assert_refuses(mcu.try_set(ANA_I2C, 3 << 8 | 0x66), "that ANA_CONFIG has off");
+}
+
+/// `I2C_RTC_BUSY`. A read took an ESP32-C3 of revision 0.4 1.5 µs.
+#[test]
+fn a_transfer_on_the_internal_i2c_bus_takes_its_time() {
+    let mut mcu = idle();
+    mcu.set(ANA_I2C, 4 << 8 | 0x6D);
+    wait(&mut mcu, Time::from_ns(1_400));
+    assert_eq!(mcu.get(ANA_I2C) >> 25 & 1, 1);
+    assert_refuses(mcu.try_set(ANA_I2C, 4 << 8 | 0x6D), "during another");
+    wait(&mut mcu, Time::from_ns(200));
+    assert_eq!(mcu.get(ANA_I2C) >> 25 & 1, 0);
+}
+
+/// An ESP32-C3 of revision 0.4 took a write to a block that was off, and read
+/// it back once the block was on. ESP-IDF v5.5.2 writes the registers of the
+/// PLL once more as its app starts, with ANA_CONFIG left as the boot ROM has it
+/// after another block.
+#[test]
+fn a_write_reaches_a_block_that_is_off() {
+    let mut mcu = idle();
+    let config = mcu.get(ANA_I2C + 0x44);
+    mcu.set(ANA_I2C + 0x44, config | 1 << 18);
+    ana_write(&mut mcu, 0x69, 4, 0x61);
+    mcu.set(ANA_I2C + 0x44, config & !(1 << 18));
+    mcu.set(ANA_I2C, 4 << 8 | 0x69);
+    assert_eq!(mcu.get(ANA_I2C) >> 16 & 0xFF, 0x61);
 }
 
 /// `I2C_MST_BBPLL_CAL_DONE`, which ESP-IDF names, and the flags of the o-code
@@ -143,6 +173,7 @@ fn the_calibrations_of_the_analog_parts_finish() {
     assert_eq!(done(&mut mcu), 1);
     let flags = |mcu: &mut Standalone| {
         mcu.set(ANA_I2C, 3 << 8 | 0x61);
+        wait(mcu, Time::from_us(2));
         mcu.get(ANA_I2C) >> 16 & 0xFF
     };
     ana_write(&mut mcu, 0x61, 0, 0);
@@ -197,16 +228,4 @@ fn a_program_speeds_itself_up() {
     let period = edges[edges.len() - 1] - edges[edges.len() - 3];
     assert_eq!(period.as_ps() % 25_000, 0);
     assert_runs_at(&mut mcu, 40_000_000);
-}
-
-/// ESP-IDF v5.5.2 writes the registers of the PLL once more as its app starts,
-/// with ANA_CONFIG left as the boot ROM has it after another block.
-#[test]
-fn a_write_to_a_block_that_is_off_may_change_nothing() {
-    let mut mcu = idle();
-    pll_set(&mut mcu, 480);
-    mcu.set(ANA_I2C + 0x44, 0x3FF << 8);
-    ana_write(&mut mcu, 0x66, 4, 0x6B);
-    let what = "that ANA_CONFIG has off";
-    assert_refuses(mcu.try_set(ANA_I2C, 1 << 24 | 0x69 << 16 | 4 << 8 | 0x66), what);
 }

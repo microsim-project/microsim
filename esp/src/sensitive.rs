@@ -27,6 +27,7 @@ const INTERNAL_SRAM_USAGE_0: u32 = 0x018;
 const INTERNAL_SRAM_USAGE_1: u32 = 0x01C;
 /// SRAM 0 is the CPU's, in PMS_INTERNAL_SRAM_USAGE_1_REG (register 14.6).
 const CPU: u32 = 1;
+const RESERVED: u32 = 7 << 1;
 
 /// PMS_CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_n_REG, of which the first
 /// is the lock.
@@ -240,8 +241,15 @@ impl Model for Sensitive {
                 self.registers.set(offset, kept | value & 1)?;
             }
             INTERNAL_SRAM_USAGE_1 => {
-                // "0x7" is the reset value of its bits 3 to 1, which are
-                // reserved. The boot ROM writes 0 to them.
+                // Its bits 3 to 1 are reserved, with "0x7" as their value after
+                // a reset, which the boot ROM keeps. An ESP32-C3 of revision
+                // 0.4 stopped after they were cleared, as if the CPU had no
+                // SRAM 1.
+                if value & RESERVED != RESERVED {
+                    let what = "a write of 0 to the reserved bits of \
+                                PMS_INTERNAL_SRAM_USAGE_1_REG";
+                    return Err(Refused::Undefined(what));
+                }
                 self.registers.set(offset, value & 0xF)?;
                 bus.shared_mut::<Shared>().cache_has_sram0 = self.is_cache();
             }

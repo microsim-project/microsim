@@ -84,7 +84,7 @@ fn with_flash(elf: &[u8], image: &[u8], address: u32) -> Standalone {
         (0x6000_80B0, 0x8F1D_312A), // SWD_WPROTECT
         (0x6000_80AC, 1 << 30),     // SWD_CONF
         // What the boot ROM does, and the boot loader.
-        (0x600C_101C, 0),           // SRAM_USAGE_1: SRAM 0 is the cache's
+        (0x600C_101C, 0xE),         // SRAM_USAGE_1: SRAM 0 is the cache's
         (0x6000_303C, 5),           // SPI0's CACHE_FCTRL
         (0x6000_301C, 23 << 26),    // USER1: addresses of 24 bits
         (0x6000_3020, 7 << 28 | 3), // USER2: Read Data (03h)
