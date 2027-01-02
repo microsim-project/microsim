@@ -102,8 +102,8 @@ ch32 = ["qingke", "dep:microsim-ch32", "microsim-registry/ch32"]
 msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
 # Every Raspberry Pi chip.
 rp = ["rp2040", "rp2350"]
-# The RP2040 is built from ARM cores and the RP2350 from RISC-V ones, so these
-# bring `armv6m` and `hazard3` along.
+# The RP2040 is built from ARMv6-M cores, and the RP2350 from ARMv8-M and RISC-V
+# ones, so these bring `armv6m`, and `armv8m` and `hazard3`, along.
 rp2040 = [
   "armv6m",
   "dep:microsim-rp",
@@ -111,6 +111,7 @@ rp2040 = [
   "microsim-registry/rp2040",
 ]
 rp2350 = [
+  "armv8m",
   "hazard3",
   "dep:microsim-rp",
   "microsim-rp/rp2350",
