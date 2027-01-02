@@ -87,7 +87,7 @@
 mod clkdiv;
 mod sm;
 mod state;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "rp2040", feature = "rp2350")))]
 mod tests;
 
 use clkdiv::Divider;

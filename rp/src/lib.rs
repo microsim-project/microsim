@@ -8,7 +8,11 @@
 
 #![cfg_attr(
     not(all(feature = "rp2040", feature = "rp2350")),
-    allow(dead_code, reason = "the shared modules have what only one of the chips uses")
+    allow(
+        dead_code,
+        unused_macros,
+        reason = "the shared modules have what only one of the chips uses"
+    )
 )]
 
 #[cfg(feature = "rp2350")]
@@ -17,7 +21,7 @@ mod adc;
 pub mod blueprint;
 #[cfg(feature = "rp2350")]
 mod bootram;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "rp2040", feature = "rp2350")))]
 mod both;
 mod brown_out;
 mod bus;

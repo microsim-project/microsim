@@ -101,7 +101,7 @@ use crate::dreq::Source;
 
 mod sniffer;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "rp2040", feature = "rp2350")))]
 mod tests;
 
 /// What the DMA of a chip has of its own.
