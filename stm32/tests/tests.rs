@@ -35,6 +35,7 @@ mod u575_firmware;
 mod u585_description;
 #[cfg(feature = "stm32u5")]
 mod u595_description;
+#[cfg(feature = "stm32u5")]
 mod u599_description;
 #[cfg(feature = "stm32u5")]
 mod u5a5_firmware;
