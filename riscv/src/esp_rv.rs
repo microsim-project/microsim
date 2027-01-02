@@ -63,4 +63,24 @@ pub trait Bus {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), Self::Io>, ComponentFault>;
+
+    /// How long an access to `addr`, a store or a load, keeps the core's
+    /// memory stage busy. One cycle, as for the SRAM, unless the bus says
+    /// otherwise.
+    fn occupancy(&self, _addr: u32, _stores: bool) -> Occupancy {
+        Occupancy::ONE
+    }
+}
+
+/// How long an access keeps the core's memory stage busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Occupancy {
+    pub cycles: Cycles,
+    /// It ends at a cycle that is a multiple of this, as one on a bus with a
+    /// slower clock ends at an edge of that.
+    pub grid: Cycles,
+}
+
+impl Occupancy {
+    pub const ONE: Occupancy = Occupancy { cycles: 1, grid: 1 };
 }

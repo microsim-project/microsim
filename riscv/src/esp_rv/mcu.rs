@@ -29,7 +29,7 @@ use microsim_core::{ComponentFault, FindingKind, Lines, sim};
 pub use super::assist::Config as AssistConfig;
 use super::assist::{self, Assist};
 use super::matrix::Matrix;
-use super::{Bus, Cpu};
+use super::{Bus, Cpu, Occupancy};
 use crate::encoding::{imm_j, opcode};
 use crate::{Answer, Cycles, Progress, Size, compressed};
 
@@ -53,8 +53,31 @@ pub struct Config {
     pub code: Vec<RangeInclusive<u32>>,
     /// The address of the interrupt matrix's registers, if the chip has it.
     pub matrix: Option<u32>,
+    /// The addresses where loads and stores keep the core waiting. The first
+    /// that has an address counts. Elsewhere each takes a cycle.
+    pub waits: Vec<Waits>,
+    /// The highest frequency of the peripherals' bus. It runs at the core's
+    /// clock up to that, and above it at a part of it.
+    pub bus_hz: u64,
     /// The Debug Assistant, if the chip has it.
     pub assist: Option<assist::Config>,
+}
+
+/// How long loads and stores at some addresses take, which
+/// [`Bus::occupancy`] is for.
+#[derive(Clone, Debug)]
+pub struct Waits {
+    pub addresses: RangeInclusive<u32>,
+    pub load: Wait,
+    pub store: Wait,
+}
+
+/// The time of an access: cycles of the core, and cycles of the peripherals'
+/// bus. An access that takes any of those ends with one.
+#[derive(Clone, Copy, Debug)]
+pub struct Wait {
+    pub core: Cycles,
+    pub bus: Cycles,
 }
 
 /// The size of the interrupt matrix's block of registers. ESP32-C3 TRM 1.4,
@@ -63,9 +86,17 @@ const MATRIX_SIZE: u32 = 0x1000;
 
 impl Config {
     /// A chip with `core`, whose code runs from memory only, without an
-    /// interrupt matrix and the Debug Assistant.
+    /// interrupt matrix and the Debug Assistant, and whose accesses do not
+    /// wait.
     pub fn new(core: super::Config) -> Config {
-        Config { core, code: Vec::new(), matrix: None, assist: None }
+        Config {
+            core,
+            code: Vec::new(),
+            matrix: None,
+            waits: Vec::new(),
+            bus_hz: u64::MAX,
+            assist: None,
+        }
     }
 }
 
@@ -123,7 +154,10 @@ impl Hart {
         let lines = match &mut self.matrix {
             Some(matrix) => {
                 let own = self.assist.as_ref().map_or(0, Assist::sources);
-                matrix.sources_set(lines.low() | own, now);
+                // A store that requests an interrupt does so as it ends on the
+                // bus.
+                let since = now.max(self.cpu.store_end());
+                matrix.sources_set(lines.low() | own, since);
                 matrix.lines(now)
             }
             None => lines.low() as u32,
@@ -261,6 +295,15 @@ impl Bus for InstructionBus<'_> {
             assist.write_elsewhere(addr, value);
         }
         Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
+    }
+
+    #[inline]
+    fn occupancy(&self, addr: u32, stores: bool) -> Occupancy {
+        let waits = self.config.waits.iter().find(|waits| waits.addresses.contains(&addr));
+        let Some(waits) = waits else { return Occupancy::ONE };
+        let Wait { core, bus } = if stores { waits.store } else { waits.load };
+        let ratio = self.chip.clock().hz().div_ceil(self.config.bus_hz) as Cycles;
+        Occupancy { cycles: core + bus * ratio, grid: if bus == 0 { 1 } else { ratio } }
     }
 }
 

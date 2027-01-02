@@ -337,6 +337,38 @@ fn an_instruction_waits_for_a_peripheral_that_answers_later() {
     assert_eq!(lit, us(57));
 }
 
+/// The bus has a quarter of the CPU's clock. A store takes 2 cycles of the CPU
+/// and 1 of the bus, and ends at an edge of the bus. The next instruction runs
+/// meanwhile, and the one after it waits, as does one that uses what a load
+/// reads.
+#[test]
+fn the_core_waits_for_an_access_that_takes_longer() {
+    let elf = asm!(
+        "
+        csrwi 0x7e0, 1
+        lui a0, 0x60000
+        sw zero, 0(a0)
+        csrr a1, 0x7e2
+        csrr a2, 0x7e2
+        lw a3, 0(a0)
+        add a3, a3, a3
+        csrr a4, 0x7e2
+        j .
+        "
+    );
+    let mut config = mcu::Config::new(super::Config::new(FLASH));
+    config.bus_hz = 250_000;
+    let wait = mcu::Wait { core: 2, bus: 1 };
+    config.waits.push(mcu::Waits { addresses: LED..=LED + 3, load: wait, store: wait });
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let (mut mcu, _) = chip_of(builder, elf, false);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    // The store runs in cycle 2, and is on the bus from 3 to 9, so to 12. The
+    // load runs in cycle 13, and is on the bus from 14 to 20.
+    assert_eq!([A1, A2, A4].map(|n| mcu.cpu.x(n)), [3, 12, 21]);
+}
+
 /// A fetch from a peripheral waits for the word, and then starts again.
 /// A peripheral resets the core and nothing else, by the core's own write or
 /// while it goes round in a loop: the peripheral keeps its count.

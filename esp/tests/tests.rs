@@ -6,6 +6,7 @@
 mod apb_ctrl;
 mod assist_debug;
 mod boot;
+mod bus;
 mod chip;
 mod clocks;
 mod efuse;

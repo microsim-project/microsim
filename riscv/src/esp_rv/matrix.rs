@@ -5,10 +5,12 @@
 //! ESP32-C3 TRM 1.4, chapter 8 for the matrix and section 1.5 for the
 //! controller. Their registers are in one block.
 //!
-//! An interrupt that is requested reaches the CPU 4 cycles later, and so does
-//! one that a write to a register lets through: "the Interrupt Controller has a
-//! fixed latency of 4 cycles" (section 1.5.3.1). The manual gives it for a
-//! request that is made. One that goes away is gone at once here.
+//! An interrupt that a write to a register lets through reaches the CPU 4
+//! cycles later: "the Interrupt Controller has a fixed latency of 4 cycles"
+//! (section 1.5.3.1). One that a source requests takes 6. That is measured on
+//! an ESP32-C3 of revision 0.4 with SYSTEM_CPU_INTR_FROM_CPU_0_REG, from the
+//! end of the store to it. The manual gives the latency for a request that is
+//! made. One that goes away is gone at once here.
 
 use microsim_core::ComponentFault;
 
@@ -40,6 +42,8 @@ const INTERRUPTS: u32 = !1;
 
 /// The cycles from a request to the CPU. Section 1.5.3.1.
 const LATENCY: u64 = 4;
+/// The cycles from a source to the controller. See the module.
+const MATRIX_LATENCY: u64 = 2;
 
 const NO_REGISTER: ComponentFault =
     ComponentFault::Unmodelled { what: "an address of the interrupt matrix that has no register" };
@@ -107,7 +111,7 @@ impl Matrix {
     pub fn sources_set(&mut self, sources: u64, now: u64) {
         if sources != self.sources {
             self.sources = sources;
-            self.settle(now);
+            self.settle(now + MATRIX_LATENCY);
         }
     }
 
@@ -349,13 +353,14 @@ mod tests {
 
     /// TRM section 1.5.3.1: "any interrupt that is asserted to the controller
     /// will take exactly 4 cycles before the CPU starts processing the
-    /// interrupt".
+    /// interrupt". A source reaches the controller 2 cycles after it requests
+    /// one, measured on an ESP32-C3 of revision 0.4.
     #[test]
-    fn an_interrupt_reaches_the_cpu_after_4_cycles() {
+    fn an_interrupt_reaches_the_cpu_after_6_cycles() {
         let mut matrix = matrix(&[(map(0), 1), (ENABLE, 2), (pri(1), 1)]);
         matrix.sources_set(1, 100);
-        assert_eq!((matrix.lines(103), matrix.lines(104)), (0, 2));
-        assert_eq!(matrix.next_event(), Some(104));
+        assert_eq!((matrix.lines(105), matrix.lines(106)), (0, 2));
+        assert_eq!(matrix.next_event(), Some(106));
         matrix.sources_set(0, 110);
         assert_eq!((matrix.lines(110), matrix.next_event()), (0, None));
     }

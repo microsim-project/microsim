@@ -367,6 +367,8 @@ impl Config {
         let (first, last) = external::WINDOWS[1];
         config.code.push(first..=last);
         config.matrix = Some(modelled(chip, "interrupt_core0")?.1);
+        config.waits = waits();
+        config.bus_hz = APB_HZ;
         let (assist, base) = modelled(chip, "assist_debug")?;
         let source = assist.interrupts.first().ok_or("its ASSIST_DEBUG has no interrupt")?.number;
         // SYSTEM_CPU_PERI_CLK_EN_REG and SYSTEM_CPU_PERI_RST_EN_REG are the
@@ -476,6 +478,31 @@ impl Config {
 
 /// The addresses of the instruction bus. Section 3.3.1.
 const INSTRUCTION_BUS: (u32, u32) = (0x4000_0000, 0x4FFF_FFFF);
+
+/// The highest frequency of APB_CLK. TRM 1.4, table 6.2-4.
+const APB_HZ: u64 = 80_000_000;
+
+/// How long the CPU's accesses to what is not SRAM, ROM or flash take.
+///
+/// No document has it. Measured with mpccr on an ESP32-C3 of revision 0.4, as
+/// zero to eight accesses in a row with the CPU at 160 MHz and at 80 MHz, of
+/// GPIO, IO_MUX, UART0, SYSTIMER, TIMG0 and SHA, of RTC_CNTL and the eFuses, of
+/// SYSTEM, the interrupt matrix, EXTMEM, ASSIST_DEBUG and SENSITIVE, which was
+/// only read, and of the RTC memory. The others are taken to be like their
+/// neighbours. Stores to RTC_CNTL took 40 cycles each at 160 MHz and not 48, if
+/// more than two came in a row.
+fn waits() -> Vec<mcu::Waits> {
+    let waits = |addresses, load, store| {
+        let [load, store] = [load, store].map(|(core, bus)| mcu::Wait { core, bus });
+        mcu::Waits { addresses, load, store }
+    };
+    vec![
+        waits(0x5000_0000..=0x5000_1FFF, (2, 0), (3, 0)),
+        waits(0x6000_8000..=0x6000_8FFF, (0, 24), (0, 24)),
+        waits(0x600C_0000..=0x600C_FFFF, (2, 0), (3, 0)),
+        waits(0x6000_0000..=0x600B_FFFF, (2, 2), (2, 3)),
+    ]
+}
 
 /// The start and the size of the memory `name` of `chip`.
 fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {

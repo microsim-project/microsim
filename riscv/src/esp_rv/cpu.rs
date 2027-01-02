@@ -37,6 +37,7 @@
 //! | DIV, DIVU, REM, REMU | 3, and 1 for each leading zero of the divisor's magnitude |
 //! | FENCE, FENCE.I | 4 |
 //! | MRET, and entering a handler | 5 |
+//! | WFI, without the time asleep | 6 |
 //! | All others | 1 |
 //!
 //! One more passes before an instruction that uses what the one before it
@@ -45,6 +46,16 @@
 //! more pass, if no other comes right after it, as the next instructions are
 //! fetched over that bus. Eight in a row took four cycles more than that on the
 //! chip, for which there is no rule here.
+//!
+//! A load or store leaves the core for its memory stage, which keeps it for as
+//! long as the [`Bus`] says: see [`Bus::occupancy`]. The next instruction can
+//! run meanwhile, unless it uses what is loaded. The one after that waits for
+//! the stage to be free. This is how the cycles came out on the chip with the
+//! peripherals, of which [`mcu::Config::waits`](super::mcu::Config::waits) has
+//! the times.
+//!
+//! An access has its effect as its instruction runs here, and not as its time
+//! on the bus ends.
 
 use std::convert::Infallible;
 
@@ -55,7 +66,7 @@ use super::csr::{
     Refused, Update,
 };
 use super::pmp::Access;
-use super::{Bus, counter};
+use super::{Bus, Occupancy, counter};
 use crate::compressed::expand;
 use crate::encoding::{funct3, funct7, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
 use crate::{Answer, Cycles, Progress, Size, alu};
@@ -195,7 +206,11 @@ const JAL: Cycles = 2;
 const JUMP: Cycles = 3;
 const MULH: Cycles = 5;
 const FENCE: Cycles = 4;
-/// The cycles of entering a handler for an exception, and of MRET. Measured as
+/// The cycles of WFI without the time asleep, which mpccr does not count. Which
+/// of them are before the sleep and which after it is not known: all are before
+/// it here.
+const WFI: Cycles = 6;
+/// The cycles of entering a handler, and of MRET. Measured as
 /// the entry, and as a round trip of an ECALL less the rest.
 const TRAP: Cycles = 5;
 const MRET: Cycles = 5;
@@ -235,6 +250,14 @@ pub struct Cpu {
     is_user: bool,
     /// What the next instruction can have to wait for.
     before: Before,
+    /// The cycle at which the memory stage is free of the last instruction, and
+    /// of the one before that, for which the next one waits.
+    free: u64,
+    free_before: u64,
+    /// The cycle at which the last store ends on its bus.
+    store_end: u64,
+    /// How long the access of the instruction being executed takes.
+    occupancy: Occupancy,
     /// The cycles that the instruction being executed waited.
     waited: Cycles,
     /// The address of the second access of a load that was split, if that was
@@ -262,6 +285,10 @@ impl Cpu {
             asleep: None,
             is_user: false,
             before: Before::Nothing,
+            free: 0,
+            free_before: 0,
+            store_end: 0,
+            occupancy: Occupancy::ONE,
             waited: 0,
             split_load: None,
             is_compressed: false,
@@ -291,6 +318,11 @@ impl Cpu {
         if n != 0 {
             self.x[n] = value;
         }
+    }
+
+    /// The cycle at which the store that the core ran last ends on its bus.
+    pub(super) fn store_end(&self) -> u64 {
+        self.store_end
     }
 
     /// Whether the core sleeps in WFI.
@@ -420,7 +452,7 @@ impl Cpu {
         let value = answer?;
         match pending {
             Pending::Load(load) => self.load_read(bus, load, value),
-            Pending::Store => Ok(self.finish(BASE, counter::STORE)),
+            Pending::Store => Ok(self.finish_access(BASE, counter::STORE)),
             Pending::Fetch => Ok(Progress::Done(0)),
         }
     }
@@ -469,6 +501,18 @@ impl Cpu {
         Progress::Done(self.pass(waited + cycles))
     }
 
+    /// Finish a load or store, which the memory stage then has.
+    fn finish_access<Io>(&mut self, cycles: Cycles, event: u32) -> Progress<Io> {
+        let progress = self.finish(cycles, event);
+        let Occupancy { cycles, grid } = self.occupancy;
+        let end = self.free.max(self.now) + u64::from(cycles);
+        self.free = if grid == 1 { end } else { end.next_multiple_of(grid.into()) };
+        if event == counter::STORE {
+            self.store_end = self.free;
+        }
+        progress
+    }
+
     /// Finish an instruction that jumps.
     fn finish_jump<Io>(&mut self, cycles: Cycles, events: u32) -> Progress<Io> {
         self.before = Before::Jump;
@@ -480,12 +524,13 @@ impl Cpu {
         !self.is_compressed && !self.at.is_multiple_of(4)
     }
 
-    /// The cycles that the instruction `op` waits for the one before it.
+    /// The cycles that the instruction `op` waits for those before it.
     fn wait_of(&self, before: Before, op: u32) -> Cycles {
+        let until = |cycle: u64| cycle.saturating_sub(self.now) as Cycles;
         let uses = |rd| rd != 0 && sources(op).contains(&rd);
-        match before {
-            Before::Nothing => 0,
-            Before::Load(rd) => uses(rd).into(),
+        let wait = match before {
+            Before::Load(rd) if uses(rd) => until(self.free),
+            Before::Nothing | Before::Load(_) => 0,
             Before::InstructionBus(rd) => {
                 let addr = match op & 0x7F {
                     opcode::LOAD => Some(imm_i(op)),
@@ -500,7 +545,8 @@ impl Cpu {
                 }
             }
             Before::Jump => self.crosses_words().into(),
-        }
+        };
+        wait.max(until(self.free_before))
     }
 
     fn is_on_instruction_bus(&self, addr: u32) -> bool {
@@ -550,6 +596,7 @@ impl Cpu {
         };
         let before = std::mem::replace(&mut self.before, Before::Nothing);
         self.waited = self.wait_of(before, op);
+        self.free_before = self.free;
         let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
         let result = match op & 0x7F {
             opcode::LUI => imm_u(op),
@@ -624,7 +671,7 @@ impl Cpu {
             }
             // WFI. Register 1.5, TW.
             0x1050_0073 if !self.is_user || self.csrs.mstatus & MSTATUS_TW == 0 => {
-                let progress = self.finish(BASE, 0);
+                let progress = self.finish(WFI, 0);
                 self.asleep = Some(self.now);
                 return Ok(progress);
             }
@@ -667,6 +714,7 @@ impl Cpu {
         if load.is_split() {
             self.split_load = Some((load.addr & !3) + 4);
         }
+        self.occupancy = bus.occupancy(load.addr, false);
         let read = if load.addr.is_multiple_of(load.size.bytes()) {
             bus.read(load.addr, load.size, self.waited)?
         } else {
@@ -692,7 +740,7 @@ impl Cpu {
         if addr.is_multiple_of(size.bytes()) {
             self.set_x(rd, alu::load_extend(value, size, signed));
             self.access_leaves(addr, rd);
-            return Ok(self.finish(BASE, counter::LOAD));
+            return Ok(self.finish_access(BASE, counter::LOAD));
         }
         let (low, high) = match low {
             Some(low) => (low, value),
@@ -714,7 +762,7 @@ impl Cpu {
         self.set_x(rd, alu::load_extend(value, size, signed));
         let cycles = BASE + Cycles::from(load.is_split());
         self.access_leaves(addr, rd);
-        Ok(self.finish(cycles, counter::LOAD))
+        Ok(self.finish_access(cycles, counter::LOAD))
     }
 
     /// Run a store. A misaligned one writes its bytes.
@@ -729,12 +777,13 @@ impl Cpu {
         self.data_check(addr, size, Access::Store)
             .map_err(|addr| Trap::Exception(Exception::Store(addr)))?;
         self.access_leaves(addr, 0);
+        self.occupancy = bus.occupancy(addr, true);
         if addr.is_multiple_of(size.bytes()) {
             if let Answer::Io(io) = bus.write(addr, size, value, self.waited)? {
                 self.pending = Some(Pending::Store);
                 return Ok(Progress::Waiting(io));
             }
-            return Ok(self.finish(BASE, counter::STORE));
+            return Ok(self.finish_access(BASE, counter::STORE));
         }
         let is_split = is_split(addr, size);
         for i in 0..size.bytes() {
@@ -746,7 +795,7 @@ impl Cpu {
                 return Err(ComponentFault::Unsupported { pc: self.at, what }.into());
             }
         }
-        Ok(self.finish(BASE + Cycles::from(is_split), counter::STORE))
+        Ok(self.finish_access(BASE + Cycles::from(is_split), counter::STORE))
     }
 
     /// Raise a breakpoint exception if a trigger matches an access.

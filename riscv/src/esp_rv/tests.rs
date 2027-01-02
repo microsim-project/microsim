@@ -776,7 +776,8 @@ fn an_interrupt_ends_wfi_even_if_it_is_not_taken() {
     assert_eq!(machine.cpu.x(A0), 1);
 }
 
-/// TRM register 1.12: "Cycle count does not increment during WFI mode".
+/// TRM register 1.12: "Cycle count does not increment during WFI mode". An
+/// ESP32-C3 of revision 0.4 counted 7 cycles over a sleep of 1 ms.
 #[test]
 fn the_counter_stands_still_in_wfi() {
     let mut machine = machine(asm!(
@@ -794,7 +795,7 @@ fn the_counter_stands_still_in_wfi() {
     machine.cpu.lines_set(1 << 1);
     assert_eq!(machine.run(100), Ok(Stop::Halted));
     assert!(machine.cycles() > cycles + 1000);
-    assert_eq!(machine.cpu.x(A0), 2);
+    assert_eq!(machine.cpu.x(A0), 7);
 }
 
 // ---- U-mode and the PMP ----

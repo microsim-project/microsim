@@ -79,13 +79,13 @@ fn a_software_system_reset_leaves_the_rtc_and_the_memory() {
 fn a_software_cpu_reset_leaves_the_peripherals() {
     let mut mcu = chip(iram!(
         "
-        # Count the starts in the RTC's store, and stop after the second.
+        # Count the starts in the RTC's store, and go on from the second.
         lui s0, 0x60008
         lw a0, 0x50(s0)
         addi a0, a0, 1
         sw a0, 0x50(s0)
         li a1, 2
-        beq a0, a1, 1f
+        bge a0, a1, 1f
         lui s1, 0x60004
         sw a0, 4(s1)
         li s2, 7
@@ -104,7 +104,7 @@ fn a_software_cpu_reset_leaves_the_peripherals() {
     // The bits that reset clear themselves.
     assert_eq!(mcu.get(OPTIONS0), OPTIONS);
     mcu.set(OPTIONS0, OPTIONS | SW_PROCPU_RST);
-    mcu.run(12).unwrap();
+    mcu.run(200).unwrap();
     assert_eq!(mcu.get(STORE0), 3);
 }
 
