@@ -89,6 +89,29 @@ pub(crate) fn wait_states(addr: u32, write: bool) -> u32 {
     if write && alias && interposed { apb + 2 } else { apb }
 }
 
+/// The ports of the RP2040's crossbar, by the number of their events in table 4
+/// of its datasheet, of which each has two.
+///
+/// The address map is that of section 2.2.1, and the banks that of section
+/// 2.6.2: SRAM0 to SRAM3 have a word each in turn from 0x20000000, and are
+/// whole from 0x21000000. The registers of the XIP block are on the flash's
+/// port.
+#[cfg(feature = "rp2040")]
+pub(crate) fn port(addr: u32) -> Option<usize> {
+    const SRAM0: usize = 7;
+    Some(match addr >> 24 {
+        0x00 => 9,
+        0x10..0x20 => 8,
+        0x20 if addr < 0x2004_0000 => SRAM0 - (addr as usize >> 2 & 3),
+        0x20 if addr < 0x2004_1000 => 3,
+        0x20 => 2,
+        0x21 => SRAM0 - (addr as usize >> 16 & 3),
+        0x40..0x50 => 0,
+        0x50..0x60 => 1,
+        _ => return None,
+    })
+}
+
 /// A register that a model implements. The peripheral's description has to
 /// have it, checked, at the same offset.
 #[derive(Clone, Copy, Debug)]
@@ -249,6 +272,12 @@ pub(crate) trait Block: Send + 'static {
     /// Only for a block that records the cause.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         let _ = (cause, cx);
+        self.reset();
+    }
+
+    /// Return to the state after reset, as RESETS puts the peripheral into it.
+    /// Only for a block that the rest of the chip has to hear of.
+    fn reset_alone(&mut self, _cx: &mut BusCx) {
         self.reset();
     }
 
@@ -531,8 +560,8 @@ impl<B: Block> Peripheral for Bus<B> {
     }
 
     /// RESETS puts it into reset.
-    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.block.reset();
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.block.reset_alone(cx);
         Ok(())
     }
 }

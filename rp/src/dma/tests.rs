@@ -217,7 +217,9 @@ fn start(chip: &mut Chip, channel: u32, from: u32, to: u32, count: u32, ctrl: u3
 /// Words, copied from one buffer to another, incrementing both addresses.
 const COPY: u32 = SIZE_WORD | INCR_READ | INCR_WRITE;
 const FROM: u32 = SRAM + 0x1000;
-const TO: u32 = SRAM + 0x2000;
+/// In another bank of the SRAM, as the DMA's reads and writes wait for each
+/// other in one.
+const TO: u32 = 0x2004_0000;
 
 /// The DMA's fault for `what`.
 fn unmodelled(kind: Kind, what: &'static str) -> Fault {
@@ -274,8 +276,7 @@ fn a_channel_waits_for_the_apb(kind: Kind) {
     };
     assert_eq!(cycles(FROM, TO), [4, 5, 6, 7]);
     assert_eq!(cycles(FROM, WDSEL), [7, 11, 15, 19]);
-    // A write waits for the read of a later transfer, and the last for none.
-    assert_eq!(cycles(WDSEL, TO), [7, 10, 13, 15]);
+    assert_eq!(cycles(WDSEL, TO), [6, 9, 12, 15]);
 }
 
 /// BUSY "goes high when the channel starts a new transfer sequence, and

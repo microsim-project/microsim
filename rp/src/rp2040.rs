@@ -44,12 +44,13 @@
 //! it through the FIFOs of the SIO (section 2.8.2). [`Mcu::core`] gives it by
 //! its number, and `cpu` is core 0.
 //!
-//! The cores do not get in each other's way at the memories: on the chip an
-//! access "may have to wait longer due to contention from other system bus
-//! masters" (section 2.3.1), such as the other core when both are in the same
-//! bank of the SRAM. The chip here runs such code too fast. The priorities that
-//! BUSCTRL gives the masters are held and decide nothing. Its counters count
-//! the accesses to the peripherals, but not to the memories.
+//! The cores and the DMA wait for each other at the ports of the bus fabric,
+//! such as a bank of the SRAM, as an access "may have to wait longer due to
+//! contention from other system bus masters" (section 2.3.1). Who is next is as
+//! measured on an RP2040 B1: see [`microsim_core::chip::crossbar`]. What the
+//! model leaves out: accesses of two masters in the same cycle read and write
+//! in the order of the cores and not of the arbiter, and a core that waits for
+//! the flash chip is in nobody's way.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -69,6 +70,7 @@ use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 pub use microsim_arm::mcu::{Mcu, Standalone};
+use microsim_core::chip::crossbar::Ports;
 use microsim_core::chip::{
     BuildError, DomainId, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator,
 };
@@ -851,6 +853,7 @@ impl Describe for Config {
         let rosc_hz = crate::oscillator_hz(chip, &self.params, "fROSC", sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
+        builder.crossbar(Ports { of: crate::bus::port, waits: crate::bus::wait_states });
         // The two have the same interrupts but IO_BANK0's (section 2.3.2).
         let bank = chip
             .peripheral("IO_BANK0")

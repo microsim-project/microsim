@@ -1,19 +1,18 @@
 //! The priorities and performance counters of the bus fabric: RP2040 datasheet
 //! sections 2.1.1.1 and 2.1.1.2.
 //!
-//! The bus masters do not contend here, see [`crate::rp2040`], so
-//! BUS_PRIORITY holds the priorities and they decide nothing. A master of high
-//! priority runs as on the chip, where it "will never observe any slowdown"
-//! from those of low priority.
+//! What they set and count is in the chip's crossbar: see
+//! [`microsim_core::chip::crossbar`]. BUS_PRIORITY decides who is first at a
+//! port that several masters ask for. An access is contested if it got its port
+//! later than it asked for it.
 //!
-//! Each of the four counters can count the accesses to the APB, and those to
-//! the fast peripherals: the DMA, the USB controller and the PIO blocks. Both
-//! the cores' and the DMA's count. Not modelled, and a fault once PERFSEL
-//! selects it, is counting:
+//! Each of the four counters can count the accesses to a port of the crossbar,
+//! or the contested ones. The instructions that the cores fetch from the ROM
+//! and the SRAM count as well. Not modelled, and a fault once PERFSEL selects
+//! it, is counting:
 //!
-//! - contested accesses, as there are none here
-//! - accesses to the ROM, the flash and the SRAM, which the cores also fetch
-//!   their instructions from. The model does not make those fetches one by one.
+//! - accesses to the flash, as a core that waits for the flash chip is not on
+//!   the crossbar meanwhile
 //! - the events 20 to 30, which table 4 does not have. Event 31, which is
 //!   selected after reset, is taken to be none.
 // TODO: check on hardware whether BUS_PRIORITY_ACK is ever seen at 0, such as
@@ -60,10 +59,16 @@ const MOST: u32 = 0xFF_FFFF;
 /// The bits of PERFSELx (table 9), which are all set after reset.
 const EVENTS: u32 = 0x1F;
 
-// The events of table 4 that are counted.
+// The events of table 4 that are counted where the registers are. Those of
+// port n, of the others, are 2n for an access that was contested and 2n + 1 for
+// any.
 const APB: u32 = 1;
 const FASTPERI: u32 = 3;
+const FLASH_CONTESTED: u32 = 16;
+const FLASH: u32 = 17;
 const NONE: u32 = 0x1F;
+/// The first event that table 4 does not have.
+const RESERVED: u32 = 20;
 
 /// How many accesses the ports of the crossbar with registers have had.
 ///
@@ -87,14 +92,18 @@ impl Accesses {
         };
         port.set(port.get() + 1);
     }
+}
 
-    /// How often `event` has come.
-    fn of(&self, event: u32) -> u64 {
-        match event {
-            APB => self.apb.get(),
-            FASTPERI => self.fastperi.get(),
-            _ => 0,
-        }
+/// How often `event` has come.
+fn count(event: u32, cx: &mut BusCx) -> u64 {
+    match event {
+        APB => cx.shared::<Shared>().accesses.apb.get(),
+        FASTPERI => cx.shared::<Shared>().accesses.fastperi.get(),
+        0..RESERVED => cx.crossbar().map_or(0, |crossbar| {
+            let (all, contested) = crossbar.counted(event as usize / 2);
+            if event.is_multiple_of(2) { contested } else { all }
+        }),
+        _ => 0,
     }
 }
 
@@ -109,15 +118,11 @@ struct Counter {
 }
 
 impl Counter {
-    fn value(&self, accesses: &Accesses) -> u32 {
-        let since = accesses.of(self.event).saturating_sub(self.from);
+    /// What the counter reads as, once its event has come `count` times.
+    fn value(&self, count: u64) -> u32 {
+        let since = count.saturating_sub(self.from);
         let value = u64::from(self.counted) + since;
         value.min(u64::from(MOST)) as u32
-    }
-
-    /// Go on from `counted`, with `event`.
-    fn start(&mut self, event: u32, counted: u32, accesses: &Accesses) {
-        *self = Counter { event, counted, from: accesses.of(event) };
     }
 }
 
@@ -139,6 +144,19 @@ fn counter(offset: u32) -> (usize, u32) {
     ((at / 8) as usize, PERFCTR0 + at % 8)
 }
 
+impl Busctrl {
+    /// Tell the crossbar what the registers say.
+    fn tell(&self, cx: &mut BusCx) {
+        let Some(crossbar) = cx.crossbar() else { return };
+        let has = |master: u32| self.priority >> (4 * master) & 1 != 0;
+        // PROC0, PROC1, DMA_R and DMA_W, as the crossbar numbers them.
+        crossbar.priorities_set([has(0), has(1), has(2), has(3)]);
+        let events = self.counters.iter().map(|counter| counter.event);
+        let mut others = events.filter(|event| ![APB, FASTPERI, NONE].contains(event));
+        crossbar.counting_set(others.next().is_some());
+    }
+}
+
 impl Block for Busctrl {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         match offset {
@@ -148,10 +166,10 @@ impl Block for Busctrl {
             BUS_PRIORITY_ACK => Ok(1),
             PERFCTR0..=PERFSEL3 => {
                 let (number, register) = counter(offset);
-                let counter = &self.counters[number];
+                let counter = self.counters[number];
                 match register {
                     PERFSEL0 => Ok(counter.event),
-                    _ => Ok(counter.value(&cx.shared::<Shared>().accesses)),
+                    _ => Ok(counter.value(count(counter.event, cx))),
                 }
             }
             _ => Err(Refused::NoModel),
@@ -160,31 +178,30 @@ impl Block for Busctrl {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
-            BUS_PRIORITY => self.priority = value & PRIORITIES,
+            BUS_PRIORITY => {
+                self.priority = value & PRIORITIES;
+                self.tell(cx);
+            }
             // Read-only in table 7, which does not say what a write does.
             BUS_PRIORITY_ACK => {
                 return Err(Refused::Unmodelled("a write to the read-only BUS_PRIORITY_ACK"));
             }
             PERFCTR0..=PERFSEL3 => {
-                let accesses = &cx.shared::<Shared>().accesses;
                 let (number, register) = counter(offset);
-                let counter = &mut self.counters[number];
-                let event = value & EVENTS;
-                match (register, event) {
+                let Counter { event: was, .. } = self.counters[number];
+                let (event, counted) = match (register, value & EVENTS) {
                     // "Write any value to clear" (table 8).
-                    (PERFCTR0, _) => counter.start(counter.event, 0, accesses),
-                    (_, APB | FASTPERI | NONE) => {
-                        counter.start(event, counter.value(accesses), accesses);
+                    (PERFCTR0, _) => (was, 0),
+                    (_, FLASH_CONTESTED | FLASH) => {
+                        return Err(Refused::Unmodelled("a count of the accesses to the flash"));
                     }
-                    (_, 0..20) if event.is_multiple_of(2) => {
-                        return Err(Refused::Unmodelled("a count of contested accesses"));
-                    }
-                    (_, 0..20) => {
-                        let what = "a count of the accesses to the ROM, the flash or the SRAM";
-                        return Err(Refused::Unmodelled(what));
+                    (_, event @ (0..RESERVED | NONE)) => {
+                        (event, self.counters[number].value(count(was, cx)))
                     }
                     _ => return Err(Refused::Unmodelled("a count of an event that is reserved")),
-                }
+                };
+                self.counters[number] = Counter { event, counted, from: count(event, cx) };
+                self.tell(cx);
             }
             _ => return Err(Refused::NoModel),
         }
@@ -201,6 +218,11 @@ impl Block for Busctrl {
 
     fn reset(&mut self) {
         *self = Busctrl::default();
+    }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) {
+        self.reset();
+        self.tell(cx);
     }
 }
 
@@ -360,13 +382,8 @@ mod tests {
     /// Section 2.1.1.2: "Each is a 24-bit saturating counter."
     #[test]
     fn a_counter_saturates_at_24_bits() {
-        let accesses = Accesses::default();
-        let mut counter = Counter { event: NONE, counted: 0, from: 0 };
-        counter.start(APB, 0xFF_FFFE, &accesses);
-        for expected in [0xFF_FFFF, 0xFF_FFFF] {
-            accesses.count(0x4000_0000);
-            assert_eq!(counter.value(&accesses), expected);
-        }
+        let counter = Counter { event: APB, counted: 0xFF_FFFE, from: 7 };
+        assert_eq!([7, 8, 9].map(|count| counter.value(count)), [0xFF_FFFE, 0xFF_FFFF, 0xFF_FFFF]);
     }
 
     /// Firmware finds how many accesses its own code makes.
@@ -398,16 +415,14 @@ mod tests {
 
     /// Selecting an event that the model does not count is a fault.
     ///
-    /// Table 4: the even events up to 18 are contested accesses, the odd ones
-    /// from 5 to 19 those to the SRAM's banks, the flash and the ROM, and 20 to
-    /// 30 are not in it.
+    /// Table 4: 16 and 17 are the accesses to the flash, and 20 to 30 are not
+    /// in it.
     #[test]
-    fn the_other_events_are_not_modelled() {
-        for event in (0..31).filter(|event| ![APB, FASTPERI].contains(event)) {
+    fn counts_of_the_flash_and_reserved_events_are_not_modelled() {
+        for event in [16, 17].into_iter().chain(20..31) {
             let what = match event {
                 20.. => "a count of an event that is reserved",
-                _ if event.is_multiple_of(2) => "a count of contested accesses",
-                _ => "a count of the accesses to the ROM, the flash or the SRAM",
+                _ => "a count of the accesses to the flash",
             };
             assert_eq!(chip().write(BUSCTRL + 0x0C, Size::Word, event), Err(unmodelled(what)));
         }

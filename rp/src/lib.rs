@@ -34,6 +34,8 @@ mod dma;
 mod dreq;
 #[cfg(feature = "rp2350")]
 mod eppb;
+#[cfg(all(test, feature = "rp2040"))]
+mod fabric_tests;
 #[cfg(feature = "rp2040")]
 mod fixed;
 mod i2c;

@@ -127,10 +127,15 @@ What changes for users of `microsim-rp`.
   not need the clock. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
   chip, where only the processors reach the SIO. Before, the access worked.
-- RP2040: BUSCTRL is modelled: the priorities of the bus masters, which decide
-  nothing as the masters do not contend, and the performance counters of the
-  accesses to the APB and to the fast peripherals. Selecting another event is a
-  fault. Before, every access to it was.
+- RP2040: the cores and the DMA wait for each other where they use the same port
+  of the bus fabric, such as a bank of the SRAM, in the order measured on an
+  RP2040 B1. Firmware runs slower where both cores or the DMA are at work.
+- RP2040: a DMA transfer reads two cycles after it is issued, and not one, as
+  measured. It writes when it did.
+- RP2040: BUSCTRL is modelled: the priorities of the bus masters, and the
+  performance counters of the accesses to each port of the bus fabric and of the
+  contested ones. Selecting the accesses to the flash or a reserved event is a
+  fault. Before, every access to BUSCTRL was.
 - RP2040: setting AVAILABLE in a USB buffer control register together with the
   bits next to it, or less than a cycle of `clk_usb` after them, is a finding of
   the kind `SetupTime`, as the controller may see it first. The example in the

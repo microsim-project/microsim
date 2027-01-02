@@ -11,22 +11,25 @@
 //! through MULTI_CHAN_TRIGGER.
 //!
 //! The DMA issues a transfer a cycle, from one of the channels that are
-//! ready. It reads a cycle later, and writes what it read three cycles after
-//! that, while the transfers after it are on their way. An access that waits
+//! ready. It reads two cycles later, and writes what it read two cycles after
+//! that, while the transfers after it are on their way. Each of the two waits
+//! for the cores where they use the same port of the bus fabric, and for each
+//! other: see [`microsim_core::chip::crossbar`]. An access that waits
 //! for its answer, as one of the flash does on a miss in the cache, holds up
 //! every other, of any channel. The channels take turns, those with
 //! HIGH_PRIORITY first (table 125). The datasheet gives the rate, "one read
 //! access and one write access, up to 32 bits in size, every clock cycle". It
-//! does not give the four cycles from a trigger to the first write, which are
-//! as measured on an RP2040 B1, as are those from the last write of a channel
-//! to the first of the one it chains to. Which of them comes before the read is
-//! the model's choice. READ_ADDR and WRITE_ADDR read as the addresses of the
-//! next transfer, less those that are in flight. On the RP2040 they do so also
-//! where they do not increment, as erratum RP2040-E12 has it.
+//! does not give the cycles from a trigger to the first read and write, which
+//! are as measured on an RP2040 B1, as are those from the last write of a
+//! channel to the first of the one it chains to. READ_ADDR and WRITE_ADDR read
+//! as the addresses of the next transfer, less those that are in flight. On the
+//! RP2040 they do so also where they do not increment, as erratum RP2040-E12
+//! has it.
 //!
 //! Nobody has measured these cycles on an RP2350, nor those below, and the
-//! model gives it the RP2040's. Only a change of a FIFO of its PIO blocks has a
-//! transfer issued a cycle earlier, as its datasheet says in section 11.1.1.
+//! model gives it the RP2040's, without the waits for the cores. Only a change
+//! of a FIFO of its PIO blocks has a transfer issued a cycle earlier, as its
+//! datasheet says in section 11.1.1.
 //!
 //! After a bus error they have the addresses of the transfer that failed. On an
 //! RP2040 B1 they are off by the transfers that were in flight, and TRANS_COUNT
@@ -89,6 +92,7 @@ use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::crossbar;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, BusError, Rights, Size};
 use microsim_core::sim::first;
@@ -115,29 +119,17 @@ pub(crate) struct Variant {
     /// The RP2350's layout of CTRL, MODE of TRANS_COUNT and what else the
     /// RP2350's datasheet has in section 12.6.1 as "Changes from RP2040".
     rp2350: bool,
-    /// The wait states of an access to an address, a write if `true`.
-    wait_states: Option<fn(u32, bool) -> u32>,
 }
 
 #[cfg(feature = "rp2040")]
-pub(crate) const RP2040: Variant = Variant {
-    registers: &RP2040_REGISTERS,
-    channels: 12,
-    shift: 0,
-    rp2350: false,
-    wait_states: Some(crate::bus::wait_states),
-};
+pub(crate) const RP2040: Variant =
+    Variant { registers: &RP2040_REGISTERS, channels: 12, shift: 0, rp2350: false };
 
 // TODO: the wait states of the APB, which the RP2350's processors do not have
 // yet either.
 #[cfg(feature = "rp2350")]
-pub(crate) const RP2350: Variant = Variant {
-    registers: &RP2350_REGISTERS,
-    channels: 16,
-    shift: RP2350_SHIFT,
-    rp2350: true,
-    wait_states: None,
-};
+pub(crate) const RP2350: Variant =
+    Variant { registers: &RP2350_REGISTERS, channels: 16, shift: RP2350_SHIFT, rp2350: true };
 
 #[cfg(feature = "rp2350")]
 const RP2350_SHIFT: u32 = 0x20;
@@ -238,10 +230,10 @@ const TREQ_TIMER0: u32 = 59;
 /// bits (table 152), and the counter saturates (section 2.5.3.2).
 const MAX_REQUESTS: u32 = 63;
 
-/// The cycles from the issue of a transfer to its read, and from its read to
-/// its write.
-const TO_READ: u64 = 1;
-const TO_WRITE: u64 = 3;
+/// The most transfers on their way at a time: as many as it takes to have one
+/// issued in each cycle, if none waits.
+// TODO: check on hardware how many the DMA reads ahead while its writes wait.
+const IN_FLIGHT: usize = 4;
 /// The cycles from the start of a channel to the first transfer that a DREQ of
 /// a FIFO allows.
 const TO_DREQ: u64 = 2;
@@ -671,25 +663,104 @@ impl Channel {
     }
 }
 
-/// A transfer the DMA has issued, which reads at the cycle `due`.
+/// A transfer that the DMA has issued, which is to read.
 #[derive(Clone, Copy)]
 struct Issued {
-    due: u64,
     channel: usize,
     read: u32,
     write: u32,
     size: Size,
 }
 
-/// A transfer that has read, and is to write `value` at `addr` at the cycle
-/// `due`.
+/// A transfer that has read, and is to write `value` at `addr`.
 #[derive(Clone, Copy)]
 struct Reading {
-    due: u64,
     channel: usize,
     addr: u32,
     size: Size,
     value: u32,
+}
+
+/// The read or the write of a transfer, whose address is on the bus.
+#[derive(Clone, Copy)]
+struct Access<T> {
+    of: T,
+    /// The bus refuses the address.
+    refused: bool,
+    /// The last cycle of its data: none as long as it waits for its port.
+    done: Option<u64>,
+}
+
+/// The reads or the writes of the transfers that are on their way.
+#[derive(Clone)]
+struct Queue<T> {
+    /// The port of the bus that they use: see [`crossbar`].
+    master: usize,
+    /// Those to come, the oldest first.
+    next: VecDeque<T>,
+    /// Those whose address is on the bus, the oldest first. One more can go out
+    /// in the last cycle of the one before.
+    accesses: VecDeque<Access<T>>,
+}
+
+impl<T: Copy> Queue<T> {
+    fn new(master: usize) -> Queue<T> {
+        Queue { master, next: VecDeque::new(), accesses: VecDeque::new() }
+    }
+
+    fn len(&self) -> usize {
+        self.next.len() + self.accesses.len()
+    }
+
+    fn retain(&mut self, keeps: impl Fn(&T) -> bool) {
+        self.next.retain(&keeps);
+        self.accesses.retain(|access| keeps(&access.of));
+    }
+
+    /// Find out which of them have got their ports before `cycle`, the one
+    /// being processed.
+    fn follow(&mut self, bus: &mut BusCx) {
+        // The crossbar counts the chip's cycles.
+        let (cycle, lag) = (bus.chip_cycle(), bus.chip_cycle() - bus.cycle);
+        for access in self.accesses.iter_mut().filter(|access| access.done.is_none()) {
+            let crossbar = bus.crossbar().expect("only a crossbar has an access wait");
+            access.done = crossbar.done(self.master, cycle).map(|done| done - lag);
+        }
+    }
+
+    /// Take the access whose data has come with the cycle before this one.
+    fn take_done(&mut self, cycle: u64) -> Option<Access<T>> {
+        self.accesses.pop_front_if(|access| access.done.is_some_and(|done| done < cycle))
+    }
+
+    /// Put the address of the next one on the bus, if the one before is over
+    /// with this cycle. `to` gives it, whether it is for a write, and whether
+    /// the bus refuses it.
+    fn ask(&mut self, bus: &mut BusCx, to: impl Fn(&T) -> (u32, bool, bool)) {
+        let is_free = |access: &Access<T>| access.done.is_some_and(|done| done <= bus.cycle);
+        if !self.accesses.back().is_none_or(is_free) {
+            return;
+        }
+        let Some(of) = self.next.pop_front() else { return };
+        let (addr, write, refused) = to(&of);
+        let (cycle, done) = (bus.chip_cycle(), bus.cycle + 1);
+        let done = match bus.crossbar().filter(|_| !refused) {
+            Some(crossbar) => {
+                crossbar.ask(self.master, addr, write, cycle);
+                None
+            }
+            None => Some(done),
+        };
+        self.accesses.push_back(Access { of, refused, done });
+    }
+
+    /// The cycle at which there is something to do next, after this one.
+    fn next_due(&self, cycle: u64) -> Option<u64> {
+        let due = |access: &Access<T>| access.done.map_or(cycle + 1, |done| done + 1);
+        let goes_out = self.accesses.back().map_or(cycle, |last| due(last) - 1);
+        let goes_out = (!self.next.is_empty()).then_some(goes_out);
+        self.accesses.front().map(due).into_iter().chain(goes_out).min()
+    }
 }
 
 /// What the DMA is connected to.
@@ -701,6 +772,19 @@ pub(crate) struct Wires {
     pub dreqs: Box<[Source]>,
     /// The addresses at which the bus refuses an access of the DMA.
     pub refused: Box<[RangeInclusive<u32>]>,
+}
+
+impl Wires {
+    /// Whether the bus gives the DMA an error at `addr`, before anything there
+    /// is asked.
+    ///
+    /// The processors reach "the special IOPORT address segment,
+    /// 0xd0000000...0xdfffffff" (section 2.3.1), and what is above it, through
+    /// ports of their own. The crossbar that the DMA is on has no port to them
+    /// (section 2.1).
+    fn refuses(&self, addr: u32) -> bool {
+        addr >= 0xD000_0000 || self.refused.iter().any(|range| range.contains(&addr))
+    }
 }
 
 /// The DMA controller.
@@ -734,9 +818,9 @@ struct State {
     /// The channel that wrote last.
     last_written: Option<usize>,
     /// The transfers that are to read, and those that have read and are to
-    /// write, the oldest first.
-    issued: VecDeque<Issued>,
-    reading: VecDeque<Reading>,
+    /// write.
+    reads: Queue<Issued>,
+    writes: Queue<Reading>,
     /// The cycle of the last step, which issues one transfer, and has one read
     /// and one write.
     stepped: Option<u64>,
@@ -758,8 +842,8 @@ impl State {
             low_served: false,
             last_low: variant.channels - 1,
             last_written: None,
-            issued: VecDeque::new(),
-            reading: VecDeque::new(),
+            reads: Queue::new(crossbar::DMA_READ),
+            writes: Queue::new(crossbar::DMA_WRITE),
             stepped: None,
         }
     }
@@ -1074,8 +1158,8 @@ impl Dma {
         channel.busy = false;
         channel.aborting = false;
         (channel.in_flight, channel.unread) = (0, 0);
-        self.state.issued.retain(|issued| issued.channel != index);
-        self.state.reading.retain(|reading| reading.channel != index);
+        self.state.reads.retain(|issued| issued.channel != index);
+        self.state.writes.retain(|reading| reading.channel != index);
         self.state.intr |= 1 << index;
     }
 
@@ -1132,20 +1216,36 @@ impl Dma {
         channel.unread += 1;
         // Those that count them have one.
         channel.requests = channel.requests.saturating_sub(1);
-        let (due, size) = (bus.cycle + TO_READ, channel.ctrl.size());
-        self.state.issued.push_back(Issued { due, channel: index, read, write, size });
+        let size = channel.ctrl.size();
+        self.state.reads.next.push_back(Issued { channel: index, read, write, size });
         Ok(())
     }
 
     /// The cycle at which a transfer on its way next reads or writes, or a
-    /// channel without transfers completes.
-    fn next_due(&self) -> Option<u64> {
-        let State { channels, issued, reading, .. } = &self.state;
-        let read = issued.front().map(|issued| issued.due);
-        let written = reading.front().map(|reading| reading.due);
+    /// channel without transfers completes, after `cycle`.
+    fn next_due(&self, cycle: u64) -> Option<u64> {
+        let State { channels, reads, writes, .. } = &self.state;
+        let (read, written) = (reads.next_due(cycle), writes.next_due(cycle));
         let empty = channels.iter().filter(|channel| channel.is_empty());
         let completed = empty.map(|channel| channel.started + 1);
         read.into_iter().chain(written).chain(completed).min()
+    }
+
+    /// Whether another transfer can be on its way.
+    fn has_room(&self) -> bool {
+        self.state.reads.len() + self.state.writes.len() < IN_FLIGHT
+    }
+
+    /// Put the addresses of the next write and the next read on the bus, and
+    /// say whether the DMA is on it.
+    fn ask(&mut self, bus: &mut BusCx) {
+        let busy = self.state.reads.len() + self.state.writes.len() > 0;
+        if let Some(crossbar) = bus.crossbar() {
+            crossbar.dma_busy_set(busy);
+        }
+        let (wires, State { reads, writes, .. }) = (&self.wires, &mut self.state);
+        writes.ask(bus, |write| (write.addr, true, wires.refuses(write.addr)));
+        reads.ask(bus, |read| (read.read, false, wires.refuses(read.read)));
     }
 
     /// The read of an issued transfer is over at `cycle`: what it read is to
@@ -1164,8 +1264,7 @@ impl Dma {
         let swapped = channel.ctrl.has_upper(BSWAP);
         let (channel, addr, size) = (issued.channel, issued.write, issued.size);
         let value = if swapped { bytes_swapped(value, size) } else { value };
-        let due = cycle + TO_WRITE;
-        self.state.reading.push_back(Reading { due, channel, addr, size, value });
+        self.state.writes.next.push_back(Reading { channel, addr, size, value });
         if sniffed && self.state.sniffer.is_on(channel) {
             self.state.sniffer.observe(value, size);
         }
@@ -1433,17 +1532,6 @@ impl Dma {
         }
         Ok(())
     }
-
-    /// Whether the bus gives the DMA an error at `addr`, before anything there
-    /// is asked.
-    ///
-    /// The processors reach "the special IOPORT address segment,
-    /// 0xd0000000...0xdfffffff" (section 2.3.1), and what is above it, through
-    /// ports of their own. The crossbar that the DMA is on has no port to them
-    /// (section 2.1).
-    fn refuses(&self, addr: u32) -> bool {
-        addr >= 0xD000_0000 || self.wires.refused.iter().any(|range| range.contains(&addr))
-    }
 }
 
 /// What the DMA does over time: a step at each cycle at which it has a
@@ -1460,8 +1548,13 @@ async fn steps(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         let (work, stepped, (nets, next)) = cx.access(|dma, bus| {
             let dma = &mut dma.block;
             dma.serve(bus);
-            let (due, stepped) = (dma.next_due(), dma.state.stepped);
-            if due.is_some_and(|due| due <= bus.cycle) || dma.requesting(bus) != 0 {
+            dma.state.reads.follow(bus);
+            dma.state.writes.follow(bus);
+            // A reset ends the transfers.
+            dma.ask(bus);
+            let (due, stepped) = (dma.next_due(bus.cycle), dma.state.stepped);
+            let requested = dma.requesting(bus) != 0 && dma.has_room();
+            if due.is_some_and(|due| due <= bus.cycle) || requested {
                 return (true, stepped, (Vec::new(), None));
             }
             let (nets, next) = dma.waits(bus);
@@ -1482,27 +1575,18 @@ async fn steps(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     }
 }
 
-/// One step: the oldest transfer that is to write does, the oldest that is to
-/// read does, channels without transfers complete, and the next transfer is
-/// issued.
+/// One step: the oldest write and the oldest read whose data has come are made,
+/// channels without transfers complete, the next transfer is issued, and the
+/// next accesses go out.
 async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
-    let now = cx.now();
-    let (reading, issued) = cx.regs(|dma| {
-        let dma = &mut dma.block;
-        let reading = dma.state.reading.pop_front_if(|reading| reading.due <= now);
-        let reading = reading.map(|reading| (reading, dma.refuses(reading.addr)));
-        (reading, dma.state.issued.front().is_some_and(|issued| issued.due <= now))
-    });
-    if let Some((reading, refused)) = reading {
+    let written = cx.access(|dma, bus| dma.block.state.writes.take_done(bus.cycle));
+    if let Some(Access { of, refused, .. }) = written {
         let written = match refused {
-            true => Err(BusError { addr: reading.addr }),
-            false => {
-                bus_wait(cx, reading.addr, true).await;
-                cx.bus_write(reading.addr, reading.size, reading.value).await
-            }
+            true => Err(BusError { addr: of.addr }),
+            false => cx.bus_write(of.addr, of.size, of.value).await,
         };
         cx.access(|dma, bus| {
-            let done = dma.block.written(reading, written, bus.cycle);
+            let done = dma.block.written(of, written, bus.cycle);
             dma.block.request(bus.cycle);
             dma.block.serve(bus);
             done
@@ -1510,21 +1594,15 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         .map_err(unmodelled)?;
     }
     // The write may have failed, and halted the channel that was to read.
-    let issued = cx.regs(|dma| {
-        let dma = &mut dma.block;
-        let issued = issued.then(|| dma.state.issued.pop_front()).flatten();
-        issued.map(|issued| (issued, dma.refuses(issued.read)))
-    });
-    if let Some((issued, refused)) = issued {
+    if let Some(Access { of, refused, .. }) =
+        cx.access(|dma, bus| dma.block.state.reads.take_done(bus.cycle))
+    {
         let read = match refused {
-            true => Err(BusError { addr: issued.read }),
-            false => {
-                bus_wait(cx, issued.read, false).await;
-                cx.bus_read(issued.read, issued.size).await
-            }
+            true => Err(BusError { addr: of.read }),
+            false => cx.bus_read(of.read, of.size).await,
         };
         cx.access(|dma, bus| {
-            dma.block.read_done(issued, read, bus.cycle);
+            dma.block.read_done(of, read, bus.cycle);
             dma.block.request(bus.cycle);
             dma.block.serve(bus);
         });
@@ -1535,18 +1613,13 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         dma.block.state.stepped = Some(bus.cycle);
         dma.block.empties_complete(bus.cycle)?;
         dma.block.request(bus.cycle);
-        dma.block.issue(bus)
+        if dma.block.has_room() {
+            dma.block.issue(bus)?;
+        }
+        dma.block.ask(bus);
+        Ok(())
     })
     .map_err(unmodelled)
-}
-
-/// The wait states of an access of the DMA's.
-async fn bus_wait(cx: &Cx<Bus<Dma>>, addr: u32, write: bool) {
-    let wait_states = cx.regs(|dma| dma.block.variant.wait_states);
-    let waits = wait_states.map_or(0, |wait_states| wait_states(addr, write));
-    if waits > 0 {
-        cx.until(cx.now() + u64::from(waits)).await;
-    }
 }
 
 /// What a refusal of the DMA's own says has no model.
