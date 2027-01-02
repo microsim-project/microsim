@@ -3,8 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use microsim_esp::esp32c3::Standalone;
-
 use crate::chip::{Bus, assert_refuses, idle};
 
 /// RNG_DATA_REG (register 24.1).
@@ -25,13 +23,6 @@ const TIMER_EN: u32 = 1 << 24;
 const PERIP_CLK_EN0: u32 = 0x600C_0010;
 const ENABLES: u32 = 0xF9C1_E06F;
 const SARADC_CLK: u32 = 1 << 28;
-
-/// A chip whose SAR ADC has no clock: it has one after a reset (register 16.3).
-fn clock_off() -> Standalone {
-    let mut mcu = idle();
-    mcu.set(PERIP_CLK_EN0, ENABLES & !SARADC_CLK);
-    mcu
-}
 
 /// Section 24.3: every read gives another number.
 #[test]
@@ -103,12 +94,21 @@ fn a_measurement_is_a_fault() {
     assert_refuses(idle().try_set(TSENS_CTRL, 1 << 22), "the temperature sensor");
 }
 
-/// ESP-IDF v6.1's `bootloader_random_disable` does this.
+/// ESP-IDF v6.1's `bootloader_random_disable` writes so. An ESP32-C3 of
+/// revision 0.4 took a write to the pattern table with the clock off, and one
+/// in reset, which did not change the register.
 #[test]
-fn an_access_to_the_sar_adc_without_its_clock_does_nothing() {
-    let mut mcu = clock_off();
-    assert_eq!(mcu.get(CTRL2), 0);
-    mcu.set(CTRL2, 0);
-    mcu.set(PERIP_CLK_EN0, ENABLES | SARADC_CLK);
-    assert_eq!(mcu.get(CTRL2), CTRL2_RESET);
+fn the_sar_adc_takes_writes_without_its_clock_and_in_reset() {
+    const PERIP_RST_EN0: u32 = 0x600C_0018;
+    let mut mcu = idle();
+    mcu.set(SAR_PATT_TAB1, 0x123);
+    mcu.set(PERIP_CLK_EN0, ENABLES & !SARADC_CLK);
+    assert_eq!(mcu.get(SAR_PATT_TAB1), 0x123);
+    mcu.set(SAR_PATT_TAB1, 0x456);
+    assert_eq!(mcu.get(SAR_PATT_TAB1), 0x456);
+    mcu.set(PERIP_RST_EN0, SARADC_CLK);
+    assert_eq!(mcu.get(SAR_PATT_TAB1), 0x456);
+    mcu.set(SAR_PATT_TAB1, 0x789);
+    mcu.set(PERIP_RST_EN0, 0);
+    assert_eq!(mcu.get(SAR_PATT_TAB1), 0x789);
 }

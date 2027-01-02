@@ -14,10 +14,9 @@
 //! measure the pins that they are asked to, so that is the order here.
 // TODO: measure on hardware which is right.
 //!
-//! ESP-IDF v6.1's `bootloader_random_disable` turns the clock of the registers
-//! off and then writes to them. Such a write does nothing here, and a read
-//! gives 0.
-// TODO: measure on hardware what such an access does.
+//! ESP-IDF v6.1's `bootloader_random_disable` turns the clock of the ADC off
+//! and then writes to the registers. They take that, as measured on an ESP32-C3
+//! of revision 0.4.
 //!
 //! # Not modelled
 //!
@@ -87,8 +86,6 @@ impl SarAdc {
 }
 
 impl Model for SarAdc {
-    const IS_SILENT_WITHOUT_CLOCK: bool = true;
-
     fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         match offset {
             CTRL | CTRL2 | FILTER_CTRL1 | FSM_WAIT | SAR_PATT_TAB1 | SAR_PATT_TAB2 | ARB_CTRL

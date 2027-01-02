@@ -6,7 +6,8 @@
 //! It also has the permissions of the CPU to the SRAM and the RTC fast memory
 //! in the privileged environment (section 14.4), which is where the CPU always
 //! is, as the choice of the other has no model. An access that they refuse is a
-//! fault, where the chip gives 0 and requests an interrupt. So the registers of
+//! fault, where the chip gives 0, or drops the write, and requests an
+//! interrupt. So the registers of
 //! the monitors, which report that interrupt, can be written and never have
 //! something to report.
 //!
@@ -51,7 +52,7 @@ const PIF_MONITOR_1: u32 = 0x134;
 /// and 14.47).
 // Table 14.4-6 has the permissions of the data bus the other way around, with
 // bits 13 to 12 for the privileged environment. Register 14.34, the SVD and
-// ESP-IDF have bits 1 to 0.
+// ESP-IDF have bits 1 to 0, and so does an ESP32-C3 of revision 0.4.
 const MODELLED: [(u32, u32); 4] =
     [(IRAM0_2, 0x7FFF), (DRAM0_1, 0xFF), (PIF_9, 0x7FF), (PIF_10, 0x3F)];
 
@@ -257,9 +258,9 @@ impl Model for Sensitive {
 
     /// A reset of the CPU alone. The locks hold "until the next CPU reset"
     /// (section 14.8).
-    // TODO: measure on hardware which registers such a reset changes. ESP-IDF
-    // restarts the chip with one, after which the boot ROM and the boot loader
-    // write to what was code. So the permissions have to be gone.
+    // Measured on an ESP32-C3 of revision 0.4 for the permissions and the split
+    // lines. ESP-IDF relies on it: it restarts the chip with such a reset,
+    // after which the boot ROM and the boot loader write to what was code.
     fn signal(&mut self, _: [u32; 2], bus: &mut BusCx) {
         self.registers.reset();
         bus.shared_mut::<Shared>().cache_has_sram0 = self.is_cache();

@@ -108,6 +108,53 @@ fn a_software_cpu_reset_leaves_the_peripherals() {
     assert_eq!(mcu.get(STORE0), 3);
 }
 
+/// An ESP32-C3 of revision 0.4 had 0xF0C3 after SW_SYS_RST, and 0xF54C after a
+/// SW_PROCPU_RST that came after the reset by USB, whose cause is 0x15. The
+/// bits that clear the flags are those of ESP-IDF v5.5.2's `rtc_cntl_reg.h`.
+#[test]
+fn the_reset_state_has_the_cause_of_the_last_reset_of_the_system_too() {
+    let mut mcu = idle();
+    assert_eq!(mcu.get(RESET_STATE), 0x3041);
+    mcu.set(OPTIONS0, OPTIONS | SW_SYS_RST);
+    wait(&mut mcu, Time::from_us(1));
+    assert_eq!(mcu.get(RESET_STATE), 0xF0C3);
+    mcu.set(RESET_STATE, 0x3000 | 3 << 16);
+    assert_eq!(mcu.get(RESET_STATE), 0x30C3);
+    mcu.set(OPTIONS0, OPTIONS | SW_PROCPU_RST);
+    wait(&mut mcu, Time::from_us(1));
+    assert_eq!(mcu.get(RESET_STATE), 0xF0CC);
+}
+
+/// What an ESP32-C3 of revision 0.4 kept through each: RTC_CNTL_STOREn_REG and
+/// RTC_CNTL_OPTION1_REG through both, and what belongs to the digital system
+/// through the reset of the CPU, but for the permission control.
+#[test]
+fn a_cpu_reset_reaches_the_permissions_and_no_peripheral() {
+    const OPTION1: u32 = RTC_CNTL + 0xF4;
+    const SPLIT_1: u32 = 0x600C_1094;
+    const SYSTIMER_TARGET0_LO: u32 = 0x6002_3020;
+    const TIMG1_ALARMLO: u32 = 0x6002_0010;
+    const IO_MUX_GPIO4: u32 = 0x6000_9014;
+    for (reset, is_kept) in [(SW_PROCPU_RST, true), (SW_SYS_RST, false)] {
+        let mut mcu = idle();
+        let drive = mcu.get(IO_MUX_GPIO4);
+        mcu.set(STORE0, 0xA0);
+        mcu.set(OPTION1, 1);
+        mcu.set(SPLIT_1, 0xFFFD);
+        mcu.set(GPIO_OUT, 0x30);
+        mcu.set(SYSTIMER_TARGET0_LO, 0x123);
+        mcu.set(TIMG1_ALARMLO, 0x123);
+        mcu.set(IO_MUX_GPIO4, drive ^ 1 << 9);
+        mcu.set(OPTIONS0, OPTIONS | reset);
+        wait(&mut mcu, Time::from_us(1));
+        assert_eq!([mcu.get(STORE0), mcu.get(OPTION1)], [0xA0, 1]);
+        assert_eq!(mcu.get(SPLIT_1), 0);
+        let kept = [GPIO_OUT, SYSTIMER_TARGET0_LO, TIMG1_ALARMLO].map(|at| mcu.get(at));
+        assert_eq!(kept, if is_kept { [0x30, 0x123, 0x123] } else { [0; 3] });
+        assert_eq!(mcu.get(IO_MUX_GPIO4) != drive, is_kept);
+    }
+}
+
 /// The PLL stays set up through a reset of the digital system.
 #[test]
 fn the_pll_stays_set_up_through_a_core_reset() {

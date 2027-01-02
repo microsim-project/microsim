@@ -369,36 +369,41 @@ fn the_core_waits_for_an_access_that_takes_longer() {
     assert_eq!([A1, A2, A4].map(|n| mcu.cpu.x(n)), [3, 12, 21]);
 }
 
-/// A fetch from a peripheral waits for the word, and then starts again.
 /// A peripheral resets the core and nothing else, by the core's own write or
-/// while it goes round in a loop: the peripheral keeps its count.
+/// while it goes round in a loop: the peripheral keeps its count. The interrupt
+/// matrix is reset with the core, as on an ESP32-C3 of revision 0.4.
 #[test]
 fn a_peripheral_resets_the_core_alone() {
     for after in [0, 50] {
-        let (mut mcu, led) = chip(asm!(
+        let (mut mcu, led) = chip_with_matrix(asm!(
             "
             lui a0, 0x60003
             lw a1, 0(a0)
+            lui a4, 0x600C2
+            lw a5, 200(a4)
             bnez a1, 1f
             li a2, 1
+            sw a2, 200(a4)
             lui a3, 0x60000
             sw a2, 0(a3)
-            lui a3, 0x3FC80
+            lui a3, 0x40380
             lw a2, 0(a3)
             sw a2, 0(a0)
             j .
             1: j .
             "
         ));
-        mcu.load(&[Segment { addr: RAM, data: vec![after, 0, 0, 0] }]).unwrap();
+        mcu.load(&[Segment { addr: IRAM, data: vec![after, 0, 0, 0] }]).unwrap();
         assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.x(A1), 1);
         // The registers of the CPU are those of its reset.
         assert_eq!(mcu.cpu.x(A2), 0);
+        assert_eq!(mcu.cpu.x(A5), 0);
         assert_eq!(mcu.nets().level(led), Level::High);
     }
 }
 
+/// A fetch from a peripheral waits for the word, and then starts again.
 #[test]
 fn code_runs_from_a_peripheral() {
     let (mut mcu, _) = chip(asm!(

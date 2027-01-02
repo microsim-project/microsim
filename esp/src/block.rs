@@ -132,13 +132,12 @@ pub(crate) fn is_chip_reset(cause: Reset) -> bool {
 
 /// What a peripheral does of its own. It names registers by their offsets.
 pub(crate) trait Model: Clone + Send + 'static {
-    /// An access while its clock is off does nothing and reads 0. With any
-    /// other peripheral it is a fault.
+    /// A write while its clock is off does nothing, and a read gives what the
+    /// register has. With any other peripheral either is a fault.
     const IS_SILENT_WITHOUT_CLOCK: bool = false;
 
-    /// An access while it is held in reset, or while its clock is off as well,
-    /// changes nothing, and reads what the register has after a reset. With any
-    /// other peripheral it is a fault.
+    /// An access while it is held in reset, whether or not its clock is off,
+    /// does nothing and reads 0. With any other peripheral it is a fault.
     const IS_SILENT_IN_RESET: bool = false;
 
     /// A write of a byte or a halfword changes only that. With any other
@@ -209,14 +208,18 @@ impl<M: Model> Block<M> {
         Block { names: place.names(), gate: Gate::of(&place.name()), model }
     }
 
-    /// Whether a read, or an access that `writes`, reaches the peripheral. One
-    /// while its clock is off is refused.
-    // TODO: measure on hardware what an access does then.
+    /// Whether a read, or an access that `writes`, reaches the peripheral.
+    ///
+    /// The manual does not say what one does while the clock is off or during a
+    /// reset. An ESP32-C3 of revision 0.4 takes it without a trap. Without the
+    /// clock UART0, UART1, TIMG1, SYSTIMER, I2C0, SPI2, LEDC and the DMA ignore
+    /// writes and read what they have, and SHA reads 0. In reset all of them
+    /// ignore writes and read 0. Firmware that relies on that has almost always
+    /// forgotten a clock, so it is a fault but where known firmware does it.
     fn is_reached(&self, addr: u32, writes: bool, bus: &BusCx) -> Result<bool, PeripheralFault> {
         match self.gate {
-            // The registers are as the reset left them.
-            Some(gate) if gate.is_held(bus) && M::IS_SILENT_IN_RESET => Ok(!writes),
-            Some(gate) if !gate.is_open(bus) && M::IS_SILENT_WITHOUT_CLOCK => Ok(false),
+            Some(gate) if gate.is_held(bus) && M::IS_SILENT_IN_RESET => Ok(false),
+            Some(gate) if !gate.is_open(bus) && M::IS_SILENT_WITHOUT_CLOCK => Ok(!writes),
             Some(gate) if !gate.is_open(bus) => {
                 let what = "an access while the peripheral's clock is off (SYSTEM_PERIP_CLK_EN)";
                 Err(self.names.fault(addr, Refused::Undefined(what)))

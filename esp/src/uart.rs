@@ -680,8 +680,7 @@ fn kept_bits(offset: u32) -> Option<u32> {
 impl Model for Uart {
     // ESP-IDF turns the clock of UART0 off and holds it in reset if its console
     // is elsewhere, and prints through the boot ROM after that, which waits for
-    // room in the FIFO by STATUS and writes to it.
-    // TODO: measure on hardware what an access does then.
+    // room in the FIFO by STATUS and writes to it. STATUS reads 0 then.
     const IS_SILENT_IN_RESET: bool = true;
 
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused> {

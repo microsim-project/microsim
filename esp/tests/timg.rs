@@ -294,9 +294,10 @@ fn the_clock_of_a_group_whose_timer_runs_cannot_stop() {
 }
 
 /// esp-hal 1.2.2 turns off the watchdog of TIMG1 as it starts, after the clock
-/// of the group, and goes on.
+/// of the group, and goes on. On an ESP32-C3 of revision 0.4 the write does
+/// nothing, and a read gives what the register has.
 #[test]
-fn an_access_to_a_group_without_its_clock_does_nothing() {
+fn a_write_to_a_group_without_its_clock_does_nothing() {
     const PERIP_CLK_EN0: u32 = 0x600C_0010;
     const WDTWPROTECT: u32 = TIMG1 + 0x64;
     let mut mcu = idle();
@@ -304,7 +305,7 @@ fn an_access_to_a_group_without_its_clock_does_nothing() {
     let key = mcu.get(WDTWPROTECT);
     mcu.set(PERIP_CLK_EN0, enables & !(1 << 15));
     mcu.set(WDTWPROTECT, 0);
-    assert_eq!(mcu.get(WDTWPROTECT), 0);
+    assert_eq!(mcu.get(WDTWPROTECT), key);
     mcu.set(PERIP_CLK_EN0, enables);
     assert_eq!(mcu.get(WDTWPROTECT), key);
 }

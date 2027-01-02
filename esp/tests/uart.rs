@@ -765,7 +765,7 @@ fn a_uart_needs_its_clock_and_that_of_its_ram() {
 
 /// ESP-IDF turns UART0 off and holds it in reset if its console is elsewhere,
 /// and prints through the boot ROM after that. This looks at STATUS for room
-/// and writes to the FIFO.
+/// and writes to the FIFO. On an ESP32-C3 of revision 0.4 STATUS reads 0 then.
 #[test]
 fn a_uart_that_is_held_in_reset_takes_writes_without_effect() {
     let mut mcu = uart0();
@@ -773,7 +773,7 @@ fn a_uart_that_is_held_in_reset_takes_writes_without_effect() {
     mcu.set(PERIP_RST_EN0, 1 << 2);
     let begin = mcu.now();
     mcu.set(UART0 + FIFO, 0x55);
-    assert_eq!(mcu.get(UART0 + STATUS) >> 16 & 0xFF, 0, "TXFIFO_CNT");
+    assert_eq!(mcu.get(UART0 + STATUS), 0);
     mcu.set(PERIP_RST_EN0, 0);
     mcu.set(PERIP_CLK_EN0, ENABLES);
     wait(&mut mcu, Time::from_ms(1));

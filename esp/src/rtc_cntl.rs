@@ -18,11 +18,17 @@
 //!
 //! What a reset of each kind leaves alone: one of the CPU everything but the
 //! CPU, a core reset the RTC controller, and a system reset the RTC timer.
-//! Every reset keeps the memory. The cause says which came last.
+//! Every reset keeps the memory. The cause says which came last. On an ESP32-C3
+//! of revision 0.4 a reset of the CPU also resets the interrupt matrix and the
+//! permission control, and leaves GPIO, IO_MUX, SYSTIMER and the timer groups.
+//!
+//! The header of ESP-IDF has fields for a second CPU in
+//! RTC_CNTL_RESET_STATE_REG. On that chip the cause of this one is that of the
+//! last reset of more than the CPU, and the flags ALL_RESET_FLAG of both were
+//! set after each reset that the firmware or USB began.
 // TODO: measure on hardware whether a system reset keeps RTC_CNTL_STOREn_REG and
-// RTC_CNTL_OPTION1_REG, which are 0 after it here, when ALL_RESET_FLAG_PROCPU is
-// set, which reads 0 here, and whether a reset of the CPU resets the interrupt
-// matrix, as it does here.
+// RTC_CNTL_OPTION1_REG, which are 0 after it here, and ALL_RESET_FLAG after a chip
+// reset, which is clear here.
 //!
 //! # Power
 //!
@@ -145,6 +151,12 @@ const SLP_REJECT_CAUSE_CLR: u32 = 1 << 1;
 /// STAT_VECTOR_SEL_PROCPU and the bit below it of
 /// RTC_CNTL_RESET_STATE_REG (register 9.12), which are set after a reset.
 const STAT_VECTOR_SEL: u32 = 3 << 12;
+/// ALL_RESET_FLAG_PROCPU and ALL_RESET_FLAG_APPCPU, and how far above them the
+/// bits are that clear them.
+const ALL_RESET_FLAG: u32 = 3 << 14;
+const ALL_RESET_FLAG_CLR: u32 = 2;
+/// RESET_CAUSE_APPCPU.
+const RESET_CAUSE_APPCPU: u32 = 6;
 
 /// The interrupts (register 9.14): all that RTC_CNTL_INT_ENA_RTC_REG has, and
 /// the RTC timer's.
@@ -547,6 +559,10 @@ pub(crate) struct RtcCntl {
     watchdog: Watchdog,
     super_watchdog: SuperWatchdog,
     cause: Cause,
+    /// That of the last reset of more than the CPU.
+    system_cause: Cause,
+    /// The bits of [`ALL_RESET_FLAG`] that are set.
+    reset_flags: u32,
     /// The cause of the reset that is about to come, and its length.
     resetting: Option<(Cause, Time)>,
     /// How long the last reset holds the chip, if CHIP_EN does not.
@@ -579,6 +595,8 @@ impl RtcCntl {
             watchdog: Watchdog::new(delay_sel),
             super_watchdog: SuperWatchdog::new(),
             cause: Cause::Chip,
+            system_cause: Cause::Chip,
+            reset_flags: 0,
             resetting: None,
             length: Time::ZERO,
             date: 0x0200_7270,
@@ -706,6 +724,7 @@ impl RtcCntl {
     fn reset_start(&mut self, cause: Cause, length: Time, bus: &mut BusCx) {
         if cause.reach() == Reach::Cpu {
             self.cause = cause;
+            self.reset_flags = ALL_RESET_FLAG;
             bus.core_restart(0);
             bus.peripheral_signal(self.pms, Signal { number: RESET, data: [0; 2] });
         } else {
@@ -819,7 +838,10 @@ impl Model for RtcCntl {
             // bit.
             STATE0 | SLP_REJECT_CAUSE | SLP_WAKEUP_CAUSE | INT_CLR | INT_ENA_W1TS
             | INT_ENA_W1TC | WDTFEED => 0,
-            RESET_STATE => STAT_VECTOR_SEL | self.cause as u32,
+            RESET_STATE => {
+                let system = (self.system_cause as u32) << RESET_CAUSE_APPCPU;
+                STAT_VECTOR_SEL | self.reset_flags | system | self.cause as u32
+            }
             INT_ENA => self.int_ena,
             INT_RAW => self.int_raw,
             INT_ST => self.requests(),
@@ -861,9 +883,9 @@ impl Model for RtcCntl {
             RESET_STATE if (value ^ STAT_VECTOR_SEL) & (0xF << 12 | 3 << 18 | 3 << 24) != 0 => {
                 return Err(Refused::Unmodelled("another reset vector, or a halt after a reset"));
             }
-            // There is no cause of a rejected sleep, and the flags that
-            // RESET_STATE clears are not set.
-            STATE0 | RESET_STATE => {}
+            RESET_STATE => self.reset_flags &= !(value >> ALL_RESET_FLAG_CLR),
+            // There is no cause of a rejected sleep.
+            STATE0 => {}
             TIME_LOW0 | TIME_HIGH0 | TIME_LOW1 | TIME_HIGH1 | INT_RAW | INT_ST
             | SLP_REJECT_CAUSE | SLP_WAKEUP_CAUSE => return Err(READ_ONLY),
             INT_ENA => self.int_ena = value & INTERRUPTS,
@@ -933,6 +955,8 @@ impl Model for RtcCntl {
             self.super_watchdog.has_reset = cause == Cause::SuperWatchdog;
         }
         self.cause = cause;
+        self.system_cause = cause;
+        self.reset_flags = if cause == Cause::Chip { 0 } else { ALL_RESET_FLAG };
         self.length = length;
         self.clocks_publish(bus);
     }

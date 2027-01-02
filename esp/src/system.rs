@@ -85,6 +85,10 @@ pub(crate) struct Gate {
 
 impl Gate {
     /// That of the peripheral `name`, if it has one. Table 16.3-2.
+    ///
+    /// The table has bit 28 for APB_SARADC. But on an ESP32-C3 of revision 0.4
+    /// the pattern table of that keeps its value and takes writes with the
+    /// clock off and in reset. So the bits do nothing here.
     pub fn of(name: &str) -> Option<Gate> {
         let (register, bit) = match name {
             "UART0" => (0, 2),
@@ -95,7 +99,6 @@ impl Gate {
             "SPI0" => return Some(SPI01),
             "SHA" => (1, 2),
             "USB_DEVICE" => return Some(USB_DEVICE),
-            "APB_SARADC" => (0, 28),
             "SYSTIMER" => (0, 29),
             _ => return None,
         };
