@@ -3,8 +3,8 @@
 //!
 //! Each checks what the HAL returns and reports on USART2, or on LPUART1 with
 //! the STM32U5. The tests work at the pins, with that console among them.
-//! They are in `c031`, `g071`, `u535`, `u545`, `u575` and `u5a5`, by the chip
-//! they run on. Rebuild the programs with `tests/hal/build.sh`.
+//! They are in `c031`, `g071`, `u535`, `u545`, `u575`, `u5a5` and `u5a9`, by
+//! the chip they run on. Rebuild the programs with `tests/hal/build.sh`.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
 use std::sync::mpsc;
@@ -18,11 +18,14 @@ use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::audio::{mp34dt05a, pcm5102a};
-use microsim_parts::memory::{as6c62256, eeprom_24xx, mt45w4mw16bcgb, sd_card, w25q16jv, w29n01hv};
+use microsim_parts::display::{Rgb, nhd_480272ef};
+use microsim_parts::memory::{
+    aps512xxn, as6c62256, eeprom_24xx, mt45w4mw16bcgb, sd_card, w25q16jv, w29n01hv,
+};
 use microsim_parts::usb::keyboard;
 use microsim_proto::{spi, usb};
 use microsim_stm32::{
-    Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545, stm32u575,
+    Config, Description, Param, stm32c031, stm32g071, stm32u5a9, stm32u535, stm32u545, stm32u575,
 };
 
 use crate::u5a5_firmware::host_and_device;
@@ -58,6 +61,12 @@ const U575: Chip<v8m::Cpu> =
 
 const U5A5: Chip<v8m::Cpu> =
     Chip { name: "stm32u5a5", new: crate::u5a5_firmware::board, mhz: 160.0, captured: "PA6" };
+
+const U5A9: Chip<v8m::Cpu> = Chip {
+    name: "stm32u5a9",
+    new: || crate::u5a5_firmware::board_with(stm32u5a9::device()),
+    ..U5A5
+};
 
 /// A chip with typical parameters, with the core type that suits it.
 fn chip<C: Core>(device: &'static Description) -> Standalone<C>
@@ -159,6 +168,8 @@ tests_on!(
     the_otg_hs_is_the_host_of_another_chip,
     the_usb_is_the_host_of_a_keyboard,
 );
+
+tests_on!(u5a9, U5A9, the_ltdc_shows_a_psram_and_the_gfxmmu_on_a_panel);
 
 /// The other end of the console.
 struct Console(SerialPort);
@@ -867,6 +878,119 @@ fn a_psram_on_the_fsmc_is_read_and_written_in_bursts(chip: &Chip<v8m::Cpu>) {
     let sim = &mut b.mcu.sim;
     assert_eq!(ram.memory(sim, 0, 3), [Some(0x4EA7), Some(0x9CF5), Some(0xEA43)]);
     assert_eq!(ram.memory(sim, 0x3F_FFFE, 2), [Some(0x89AB), Some(0xCDEF)]);
+}
+
+/// The colour of an RGB565 pixel: RM0456 rev 7 section 43.4.2 has the high bits
+/// of a channel for the low ones too.
+fn rgb565(pixel: u32) -> Rgb {
+    let wide = |value: u32, bits: u32| (value << (8 - bits) | value >> (2 * bits - 8)) as u8;
+    [wide(pixel >> 11, 5), wide(pixel >> 5 & 0x3F, 6), wide(pixel & 0x1F, 5)]
+}
+
+/// The LTDC's background, outside of the windows of its layer.
+const BACKGROUND: Rgb = [0x10, 0x30, 0x50];
+
+/// The picture that `display` has in the PSRAM: 128 by 64 pixels.
+fn squares(x: usize, y: usize) -> Rgb {
+    let (x, y) = (x.wrapping_sub(40), y.wrapping_sub(30));
+    if x >= 128 || y >= 64 {
+        return BACKGROUND;
+    }
+    rgb565(((x / 8 * 0x0421) ^ (y / 8 * 0x1803)) as u32 & 0xFFFF)
+}
+
+/// The one that it has in the GFXMMU: a disc of 240 pixels in the middle of the
+/// panel. Around it there are the colour 0 in its blocks, the GFXMMU's default
+/// value beyond, and [`BACKGROUND`] outside of its window.
+fn disc(x: usize, y: usize) -> Rgb {
+    let (x, y) = (x.wrapping_sub(120), y.wrapping_sub(16));
+    if x >= 240 || y >= 240 {
+        return BACKGROUND;
+    }
+    let is_inside = |x: usize| {
+        let [dx, dy] = [x, y].map(|at| 2 * at as i32 + 1 - 240);
+        dx * dx + dy * dy <= 240 * 240
+    };
+    let block = x / 16 * 16;
+    match (x / 16) ^ (y / 16) {
+        _ if !(block..block + 16).any(is_inside) => [0x40, 0x60, 0x80],
+        _ if !is_inside(x) => [0x20, 0x40, 0x60],
+        square => [
+            [0xFF, 0, 0],
+            [0, 0xFF, 0],
+            [0, 0, 0xFF],
+            [0xFF, 0xFF, 0],
+            [0xFF, 0, 0xFF],
+            [0, 0xFF, 0xFF],
+            [0xFF, 0xFF, 0xFF],
+            [0x80, 0x80, 0x80],
+        ][square & 7],
+    }
+}
+
+#[track_caller]
+fn assert_shown(screen: &nhd_480272ef::Screen, picture: fn(usize, usize) -> Rgb) {
+    let image = screen.image().expect("a picture");
+    for (y, row) in image.rows().enumerate() {
+        for (x, &pixel) in row.iter().enumerate() {
+            assert_eq!(pixel, Some(picture(x, y)), "column {x}, row {y}");
+        }
+    }
+}
+
+impl<C: Core> Board<C> {
+    fn panel_add(&mut self) -> nhd_480272ef::Screen {
+        let pins = nhd_480272ef::Pins {
+            red: ["PE2", "PE3", "PE15", "PD8", "PD9", "PD10", "PD11", "PD12"].map(|n| self.pin(n)),
+            green: ["PE5", "PE6", "PE9", "PE10", "PE11", "PE12", "PE13", "PE14"]
+                .map(|n| self.pin(n)),
+            blue: ["PE4", "PB2", "PD14", "PD15", "PD0", "PD1", "PE7", "PE8"].map(|n| self.pin(n)),
+            clkin: self.pin("PD3"),
+            stbyb: self.pin("PC6"),
+            hsd: self.pin("PE0"),
+            vsd: self.pin("PE1"),
+            den: self.pin("PD6"),
+        };
+        self.drive(pins.stbyb, Drive::PullDown);
+        let rails = self.mcu.rails;
+        let mut part = self.mcu.sim.component_build("DS1", Some("NHD-4.3-480272EF-ASXP")).on(rails);
+        nhd_480272ef::add(&mut part, pins)
+    }
+}
+
+/// On a board the APS512XXN-OBR has a supply of 1.8 V. Here it has the chip's.
+fn the_ltdc_shows_a_psram_and_the_gfxmmu_on_a_panel(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "display");
+    let screen = b.panel_add();
+    let adq = [
+        "PH10", "PH11", "PH12", "PH13", "PH14", "PH15", "PI0", "PI1", "PI9", "PI10", "PI11",
+        "PI12", "PI13", "PI14", "PI15", "PJ0",
+    ];
+    let pins = aps512xxn::Pins {
+        ce: b.pin("PH9"),
+        clk: b.pin("PI3"),
+        adq: adq.map(|name| b.pin(name)),
+        dqs: ["PI2", "PI8"].map(|name| b.pin(name)),
+    };
+    b.drive(pins.ce, Drive::PullUp);
+    let rails = b.mcu.rails;
+    let mut part = b.mcu.sim.component_build("U8", Some("APS512XXN-OBR-BG")).on(rails);
+    let ram = aps512xxn::add(&mut part, pins, aps512xxn::STANDARD);
+    drop(part);
+    let panel = screen.clone();
+    b.run(Time::from_ms(200), move |_, mut console| async move {
+        console.expect("psram").await;
+        console.expect("mapped").await;
+        console.expect("from the psram").await;
+        assert_shown(&panel, squares);
+        // Less than the 15 blocks of each of the 240 lines.
+        assert!(console.number("blocks").await < 3_600);
+        console.expect("through the gfxmmu").await;
+        assert_shown(&panel, disc);
+        console.expect("done").await;
+    });
+    assert_eq!(b.mcu.sim.findings(), []);
+    assert_eq!(ram.memory(&mut b.mcu.sim, 0x800, 4), [0x78, 0x12, 0x56, 0x34].map(Some));
 }
 
 /// Block 2 is bad from the factory and block 6 is worn.

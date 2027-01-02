@@ -16,15 +16,20 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_parts::memory::eeprom_24xx;
 use microsim_parts::usb::keyboard;
 use microsim_proto::usb::{self, Speed};
-use microsim_stm32::Param;
 use microsim_stm32::stm32u5a5::{Config, Mcu, Standalone, device};
+use microsim_stm32::{Description, Param};
 
 use crate::u545_firmware::{HostAdd, serial_echo, serial_echo_from};
 
 /// An STM32U5A5 with typical parameters and a crystal of 16 MHz, as on the
 /// NUCLEO-U5A5ZJ-Q. Its load capacitors make no difference here.
 pub fn board() -> Standalone {
-    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    board_with(device())
+}
+
+/// The same with another chip.
+pub fn board_with(device: &'static Description) -> Standalone {
+    let mut mcu = Standalone::new(Config::new(device).params(Param::Typical)).unwrap();
     let [input, output] = ["PH0", "PH1"].map(|name| mcu.pad(name).unwrap());
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(16_000_000));

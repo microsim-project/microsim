@@ -135,7 +135,7 @@ static void fastest(void) {
 #elif defined(STM32U5)
     // A VCO of 320 MHz, which needs the booster, and 160 MHz from output R.
     RCC_OscInitTypeDef oscillator = {
-#if defined(STM32U5A5xx)
+#if defined(HAS_CRYSTAL)
         .OscillatorType = RCC_OSCILLATORTYPE_HSE,
         .HSEState = RCC_HSE_ON,
 #else
@@ -146,7 +146,7 @@ static void fastest(void) {
 #endif
         .PLL = {
             .PLLState = RCC_PLL_ON,
-#if defined(STM32U5A5xx)
+#if defined(HAS_CRYSTAL)
             .PLLSource = RCC_PLLSOURCE_HSE,
             .PLLM = 4,
 #else
@@ -178,7 +178,7 @@ static void fastest(void) {
     __HAL_FLASH_SET_LATENCY(latency);
 #endif
     TRY(HAL_RCC_OscConfig(&oscillator));
-#if defined(STM32U5A5xx)
+#if defined(HAS_CRYSTAL)
     // "the maximum system frequency increase or decrease in the VOS range 1 is
     // 80 MHz": RM0456 rev 7 section 10.5.4. The HAL leaves that to its user.
     clock.AHBCLKDivider = RCC_SYSCLK_DIV2;

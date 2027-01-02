@@ -14,9 +14,12 @@
 #define RTC_IRQHandler RTC_TAMP_IRQHandler
 #elif defined(STM32U5)
 #include "stm32u5xx_hal.h"
-// SYSCLK, HCLK and the PCLKs in MHz: the MSIS's 4 through PLL1, or on the U5A5
-// the 16 of a crystal, which its USB needs.
+// SYSCLK, HCLK and the PCLKs in MHz: the MSIS's 4 through PLL1, or the 16 of the
+// crystal of the boards that have the larger chips.
 #define MHZ 160
+#if defined(STM32U5A5xx) || defined(STM32U5A9xx)
+#define HAS_CRYSTAL
+#endif
 // What the U5 has in other places, by the names of the C031 and the G071.
 #define GPIO_AF1_USART1 GPIO_AF7_USART1
 #define GPIO_AF0_SPI1 GPIO_AF5_SPI1
