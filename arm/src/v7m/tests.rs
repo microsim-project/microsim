@@ -2091,6 +2091,23 @@ fn a_load_into_the_pc_must_be_last_in_an_it_block() {
     assert_eq!(fault, ComponentFault::Unpredictable { pc: CODE + 2, what });
 }
 
+/// An event that ends a WFE stays in the event register, so that the next WFE
+/// does not sleep.
+///
+/// DDI 0403E.e section B1.5.18: "Any WFE wakeup event [...] sets the Event
+/// Register", and "A WFE instruction clears the Event Register".
+#[test]
+fn an_event_that_ends_a_wfe_is_there_for_the_next() {
+    let mut m = machine(&code(thumb_asm!(cpu = "cortex-m4", "wfe\n wfe\n wfe")));
+    m.step().unwrap();
+    assert!(m.cpu.sleeping());
+    m.cpu.event_receive();
+    m.step().unwrap();
+    assert!(!m.cpu.sleeping());
+    m.step().unwrap();
+    assert!(m.cpu.sleeping());
+}
+
 /// A machine with 85 external interrupts, as the STM32F303xE has, that
 /// runs `elf`, which brings its own vector table.
 fn machine_with_85_irqs(elf: &[u8]) -> M4 {

@@ -1355,9 +1355,8 @@ impl Cpu {
             Some(Sleep::Interrupt) => {
                 self.scs.nvic.to_take(Masks { primask: false, ..self.masks() }).is_some()
             }
-            Some(Sleep::Event) => {
-                std::mem::take(&mut self.event) || self.scs.nvic.to_take(self.masks()).is_some()
-            }
+            // The event stays in its register, for the next WFE.
+            Some(Sleep::Event) => self.event || self.scs.nvic.to_take(self.masks()).is_some(),
         }
     }
 

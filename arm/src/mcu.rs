@@ -734,7 +734,7 @@ fn advance<C: Cortex>(
     if let Some(step) = deep_sleep::advance(core) {
         return Ok(step);
     }
-    let (place, start) = (core.place(), core.now());
+    let (place, start, slept) = (core.place(), core.now(), core.sleeping());
     if let Some(crossbar) = chip.crossbar() {
         crossbar.note_start(chip.core_number(), start, place.0);
     }
@@ -761,7 +761,7 @@ fn advance<C: Cortex>(
     // An instruction that branches to itself changes nothing, so its
     // repetitions can be skipped, as long as the skipping stops where
     // an iteration would have ended anyway.
-    if core.place() == place && !core.sleeping() && core.is_steady() {
+    if core.place() == place && !slept && !core.sleeping() && core.is_steady() {
         return Ok(Step::Idle(core.now() - start));
     }
     Ok(Step::Running)

@@ -517,6 +517,118 @@ fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
     }
 }
 
+/// With SEVONPEND, an interrupt that becomes pending while the core sleeps in
+/// WFE ends that and leaves no event for the next WFE. One that became pending
+/// before does.
+///
+/// DDI 0419E section B1.5.18: "Any WFE wakeup event [...] sets the Event
+/// Register". An RP2040 B1 slept in the second WFE all the same.
+#[test]
+fn an_interrupt_that_ends_a_wfe_leaves_no_event() {
+    for before in [false, true] {
+        let mut m = machine(thumb_asm!(
+            "
+                .word 0x20003000, main
+                .org 4 * 48
+                .thumb_func
+            main:
+                str r1, [r0]
+                wfe
+                wfe
+                b .
+            "
+        ));
+        (m.cpu.r[0], m.cpu.r[1]) = (SCR, 0x10);
+        step(&mut m);
+        if before {
+            m.cpu.irq_lines_set(1);
+        }
+        step(&mut m);
+        assert_eq!(m.cpu.sleeping(), !before);
+        m.cpu.irq_lines_set(1);
+        step(&mut m);
+        assert!(m.cpu.sleeping());
+    }
+}
+
+/// A core whose chip takes cycles to wake it takes them before the next
+/// instruction, but not before an exception, nor if it did not sleep.
+///
+/// On an RP2040 B1 they are 4: the instruction after a WFI with PRIMASK set
+/// comes as many cycles later than the interrupt, while a handler starts when
+/// it does in a core that was awake.
+#[test]
+fn a_core_takes_its_wake_cycles_unless_it_takes_an_exception() {
+    for (masked, pending, cycles) in
+        [(true, false, [2, 4, 1]), (false, false, [2, 15, 2]), (true, true, [2, 1, 2])]
+    {
+        let elf = thumb_asm!(
+            "
+                .word 0x20003000, main
+                .org 4 * 16
+                .word irq0
+                .org 4 * 48
+                .thumb_func
+            main:
+                str r1, [r0]
+                msr PRIMASK, r2
+                wfi
+                movs r5, #1
+                b .
+                .thumb_func
+            irq0:
+                b .
+            "
+        );
+        let config = Config { wake_cycles: 4, ..Config::cortex_m0plus() };
+        let mut m = Machine::with_config(config);
+        m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+        m.reset().unwrap();
+        (m.cpu.r[0], m.cpu.r[1], m.cpu.r[2]) = (ISER, 1, u32::from(masked));
+        steps(&mut m, 2);
+        m.cpu.irq_lines_set(u32::from(pending));
+        let first = step(&mut m);
+        m.cpu.irq_lines_set(1);
+        let took = [first, step(&mut m), step(&mut m)];
+        assert_eq!(took, cycles, "PRIMASK {masked}, pending {pending}");
+    }
+}
+
+/// The entry of an interrupt that a store to NVIC_ISPR requests takes a cycle
+/// less than that of one from outside the core.
+///
+/// DDI 0484C section 3.6.1 gives 15 cycles. On an RP2040 B1 the handler started
+/// a cycle before that.
+#[test]
+fn an_exception_requested_by_a_store_is_entered_a_cycle_earlier() {
+    for (own, cycles) in [(true, 14), (false, 15)] {
+        let mut m = machine(thumb_asm!(
+            "
+                .word 0x20003000, main
+                .org 4 * 16
+                .word irq0
+                .org 4 * 48
+                .thumb_func
+            main:
+                str r1, [r0]
+                str r1, [r2]
+                nop
+                b .
+                .thumb_func
+            irq0:
+                b .
+            "
+        ));
+        // To NVIC_ISPR, or to the RAM.
+        (m.cpu.r[0], m.cpu.r[1], m.cpu.r[2]) = (ISER, 1, if own { 0xE000_E200 } else { RAM_BASE });
+        steps(&mut m, 2);
+        if !own {
+            m.cpu.irq_lines_set(1);
+        }
+        assert_eq!((step(&mut m), m.cpu.ipsr), (cycles, IRQ0));
+    }
+}
+
 /// With SLEEPONEXIT, returning to Thread mode puts the core to sleep.
 ///
 /// DDI 0419E sections B3.2.7, "System Control Register, SCR", and B1.5.17,

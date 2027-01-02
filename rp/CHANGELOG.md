@@ -132,6 +132,8 @@ What changes for users of `microsim-rp`.
   RP2040 B1. Firmware runs slower where both cores or the DMA are at work.
 - RP2040: a DMA transfer reads two cycles after it is issued, and not one, as
   measured. It writes when it did.
+- RP2040: a core takes four cycles longer to wake from WFI or WFE, unless it
+  takes an interrupt, as on an RP2040 B1.
 - RP2040: BUSCTRL is modelled: the priorities of the bus masters, and the
   performance counters of the accesses to each port of the bus fabric and of the
   contested ones. Selecting the accesses to the flash or a reserved event is a

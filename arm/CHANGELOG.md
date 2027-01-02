@@ -11,6 +11,13 @@ What changes for users of `microsim-arm`.
 - Needs Rust 1.95 or later. It was 1.91.
 - The ARMv6-M core waits for other bus masters on a chip with a crossbar. It
   notes its accesses with `Bus::run_note`, which does nothing by default.
+- An event that wakes an ARMv6-M or ARMv7-M core from WFE stays in the event
+  register, so that the next WFE returns at once. It was lost. On an ARMv6-M core
+  an interrupt that wakes it by SEVONPEND leaves none, as on an RP2040 B1.
+- Breaking: `Config` has the new field `wake_cycles`: how long an ARMv6-M core
+  takes to wake from WFI or WFE, unless it takes an exception.
+- An ARMv6-M core enters the handler of an exception that a store to NVIC_ISPR or
+  ICSR requested a cycle earlier, as on an RP2040 B1.
 - An ARMv8-M core has the MPU: its regions decide on fetches, loads, stores,
   stacking, unstacking and lazy saves, and TT and TTT report them. Enabling it
   stopped the run before. A reserved encoding, and an exclusive access to

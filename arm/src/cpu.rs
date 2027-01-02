@@ -37,6 +37,13 @@ use crate::step::{self, Cx, Finished, Slowly, Stepping, Waiting};
 /// From the last instruction boundary to the first instruction of the
 /// handler. Cortex-M0+ TRM, with no wait states.
 const ENTRY_CYCLES: Cycles = 15;
+/// The cycles of its entry that are over once the store that requested an
+/// exception is, in NVIC_ISPR or ICSR.
+///
+/// On an RP2040 B1 the handler of an interrupt set pending in NVIC_ISPR starts
+/// a cycle earlier than `ENTRY_CYCLES` after the store. The model takes a store
+/// to ICSR to do the same.
+const STORE_OVERLAP: Cycles = 1;
 /// The instruction that returns from an exception, including unstacking.
 // TODO: measure on hardware. 13 is from Microchip's SAM D21 documentation,
 // not from ARM; so is 6 for tail-chaining.
@@ -86,6 +93,9 @@ pub struct Config {
     /// The accesses of LDM, STM, PUSH and POP have those of the first address
     /// each.
     pub wait_states: Option<fn(addr: u32, write: bool) -> Cycles>,
+    /// The cycles from what wakes the core to its next instruction, if it takes
+    /// no exception. One that it takes starts as if the core were awake.
+    pub wake_cycles: Cycles,
 }
 
 impl Config {
@@ -107,6 +117,7 @@ impl Config {
             sleeps_alike: false,
             io_port: None,
             wait_states: None,
+            wake_cycles: 0,
         }
     }
 }
@@ -191,6 +202,12 @@ pub struct Cpu {
     pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
     event: bool,
+    /// An interrupt became pending with SEVONPEND while the core slept in WFE,
+    /// which ends that.
+    pend_event: bool,
+    /// The exceptions that the last store to NVIC_ISPR or ICSR made pending, a
+    /// bit for each, and the cycle it was over: see [`STORE_OVERLAP`].
+    requested: (u64, u64),
     /// SEV was executed since the chip last asked: its other core is to get the
     /// event too.
     pub(crate) event_sent: bool,
@@ -310,8 +327,9 @@ impl<Io> Cx<Cpu, Io> {
                     (cpu.at, cpu.branched) = (cpu.pc, false);
                     cpu.pc
                 });
+                let over = self.with(|cpu, _| cpu.overlap(number));
                 self.exception_take(number, pc).await?;
-                ENTRY_CYCLES
+                ENTRY_CYCLES - over
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -463,6 +481,8 @@ impl Cpu {
             sleep: None,
             deep_sleep: None,
             event: false,
+            pend_event: false,
+            requested: (0, 0),
             event_sent: false,
             paused: None,
             reset_requested: false,
@@ -685,6 +705,10 @@ impl Cpu {
             let offset = self.ppb_access(addr, size)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
+            if requests.pended != 0 {
+                // A store takes two cycles.
+                self.requested = (requests.pended, self.now + 2);
+            }
             // The instruction completes, and the chip is asked for the reset
             // before the next one.
             //
@@ -768,7 +792,8 @@ impl Cpu {
         // A line still high makes its interrupt pending again as the
         // handler returns.
         self.scs.deactivate(returning);
-        self.event |= self.scs.latch().event;
+        let requests = self.scs.latch();
+        self.pend_event_note(requests);
 
         // Tail-chaining: the frame stays on the stack for the next handler.
         if let Some(next) = self.scs.to_take(self.primask) {
@@ -861,13 +886,29 @@ impl Cpu {
     /// Set the interrupt request lines from the chip, bit n for IRQ n. A
     /// line that is high keeps its interrupt pending.
     pub fn irq_lines_set(&mut self, lines: u32) {
-        self.event |= self.scs.lines_set(lines).event;
+        let requests = self.scs.lines_set(lines);
+        self.pend_event_note(requests);
     }
 
     /// Set the NMI's line from the chip. While it is high, the NMI is pending
     /// whenever it is not active.
     pub fn nmi_line_set(&mut self, line: bool) {
         self.scs.nmi_line_set(line);
+    }
+
+    /// An interrupt may have become pending with SEVONPEND: an event for WFE.
+    ///
+    /// DDI 0419E section B1.5.18: "Any WFE wakeup event [...] sets the Event
+    /// Register". On an RP2040 B1 one that ends a WFE does not, and the next
+    /// WFE sleeps. After an event from outside, such as the other core's SEV,
+    /// the next one does not sleep.
+    fn pend_event_note(&mut self, requests: scs::Requests) {
+        if requests.event {
+            match self.sleep {
+                Some(Sleep::Event) => self.pend_event = true,
+                _ => self.event = true,
+            }
+        }
     }
 
     /// Set the event register, as an event from outside the core does.
@@ -897,23 +938,22 @@ impl Cpu {
     /// exception, or wake up. Changes nothing the program can see.
     pub fn has_work(&mut self) -> bool {
         self.scs.sync(self.now);
-        self.event |= self.scs.latch().event;
+        let requests = self.scs.latch();
+        self.pend_event_note(requests);
         match self.sleep {
             None => self.scs.to_take(self.primask).is_some(),
             Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
-            Some(Sleep::Event) => self.event || self.scs.to_take(self.primask).is_some(),
+            Some(Sleep::Event) => {
+                self.event || self.pend_event || self.scs.to_take(self.primask).is_some()
+            }
         }
     }
 
-    /// Whether something wakes the sleeping core.
-    fn wakes(&mut self) -> bool {
-        match self.sleep {
-            None => true,
-            Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
-            Some(Sleep::Event) => {
-                std::mem::take(&mut self.event) || self.scs.to_take(self.primask).is_some()
-            }
-        }
+    /// The cycles that the entry of exception `number` has saved by now, as the
+    /// instruction before requested it.
+    fn overlap(&self, number: u32) -> Cycles {
+        let (numbers, cycle) = self.requested;
+        if cycle == self.now && numbers >> number & 1 != 0 { STORE_OVERLAP } else { 0 }
     }
 
     // ---- execution ----
@@ -971,12 +1011,19 @@ impl Cpu {
     /// or a fault.
     pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
-        self.event |= self.scs.latch().event;
+        let requests = self.scs.latch();
+        self.pend_event_note(requests);
         if self.sleep.is_some() {
-            if !self.wakes() {
+            if !self.has_work() {
                 return Some(0);
             }
-            self.sleep = None;
+            // An event that woke the core from WFE stays in its register, for
+            // the next WFE.
+            (self.sleep, self.pend_event) = (None, false);
+            if self.config.wake_cycles > 0 && self.scs.to_take(self.primask).is_none() {
+                self.now += u64::from(self.config.wake_cycles);
+                return Some(self.config.wake_cycles);
+            }
         }
         if let Some(number) = self.scs.to_take(self.primask) {
             self.slow = Some(Slow::Exception(number));
@@ -1585,7 +1632,10 @@ impl Cpu {
                     Ok(2)
                 }
                 3 => {
-                    self.go_to_sleep(Sleep::Interrupt)?;
+                    // WFI: sleep unless an exception is pending that wakes it.
+                    if self.scs.to_take(false).is_none() {
+                        self.go_to_sleep(Sleep::Interrupt)?;
+                    }
                     Ok(2)
                 }
                 4 => {

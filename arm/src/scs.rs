@@ -60,6 +60,8 @@ pub struct Requests {
     pub event: bool,
     /// AIRCR.SYSRESETREQ was written.
     pub reset: bool,
+    /// The exceptions that the write made pending, a bit for each.
+    pub pended: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -314,7 +316,11 @@ impl Scs {
             reg::CPUID | reg::CCR => {}
             reg::NVIC_ISER => self.enabled |= value & self.irq_mask(),
             reg::NVIC_ICER => self.enabled &= !value,
-            reg::NVIC_ISPR => requests = self.pend_irqs(value),
+            reg::NVIC_ISPR => {
+                let before = self.pending;
+                requests = self.pend_irqs(value);
+                requests.pended = self.pending & !before;
+            }
             reg::NVIC_ICPR => {
                 self.pending &= !(u64::from(value) << IRQ0);
                 // A line still high makes its interrupt pending again.
@@ -327,6 +333,7 @@ impl Scs {
                 }
             }
             reg::ICSR => {
+                let before = self.pending;
                 if value & (1 << 31) != 0 {
                     self.set_pending(NMI);
                 }
@@ -343,6 +350,7 @@ impl Scs {
                         (false, false) => {}
                     }
                 }
+                requests.pended = self.pending & !before;
             }
             // TBLOFF is bits [31:8] on the Cortex-M0+ (DDI 0484C table 4-1).
             reg::VTOR if self.config.vtor => self.vtor = value & 0xFFFF_FF00,
@@ -456,7 +464,7 @@ mod tests {
         assert_eq!(scs.write(reg::AIRCR, 4, 0, 0), Ok(Requests::default()));
         assert_eq!(
             scs.write(reg::AIRCR, 0x05FA_0004, 0, 0),
-            Ok(Requests { reset: true, event: false })
+            Ok(Requests { reset: true, ..Requests::default() })
         );
         scs.write(reg::VTOR, 0x2000_01FF, 0, 0).unwrap();
         assert_eq!(scs.read(reg::VTOR, 0, 0), Ok(0x2000_0100));

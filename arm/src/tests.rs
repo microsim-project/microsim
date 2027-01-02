@@ -320,6 +320,24 @@ fn system_instructions_take_three_cycles() {
     assert_eq!(cycles(&code, |_| {}), [3; 5]);
 }
 
+/// An event that ends a WFE stays in the event register, so that the next WFE
+/// does not sleep.
+///
+/// DDI 0419E section B1.5.18: "Any WFE wakeup event [...] sets the Event
+/// Register", and "A WFE instruction clears the Event Register". So it is on an
+/// RP2040 B1 with the SEV of the other core.
+#[test]
+fn an_event_that_ends_a_wfe_is_there_for_the_next() {
+    let mut m = machine(&code(thumb_asm!("wfe\n wfe\n wfe")));
+    m.step().unwrap();
+    assert!(m.cpu.sleeping());
+    m.cpu.event_receive();
+    m.step().unwrap();
+    assert!(!m.cpu.sleeping());
+    m.step().unwrap();
+    assert!(m.cpu.sleeping());
+}
+
 /// WFI sleeps, and WFE sleeps unless SEV has left an event to consume.
 ///
 /// DDI 0419E sections B1.5.18 and B1.5.19. DDI 0484C table 3-1: both take two
