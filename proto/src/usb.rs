@@ -117,7 +117,7 @@
 //! with the PRE packets that reach low-speed devices behind them, and split
 //! transactions.
 
-use std::future::poll_fn;
+use std::future::{self, poll_fn};
 use std::iter;
 use std::ops::{Bound, RangeBounds};
 use std::pin::{Pin, pin};
@@ -129,7 +129,7 @@ use microsim_core::sim::net::{
 };
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
 use microsim_core::units::Voltage;
-use packet::{Packet, PacketError, Symbol};
+use packet::{HandshakePid, Packet, PacketError, Symbol, TokenPid};
 
 use crate::Context;
 
@@ -696,6 +696,19 @@ pub enum Event {
     Resume,
 }
 
+/// A test mode of a port at high speed (section 7.1.20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestMode {
+    /// Test_J: the bus stays at J.
+    J,
+    /// Test_K: the bus stays at K.
+    K,
+    /// Test_SE0_NAK: the port listens. A device answers every IN with NAK.
+    Se0Nak,
+    /// Test_Packet: the port sends one packet again and again.
+    Packet,
+}
+
 /// What [`Transceiver::start_of_packet`] waited for.
 enum Start {
     /// A packet that started then.
@@ -745,6 +758,8 @@ pub struct Transceiver<C = TaskCx> {
     /// The voltage in the last start-of-frame packet was that of a bus without
     /// a device.
     is_disconnected: bool,
+    /// A port in a test mode stays at high speed on a bus that is idle.
+    is_testing: bool,
 }
 
 impl Transceiver {
@@ -774,6 +789,7 @@ impl<C: Context> Transceiver<C> {
             reverted: None,
             was_high_speed: false,
             is_disconnected: false,
+            is_testing: false,
         }
     }
 
@@ -1194,6 +1210,34 @@ impl<C: Context> Transceiver<C> {
         self.release();
     }
 
+    /// Be in a test mode at high speed until the future is dropped, as it never
+    /// returns (section 7.1.20). A device leaves its mode only when its power
+    /// is cycled.
+    ///
+    /// # Panics
+    ///
+    /// If the bus is not at high speed.
+    pub async fn test_run(&mut self, mode: TestMode) {
+        assert_eq!(self.speed, Speed::High, "only a port at high speed has test modes");
+        self.is_testing = true;
+        match mode {
+            TestMode::J => self.high_speed_drive(LineState::J),
+            TestMode::K => self.high_speed_drive(LineState::K),
+            TestMode::Se0Nak => loop {
+                let event = self.next_event().await;
+                let is_in =
+                    matches!(event, Event::Packet(Ok(Packet::Token { pid: TokenPid::In, .. })));
+                if is_in && self.role == Role::Device {
+                    self.send_next(&Packet::Handshake(HandshakePid::Nak)).await;
+                }
+            },
+            TestMode::Packet => loop {
+                self.send_next(&Packet::test()).await;
+            },
+        }
+        future::pending::<()>().await;
+    }
+
     /// Whether a line is at more than the voltage of a bus with both ends.
     fn is_load_gone(&self) -> bool {
         let gnd = self.high_speed().gnd;
@@ -1464,7 +1508,7 @@ impl<C: Context> Transceiver<C> {
             let began = since.unwrap_or(Time::ZERO);
             let deadline = began + SUSPEND;
             let change = match was {
-                LineState::Se0 => {
+                LineState::Se0 if !self.is_testing => {
                     let now = self.cx.now();
                     let cx = self.cx;
                     cx.within(deadline.max(now) - now, self.next_state()).await
@@ -1474,7 +1518,7 @@ impl<C: Context> Transceiver<C> {
             let Some((now, state)) = change.filter(|&(now, _)| {
                 // In a chip's peripheral the wait holds while its clock is
                 // stopped.
-                was != LineState::Se0 || now <= deadline
+                was != LineState::Se0 || self.is_testing || now <= deadline
             }) else {
                 self.high_speed_leave();
                 self.reverted = Some(began);

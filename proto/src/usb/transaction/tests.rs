@@ -11,6 +11,8 @@ use super::{Direction, Endpoint, Failure, Function, Host, InReply, OutReply, Res
 use crate::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use crate::usb::{BIT_RATE, Pins};
 
+mod high_speed;
+
 /// When the host starts, long after the bus has settled as idle.
 const START: Time = Time::from_us(1);
 

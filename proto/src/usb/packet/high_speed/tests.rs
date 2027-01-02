@@ -53,10 +53,7 @@ fn the_test_packet_has_the_symbols_of_section_7_1_20() {
         ("JJJJJJJJ", 1),
     ]);
     let packet = decode(&expected).unwrap();
-    assert!(matches!(
-        Packet::from_bytes_at(Speed::High, &packet),
-        Ok(Packet::Data { pid: DataPid::Data0, data }) if data.len() == 53
-    ));
+    assert_eq!(Packet::from_bytes_at(Speed::High, &packet), Ok(Packet::test()));
     assert_eq!(encode(&packet), expected);
 }
 

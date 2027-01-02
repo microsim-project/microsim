@@ -272,6 +272,19 @@ pub enum Packet {
 }
 
 impl Packet {
+    /// The packet that a port sends in the test mode Test_Packet, whose bits
+    /// have runs of every length (section 7.1.20).
+    pub fn test() -> Packet {
+        let mut data = vec![0x00; 9];
+        data.extend([0xaa; 8]);
+        data.extend([0xee; 8]);
+        data.push(0xfe);
+        data.extend([0xff; 11]);
+        data.extend([0x7f, 0xbf, 0xdf, 0xef, 0xf7, 0xfb, 0xfd]);
+        data.extend([0xfc, 0x7e, 0xbf, 0xdf, 0xef, 0xf7, 0xfb, 0xfd, 0x7e]);
+        Packet::Data { pid: DataPid::Data0, data }
+    }
+
     pub fn pid(&self) -> Pid {
         match self {
             Packet::Token { pid, .. } => pid.pid(),

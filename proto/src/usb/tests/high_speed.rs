@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::usb::packet::high_speed;
-use crate::usb::{CHIRP_DRIVE, DEVICE_CHIRP, RESET_DETECT, RESUME, RESUME_BY, Speed};
+use crate::usb::{CHIRP_DRIVE, DEVICE_CHIRP, RESET_DETECT, RESUME, RESUME_BY, Speed, TestMode};
 
 /// A bus on 3.3 V, with the pull-downs of a host and the pull-up of a device.
 struct Bus {
@@ -561,4 +561,63 @@ fn packets_of_the_host_closer_than_88_bit_times_are_a_finding() {
     assert_eq!(run(89), None);
     let by = "USB THSIPDSD, the inter-packet delay between packets of the host";
     assert_eq!(run(86), Some(by));
+}
+
+/// Run a device in a test mode for 10 ms, with a host that does as `host` says.
+/// Returns what that gave, and the voltages in the end.
+fn test_mode<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+    mode: TestMode,
+    host_does: impl FnOnce(Transceiver, TaskCx) -> F + Send + 'static,
+) -> (Option<T>, [f64; 2]) {
+    let (mut bus, host, mut device) = fast();
+    bus.spawn(async move |_| device.test_run(mode).await);
+    let task = bus.spawn(async move |cx| host_does(host, cx).await);
+    assert_eq!(bus.sim.run_until(Time::from_ms(20)), Ok(Stop::Deadline));
+    (bus.sim.result_take(&task), bus.volts())
+}
+
+/// Section 7.1.20, Test_J and Test_K, and table 7-3 for the levels.
+#[test]
+fn in_test_j_and_test_k_a_port_holds_the_bus_at_that_state() {
+    close(test_mode(TestMode::J, async |_, _| ()).1, [0.4, 0.0]);
+    close(test_mode(TestMode::K, async |_, _| ()).1, [0.0, 0.4]);
+}
+
+/// Section 7.1.20, Test_SE0_NAK: the port "must enter the high-speed receive
+/// mode and remain in that mode", and "respond to any IN token packet with a
+/// NAK handshake".
+#[test]
+fn in_test_se0_nak_a_device_stays_at_high_speed_and_answers_every_in_with_nak() {
+    let (answers, _) = test_mode(TestMode::Se0Nak, async |mut host, cx| {
+        let mut answers = Vec::new();
+        // The second after far longer than the 3 ms of a suspend.
+        for (address, pid) in [(5, TokenPid::In), (9, TokenPid::In), (9, TokenPid::Out)] {
+            host.send_next(&Packet::Token { pid, address, endpoint: 1 }).await;
+            answers.push(host.response_receive().await);
+            if address == 5 {
+                cx.delay(Time::from_ms(5)).await;
+            }
+        }
+        answers
+    });
+    let nak = Some(Ok(Packet::Handshake(HandshakePid::Nak)));
+    assert_eq!(answers, Some(vec![nak.clone(), nak, None]));
+}
+
+/// Section 7.1.20, Test_Packet: "a port must repetitively transmit the
+/// following test packet", with at most 125 µs between them.
+#[test]
+fn in_test_packet_a_port_sends_the_test_packet_again_and_again() {
+    let (packets, _) = test_mode(TestMode::Packet, async |mut host, _| {
+        host.next_event().await;
+        let first = host.last_end().unwrap();
+        let mut packets = Vec::new();
+        for _ in 0..10 {
+            packets.push(host.next_event().await);
+        }
+        (packets, host.last_end().unwrap() - first)
+    });
+    let (packets, time) = packets.unwrap();
+    assert_eq!(packets, vec![Event::Packet(Ok(Packet::test())); 10]);
+    assert!(time < Time::from_us(125) * 10, "{time:?}");
 }

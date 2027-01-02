@@ -1,5 +1,5 @@
-//! The transactions of USB at full and low speed: a token, and the data and
-//! handshake packets that follow it.
+//! The transactions of USB: a token, and the data and handshake packets that
+//! follow it.
 //!
 //! Written from the USB 2.0 specification, sections 8.4.6, 8.5.2, 8.5.3,
 //! 8.5.5 and 8.6. A [`Host`] starts SETUP, OUT and IN transactions on an
@@ -15,6 +15,12 @@
 //! Isochronous transactions have no handshake and no toggle: their data goes
 //! as DATA0, and either end takes DATA0 and DATA1 (section 8.5.5).
 //!
+//! At high speed a host asks a bulk or control endpoint that had no room
+//! whether it has now, with PING, before it sends the data again (section
+//! 8.5.1). An endpoint that takes data and has no room for more says so with
+//! NYET. An isochronous endpoint can have up to three transactions in a
+//! microframe, whose PIDs say how many there are (section 5.9.2).
+//!
 //! A response that the transaction does not allow, such as an ACK to an IN
 //! token or a NAK from the host, is a
 //! [`Protocol`](microsim_core::FindingKind::Protocol) finding.
@@ -26,7 +32,7 @@ use microsim_core::Finding;
 use microsim_core::sim::{Builder, TaskCx, Time};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use super::{Connection, Event, INTER_PACKET, Pins, Role, Speed, Transceiver};
+use super::{Connection, Event, HIGH_SPEED_TIMEOUT, INTER_PACKET, Pins, Role, Speed, Transceiver};
 use crate::Context;
 
 #[cfg(test)]
@@ -48,6 +54,14 @@ const ROOT_RESET: Time = Time::from_ms(50);
 /// (section 7.1.7.7, table 7-13).
 const ROOT_RESUME: Time = Time::from_ms(20);
 
+/// How long the host leaves the bus idle after a resume to high speed, so that
+/// the device sees the resume end. The specification only says that the host
+/// sends within 3 ms (section 7.1.7.7).
+const RESUMED_IDLE: Time = Time::from_us(10);
+
+/// The most transactions of an endpoint in a microframe (section 5.9).
+const MAX_TRANSACTIONS: u8 = 3;
+
 /// The most data that a packet carries outside isochronous transfers at
 /// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
 pub const MAX_PACKET: usize = 64;
@@ -57,15 +71,24 @@ pub const LOW_SPEED_MAX_PACKET: usize = 8;
 
 const UNEXPECTED: &str = "USB, a response that the transaction does not allow";
 
-/// An endpoint of a function as the host sees it: its address, the data
-/// toggle that its next data packet has, and the most data that a packet
-/// of it carries.
+/// An endpoint of a function as the host sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub address: u8,
     pub number: u8,
+    /// The data toggle that its next data packet has.
     pub toggle: DataPid,
+    /// The most data that a packet of it carries.
     pub max_packet: usize,
+    /// How many transactions it can have in a microframe, from 1 to 3. It is 1
+    /// but for the isochronous and interrupt endpoints of high bandwidth, at
+    /// high speed (section 5.9).
+    pub transactions: u8,
+    /// Whether it is an interrupt endpoint, which has no PING (section 8.5.1).
+    pub is_interrupt: bool,
+    /// Whether the endpoint had no room for more at the last OUT, so that the
+    /// next one starts with a PING. Only at high speed.
+    pub needs_ping: bool,
 }
 
 impl Endpoint {
@@ -74,7 +97,15 @@ impl Endpoint {
     /// size is [`MAX_PACKET`] until set to the one that the endpoint's
     /// descriptor gives.
     pub fn new(address: u8, number: u8) -> Endpoint {
-        Endpoint { address, number, toggle: DataPid::Data0, max_packet: MAX_PACKET }
+        Endpoint {
+            address,
+            number,
+            toggle: DataPid::Data0,
+            max_packet: MAX_PACKET,
+            transactions: 1,
+            is_interrupt: false,
+            needs_ping: false,
+        }
     }
 }
 
@@ -101,7 +132,6 @@ pub enum Failure {
 pub struct Host {
     cx: TaskCx,
     transceiver: Transceiver,
-    speed: Speed,
     /// The earliest that the next token may start.
     quiet_until: Time,
 }
@@ -117,7 +147,7 @@ impl Host {
     /// that `cx` is the context of.
     pub fn connect(cx: TaskCx, connection: Connection) -> Host {
         let transceiver = Transceiver::connect(cx, connection, Role::Host);
-        Host { cx, transceiver, speed: connection.speed, quiet_until: Time::ZERO }
+        Host { cx, transceiver, quiet_until: Time::ZERO }
     }
 
     /// The host's transceiver, to send and receive packets of its own.
@@ -134,13 +164,14 @@ impl Host {
     ///
     /// Like a packet, the reset waits two bit times after the end of the
     /// last packet, whose J lasts a bit time beyond it (section 7.1.18.1).
+    ///
+    /// The bus is at high speed afterwards if the host's connection and the
+    /// function are both capable of it, as [`Transceiver::speed`] says.
     pub async fn reset(&mut self) {
         self.quiet().await;
-        if let Some(end) = self.transceiver.last_end() {
-            self.cx.until(end + self.speed.bits(INTER_PACKET)).await;
-        }
+        self.cx.until(self.transceiver.next_start()).await;
         self.transceiver.reset_send(ROOT_RESET).await;
-        self.quiet_until = self.cx.now() + self.speed.bits(INTER_PACKET);
+        self.quiet_until = self.cx.now() + self.speed().bits(INTER_PACKET);
     }
 
     /// Resume the suspended bus: drive K for 20 ms (TDRSMDN) and end it
@@ -154,13 +185,16 @@ impl Host {
     pub async fn resume(&mut self) {
         self.quiet().await;
         self.transceiver.resume_send(ROOT_RESUME).await;
+        if self.speed() == Speed::High {
+            self.quiet_until = self.cx.now() + RESUMED_IDLE;
+        }
     }
 
     /// Start frame `frame`: send a start-of-frame packet, or at low speed a
     /// keep-alive, which has no number (section 11.8.4.1).
     pub async fn sof(&mut self, frame: u16) {
         self.quiet().await;
-        match self.speed {
+        match self.speed() {
             Speed::Full | Speed::High => self.transceiver.send_next(&Packet::Sof { frame }).await,
             Speed::Low => self.transceiver.keep_alive_send().await,
         }
@@ -183,6 +217,7 @@ impl Host {
         match self.response().await? {
             Packet::Handshake(HandshakePid::Ack) => {
                 endpoint.toggle = DataPid::Data1;
+                endpoint.needs_ping = false;
                 Ok(())
             }
             other @ Packet::Handshake(HandshakePid::Nak | HandshakePid::Stall) => {
@@ -194,18 +229,44 @@ impl Host {
 
     /// Send an OUT transaction: the token, then `data` with the endpoint's
     /// toggle. An ACK flips the toggle (section 8.6.2).
+    ///
+    /// At high speed a NYET does too. After that, a NAK or no response, the
+    /// next OUT to a bulk or control endpoint starts with a PING, and sends
+    /// nothing if the function answers it with NAK or STALL (section 8.5.1).
     pub async fn out(&mut self, endpoint: &mut Endpoint, data: &[u8]) -> Result<(), Failure> {
+        if endpoint.needs_ping {
+            self.ping(endpoint).await?;
+        }
         self.token(TokenPid::Out, endpoint).await;
         let data = Packet::Data { pid: endpoint.toggle, data: data.to_vec() };
         self.transceiver.send_next(&data).await;
-        match self.response().await? {
+        let has_ping = self.speed() == Speed::High && !endpoint.is_interrupt;
+        let response = self.response().await;
+        let is_ack = matches!(response, Ok(Packet::Handshake(HandshakePid::Ack)));
+        endpoint.needs_ping = has_ping && !is_ack;
+        match response? {
             Packet::Handshake(HandshakePid::Ack) => {
                 endpoint.toggle = endpoint.toggle.other();
                 Ok(())
             }
-            Packet::Handshake(HandshakePid::Nak) => Err(Failure::Nak),
-            Packet::Handshake(HandshakePid::Stall) => Err(Failure::Stall),
-            other => Err(self.unexpected(other, UNEXPECTED)),
+            Packet::Handshake(HandshakePid::Nyet) if has_ping => {
+                endpoint.toggle = endpoint.toggle.other();
+                Ok(())
+            }
+            other => Err(self.refused(other)),
+        }
+    }
+
+    /// Ask the endpoint whether it has room for a packet, which ends the need
+    /// to ask if it does (section 8.5.1).
+    async fn ping(&mut self, endpoint: &mut Endpoint) -> Result<(), Failure> {
+        self.token(TokenPid::Ping, endpoint).await;
+        match self.response().await? {
+            Packet::Handshake(HandshakePid::Ack) => {
+                endpoint.needs_ping = false;
+                Ok(())
+            }
+            other => Err(self.refused(other)),
         }
     }
 
@@ -224,9 +285,7 @@ impl Host {
                 endpoint.toggle = endpoint.toggle.other();
                 Ok(data)
             }
-            Packet::Handshake(HandshakePid::Nak) => Err(Failure::Nak),
-            Packet::Handshake(HandshakePid::Stall) => Err(Failure::Stall),
-            other => Err(self.unexpected(other, UNEXPECTED)),
+            other => Err(self.refused(other)),
         }
     }
 
@@ -236,44 +295,103 @@ impl Host {
     /// The function does not answer. The host listens for as long as it waits
     /// for a response, and one is a finding, such as that of an endpoint set
     /// up for bulk transfers.
+    ///
+    /// At high speed `data` is that of a microframe, and goes in as many
+    /// transactions as its length needs. Their PIDs are those of figure 5-12.
+    ///
+    /// # Panics
+    ///
+    /// If `data` needs more transactions than the endpoint can have.
     pub async fn isochronous_out(
         &mut self,
         endpoint: &Endpoint,
         data: &[u8],
     ) -> Result<(), Failure> {
-        self.token(TokenPid::Out, endpoint).await;
-        let data = Packet::Data { pid: DataPid::Data0, data: data.to_vec() };
-        self.transceiver.send_next(&data).await;
-        match self.response().await {
-            Err(Failure::Timeout) => Ok(()),
-            Ok(other) => Err(self.unexpected(other, UNEXPECTED)),
-            Err(failure) => Err(failure),
+        let max_packet = match self.speed() {
+            Speed::High => endpoint.max_packet,
+            Speed::Low | Speed::Full => data.len().max(1),
+        };
+        let count = data.len().div_ceil(max_packet).max(1);
+        assert!(
+            count <= usize::from(endpoint.transactions),
+            "{} bytes need {count} transactions of an endpoint with {}",
+            data.len(),
+            endpoint.transactions,
+        );
+        for n in 0..count {
+            let part = &data[n * max_packet..data.len().min((n + 1) * max_packet)];
+            let pid = match (n + 1 == count, count) {
+                (true, 1) => DataPid::Data0,
+                (true, 2) => DataPid::Data1,
+                (true, _) => DataPid::Data2,
+                (false, _) => DataPid::MData,
+            };
+            self.token(TokenPid::Out, endpoint).await;
+            self.transceiver.send_next(&Packet::Data { pid, data: part.to_vec() }).await;
+            match self.response().await {
+                Err(Failure::Timeout) => {}
+                Ok(other) => return Err(self.unexpected(other, UNEXPECTED)),
+                Err(failure) => return Err(failure),
+            }
         }
+        Ok(())
     }
 
     /// Send an isochronous IN transaction: the token, then take the
     /// function's data, whether DATA0 or DATA1, without a handshake (section
     /// 8.5.5).
+    ///
+    /// At high speed the PID of the data says how many more transactions the
+    /// function needs in the microframe, as in figure 5-11. This sends them,
+    /// and returns their data as one. More than the endpoint can have are a
+    /// finding, as is a PID that does not follow the last.
     pub async fn isochronous_in(&mut self, endpoint: &Endpoint) -> Result<Vec<u8>, Failure> {
-        self.token(TokenPid::In, endpoint).await;
-        match self.response().await? {
-            Packet::Data { data, .. } => Ok(data),
-            other => Err(self.unexpected(other, UNEXPECTED)),
+        let mut all = Vec::new();
+        let mut before = None;
+        loop {
+            self.token(TokenPid::In, endpoint).await;
+            let (pid, data) = match self.response().await? {
+                Packet::Data { pid, data } if pid != DataPid::MData => (pid, data),
+                other => return Err(self.unexpected(other, UNEXPECTED)),
+            };
+            all.extend_from_slice(&data);
+            if self.speed() != Speed::High {
+                return Ok(all);
+            }
+            let more = match pid {
+                DataPid::Data0 => 0,
+                DataPid::Data1 => 1,
+                DataPid::Data2 | DataPid::MData => 2,
+            };
+            let by = match before {
+                None if more >= endpoint.transactions => {
+                    Some("USB, more isochronous transactions in a microframe than the endpoint has")
+                }
+                Some(before) if more + 1 != before => {
+                    Some("USB, the sequence of isochronous data PIDs in a microframe")
+                }
+                _ => None,
+            };
+            if let Some(by) = by {
+                return Err(self.unexpected(Packet::Data { pid, data }, by));
+            }
+            if more == 0 {
+                return Ok(all);
+            }
+            before = Some(more);
         }
     }
 
     /// Send the bytes of a packet, from its PID to its CRC, whatever they
     /// are, as soon as the bus allows: once the wait that the last
-    /// response left has passed, and two bit times after the end of the
-    /// last packet (section 7.1.18.1). Returns at the end of its EOP.
+    /// response left has passed, and as long after the end of the last packet
+    /// as [`Transceiver::next_start`] says. Returns at the end of its EOP.
     ///
     /// This and [`Host::receive`] make up transactions that the methods
     /// above do not, such as malformed or out-of-order ones.
     pub async fn bytes_send(&mut self, bytes: &[u8]) {
         self.quiet().await;
-        if let Some(end) = self.transceiver.last_end() {
-            self.cx.until(end + self.speed.bits(INTER_PACKET)).await;
-        }
+        self.cx.until(self.transceiver.next_start()).await;
         self.transceiver.bytes_send(bytes).await;
     }
 
@@ -283,7 +401,8 @@ impl Host {
     /// After none, the next packet waits until 18 bit times after the end
     /// of the one before (section 7.1.19.1). After a corrupted one, it
     /// waits 16 bit times, for the rest of a packet that a false EOP cut
-    /// short (section 8.7.3).
+    /// short (section 8.7.3). At high speed it waits 736 bit times after none
+    /// (section 7.1.19.2), and no longer than usual after a corrupted one.
     ///
     /// # Panics
     ///
@@ -291,12 +410,21 @@ impl Host {
     pub async fn receive(&mut self) -> Option<Result<Packet, PacketError>> {
         let response = self.transceiver.response_receive().await;
         let end = self.transceiver.last_end().expect("a packet was sent");
+        let speed = self.speed();
+        let (timeout, false_eop) = match speed {
+            Speed::High => (HIGH_SPEED_TIMEOUT, 0),
+            Speed::Low | Speed::Full => (HOST_TIMEOUT, FALSE_EOP),
+        };
         match response {
-            None => self.quiet_until = end + self.speed.bits(HOST_TIMEOUT),
-            Some(Err(_)) => self.quiet_until = end + self.speed.bits(FALSE_EOP),
+            None => self.quiet_until = end + speed.bits(timeout),
+            Some(Err(_)) => self.quiet_until = end + speed.bits(false_eop),
             Some(Ok(_)) => {}
         }
         response
+    }
+
+    fn speed(&self) -> Speed {
+        self.transceiver.speed()
     }
 
     async fn quiet(&mut self) {
@@ -319,6 +447,15 @@ impl Host {
         }
     }
 
+    /// Why a function did not take or give data: what it answered instead.
+    fn refused(&self, response: Packet) -> Failure {
+        match response {
+            Packet::Handshake(HandshakePid::Nak) => Failure::Nak,
+            Packet::Handshake(HandshakePid::Stall) => Failure::Stall,
+            other => self.unexpected(other, UNEXPECTED),
+        }
+    }
+
     fn unexpected(&self, packet: Packet, by: &'static str) -> Failure {
         let dp = self.transceiver.pins.dp;
         self.cx.report(Finding::protocol(dp, self.cx.now(), by));
@@ -335,11 +472,15 @@ pub enum Direction {
     In,
 }
 
-/// How a function answers an OUT (section 8.4.6.3).
+/// How a function answers an OUT, or the PING before one (sections 8.4.6.3 and
+/// 8.5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutReply {
     /// Take the data and answer ACK.
     Accept,
+    /// Take the data and answer NYET, as there is no room for more yet. Only
+    /// for bulk and control endpoints at high speed.
+    Last,
     /// Answer NAK, as there is no room for the data yet.
     Nak,
     /// Answer STALL, as the endpoint is halted.
@@ -429,7 +570,9 @@ impl<C: Context> Function<C> {
     /// 9.1.1.3).
     ///
     /// Returns [`Reset`] as soon as a reset starts, with the function back
-    /// at the default address, 0 (section 9.1.1.4). Suspends and resumes
+    /// at the default address, 0 (section 9.1.1.4). A function whose connection
+    /// is capable of high speed first finds out whether the host is too, as
+    /// [`Transceiver::chirp`] does. Suspends and resumes
     /// are passed over.
     pub async fn token(&mut self) -> Result<(TokenPid, u8), Reset> {
         loop {
@@ -437,6 +580,7 @@ impl<C: Context> Function<C> {
                 Event::Reset => {
                     self.reset = true;
                     self.address = 0;
+                    self.transceiver.chirp().await;
                     return Err(Reset);
                 }
                 Event::Packet(Ok(Packet::Token { pid, address, endpoint }))
@@ -477,6 +621,13 @@ impl<C: Context> Function<C> {
     /// the endpoint's, then NAK or ACK as `reply` says. Returns the data
     /// if taken, which flips the toggle (section 8.6.2).
     ///
+    /// At high speed a bulk or control endpoint without room answers NYET to
+    /// data whose toggle is not its own, as figure 8-29 says.
+    ///
+    /// # Panics
+    ///
+    /// If `reply` is [`OutReply::Last`] and the bus is not at high speed.
+    ///
     /// Returns `None`, without a handshake, if no data packet came in time
     /// or it had an error.
     pub async fn out(&mut self, endpoint: u8, reply: OutReply) -> Option<Vec<u8>> {
@@ -484,17 +635,34 @@ impl<C: Context> Function<C> {
             return None;
         };
         let toggle = self.toggle(endpoint, Direction::Out);
+        let is_high_speed = self.transceiver.speed() == Speed::High;
+        assert!(is_high_speed || reply != OutReply::Last, "NYET is only at high speed");
         let (handshake, taken) = match reply {
             OutReply::Stall => (HandshakePid::Stall, None),
+            OutReply::Nak | OutReply::Last if is_high_speed && pid != toggle => {
+                (HandshakePid::Nyet, None)
+            }
             _ if pid != toggle => (HandshakePid::Ack, None),
             OutReply::Nak => (HandshakePid::Nak, None),
             OutReply::Accept => (HandshakePid::Ack, Some(data)),
+            OutReply::Last => (HandshakePid::Nyet, Some(data)),
         };
         if taken.is_some() {
             self.toggle_set(endpoint, Direction::Out, toggle.other());
         }
         self.handshake(handshake).await;
         taken
+    }
+
+    /// Answer a PING: ACK if `reply` takes the data of the OUT that follows, or
+    /// else NAK or STALL (section 8.5.1, figure 8-28).
+    pub async fn ping(&mut self, reply: OutReply) {
+        let handshake = match reply {
+            OutReply::Accept | OutReply::Last => HandshakePid::Ack,
+            OutReply::Nak => HandshakePid::Nak,
+            OutReply::Stall => HandshakePid::Stall,
+        };
+        self.handshake(handshake).await;
     }
 
     /// Answer an IN to `endpoint` as `reply` says (table 8-4). Data goes
@@ -534,8 +702,16 @@ impl<C: Context> Function<C> {
     /// handshake (section 8.5.5). Returns `None` if no data packet came in
     /// time or it had an error.
     pub async fn isochronous_out(&mut self) -> Option<Vec<u8>> {
+        self.isochronous_out_part().await.map(|(_, data)| data)
+    }
+
+    /// Take the data of an isochronous OUT as [`Function::isochronous_out`]
+    /// does, with its PID. At high speed that is MDATA if more follows in the
+    /// microframe, and else tells of how many it is the last, as in figure
+    /// 5-12.
+    pub async fn isochronous_out_part(&mut self) -> Option<(DataPid, Vec<u8>)> {
         match self.transceiver.response_receive().await {
-            Some(Ok(Packet::Data { data, .. })) => Some(data),
+            Some(Ok(Packet::Data { pid, data })) => Some((pid, data)),
             _ => None,
         }
     }
@@ -543,7 +719,24 @@ impl<C: Context> Function<C> {
     /// Answer an isochronous IN with `data` as DATA0, which the host does not
     /// acknowledge (section 8.5.5).
     pub async fn isochronous_in(&mut self, data: Vec<u8>) {
-        self.transceiver.send_next(&Packet::Data { pid: DataPid::Data0, data }).await;
+        self.isochronous_in_part(data, 0).await;
+    }
+
+    /// Answer an isochronous IN with `data`, and have the PID tell that `more`
+    /// transactions follow in the microframe, at most two, as in figure 5-11.
+    /// Only 0 is for full speed.
+    ///
+    /// # Panics
+    ///
+    /// If `more` is over two.
+    pub async fn isochronous_in_part(&mut self, data: Vec<u8>, more: u8) {
+        let pid = match more {
+            0 => DataPid::Data0,
+            1 => DataPid::Data1,
+            2 => DataPid::Data2,
+            _ => panic!("a microframe has up to {MAX_TRANSACTIONS} transactions of an endpoint"),
+        };
+        self.transceiver.send_next(&Packet::Data { pid, data }).await;
     }
 
     async fn handshake(&mut self, pid: HandshakePid) {

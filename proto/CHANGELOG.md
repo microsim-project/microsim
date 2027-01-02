@@ -40,6 +40,12 @@ What changes for users of `microsim-proto`.
   then agree on it during a reset, and `Transceiver::speed` says what the bus is
   at. `packet::high_speed` has the symbols, and `Packet::from_bytes_at` takes the
   packets of a speed.
+- USB: `transaction::Host` and `Function` have the transactions of high speed: the
+  PING and NYET of bulk and control endpoints, with `OutReply::Last` and
+  `Function::ping`, and up to three isochronous transactions in a microframe.
+  `Transceiver::test_run` has a port in one of the test modes.
+- Breaking: `usb::transaction::Endpoint` has `transactions`, `is_interrupt` and
+  `needs_ping`, and `OutReply` has `Last`.
 - Breaking: `usb::Speed` has `High`, `usb::packet::TokenPid` `Ping`, `DataPid`
   `Data2` and `MData`, `HandshakePid` `Nyet`, and `PacketError` `HighSpeedEop`.
 
