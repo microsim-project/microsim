@@ -4,8 +4,9 @@ Firmware that uses something that is not modelled stops the run with a fault
 that names it. The documentation of each crate has the detail. Some chips and
 parts have a page of their own, with their pins, their parameters and what is
 not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr), the
-[STM32s](#stmicroelectronics-stm32-in-microsim-stm32) and the
-[PY32s](#puya-py32-in-microsim-py32), and the
+[STM32s](#stmicroelectronics-stm32-in-microsim-stm32), the
+[PY32s](#puya-py32-in-microsim-py32), the
+[LPC55S69](../lpc/docs/lpc55s69.md) and the
 [74HC595](../parts/docs/74hc595.md).
 
 ## Chips
@@ -126,7 +127,8 @@ SCTimer, the MRT, the micro-tick timer, the RTC, the OS event timer, the
 watchdog, the secure AHB controller and the flash controller, with the protected
 flash region and the boot ROM's functions that program them, and deep-sleep and
 deep power-down mode. It starts plain images and those with a CRC, which can have
-a TrustZone preset. No other peripheral has a model yet.
+a TrustZone preset. [Its page](../lpc/docs/lpc55s69.md) has what is not
+modelled.
 
 ### WCH CH32V, in `microsim-ch32`
 
@@ -294,7 +296,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
 [nrf52840]: https://www.nordicsemi.com/Products/nRF52840
-[lpc55s69]: https://www.nxp.com/products/LPC55S6x
+[lpc55s69]: ../lpc/docs/lpc55s69.md
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [rp2350-rom]: https://github.com/raspberrypi/pico-bootrom-rp2350/releases

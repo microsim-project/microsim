@@ -21,17 +21,18 @@
 //! page is erased until firmware is loaded or programmed into it, and a read of
 //! an erased one is a fault (UM11126 section 5.3).
 //!
-//! No other peripheral has a model yet. All are on the bus, and touching a
-//! register stops the run with a fault that names it. So does the use of NXP's
-//! part of the protected flash region, but for the UUID.
+//! PowerQuad, CASPER, SDIF, the debug mailbox, the I2S function of the Flexcomm
+//! interfaces and the USB hosts have no model. They are on the bus, and
+//! touching a register stops the run with a fault that names it. So does the
+//! use of NXP's part of the protected flash region, but for the UUID.
 //!
 //! The customer's part of that region, with the CFPA, the CMPA and the key
 //! store, can be erased and programmed as the flash can. It holds zeros at
 //! first, and what a test loads there. The boot takes the settings in it that
 //! change how the program starts for a fault.
-//! Of the latter, the trims that NXP's `POWER_SetVoltageForFreq` reads are
-//! those of a chip without any, for which it takes the voltages of an average
-//! one.
+//!
+//! Of NXP's part, the trims that its `POWER_SetVoltageForFreq` reads are those
+//! of a chip without any, for which it takes the voltages of an average one.
 //!
 //! CPU1, a Cortex-M33 without TrustZone, the MPU, the FPU and the DSP
 //! extension, is held in reset until firmware starts it with CPUCTRL, CPBOOT
@@ -84,8 +85,8 @@
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, the
 //! Flexcomm interfaces, the CTIMERs, the SCTimer, UTICK, the comparator, the
-//! PLU and, for the supply of its host, USB0, the only functions with a model
-//! yet. Of what a Flexcomm interface can be, that is the USART in asynchronous
+//! PLU and, for the supply of its host, USB0, the only functions with a model.
+//! Of what a Flexcomm interface can be, that is the USART in asynchronous
 //! mode, the SPI and the I2C. PINT, with the pins that INPUTMUX selects, and
 //! the GINTs have their interrupts. A board can wire them, RESETN, the pads of
 //! the crystals and those of the USB ports, as nothing drives or reads the

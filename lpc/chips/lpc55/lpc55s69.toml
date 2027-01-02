@@ -38,7 +38,8 @@ signals = [
 # contains valid user code". Section 6.4.1 has the boot ROM set the CPU clock to
 # 48 or 96 MHz.
 #
-# SysTick's reference clock is SYSTICKCLKSEL0's, which has no model.
+# SysTick's reference clock is the one that SYSTICKCLKSEL0 selects, and has no
+# frequency of its own here.
 [core.armv8m]
 cpuid = 0x410F_D213
 priority_bits = 3
