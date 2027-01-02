@@ -44,6 +44,8 @@ mod rp2350_sleep;
 #[cfg(feature = "rp2350")]
 mod rp2350_spi;
 #[cfg(feature = "rp2350")]
+mod rp2350_supply;
+#[cfg(feature = "rp2350")]
 mod rp2350_sysinfo;
 #[cfg(feature = "rp2350")]
 mod rp2350_timer;

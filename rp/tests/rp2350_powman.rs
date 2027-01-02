@@ -14,7 +14,7 @@ use crate::rp2350::{CLR, SET, XOR, asm, chip, in_peripheral, run, unmodelled, wi
 
 const POWMAN: u32 = 0x4010_0000;
 const BADPASSWD: u32 = POWMAN;
-const VREG_CTRL: u32 = POWMAN + 0x04;
+const EXT_CTRL0: u32 = POWMAN + 0x44;
 const CHIP_RESET: u32 = POWMAN + 0x2C;
 const WDSEL: u32 = POWMAN + 0x30;
 const STATE: u32 = POWMAN + 0x38;
@@ -163,8 +163,8 @@ fn what_the_power_manager_does_else_is_not_modelled() {
     let what = "a chip-level reset by the watchdog, which WDSEL of POWMAN selects";
     let stopped = unmodelled(chip().write(WDSEL, Word, PASSWORD | 1));
     assert_eq!(stopped, ("POWMAN".into(), what));
-    let stopped = in_peripheral(chip().read(VREG_CTRL, Word));
-    let fault = PeripheralFault::NoModel { register: Some("VREG_CTRL".into()), offset: 4 };
+    let stopped = in_peripheral(chip().read(EXT_CTRL0, Word));
+    let fault = PeripheralFault::NoModel { register: Some("EXT_CTRL0".into()), offset: 0x44 };
     assert_eq!(stopped, ("POWMAN".into(), fault));
 }
 

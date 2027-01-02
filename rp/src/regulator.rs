@@ -28,7 +28,7 @@ pub(crate) fn supply_net(
 
 /// Add the regulator's output on the net `out`. It holds its voltage from the
 /// moment the chip is built.
-pub(crate) fn output_add(sim: &mut sim::Builder, out: NetId) -> DriverId {
+fn output_add(sim: &mut sim::Builder, out: NetId) -> DriverId {
     let Rails { gnd, .. } = sim.rails(sim.component()).expect("a chip is built on its rails");
     // What the output drives high from: a net inside the chip.
     let regulated = sim.net_add("VREG");
@@ -39,4 +39,34 @@ pub(crate) fn output_add(sim: &mut sim::Builder, out: NetId) -> DriverId {
     let driver = nets.driver_add_on(out, component, rails, OUTPUT);
     nets.drive(driver, Drive::High, now);
     driver
+}
+
+/// The regulator's output on the board.
+#[derive(Clone, Copy)]
+pub(crate) struct Output {
+    /// Its driver, if the pin is on a net.
+    pub driver: Option<DriverId>,
+    /// Whether the board supplies DVDD from it.
+    pub supplies_core: bool,
+}
+
+impl Output {
+    /// The output of a chip with the supply pins `supplies`, of which `wired`
+    /// are on nets of the board, at the pin `name`. It holds its voltage from
+    /// the moment the chip is built.
+    pub(crate) fn new(
+        sim: &mut sim::Builder,
+        supplies: &[SupplyPin],
+        wired: &BTreeMap<String, NetId>,
+        name: &str,
+    ) -> Self {
+        let Some(vout) = supply_net(supplies, wired, name) else {
+            return Output { driver: None, supplies_core: false };
+        };
+        let driver = output_add(sim, vout);
+        Output {
+            driver: Some(driver),
+            supplies_core: supply_net(supplies, wired, "DVDD") == Some(vout),
+        }
+    }
 }

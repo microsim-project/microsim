@@ -13,18 +13,14 @@
 //! BOD is the brown-out detector's: see [`crate::brown_out`]. This block polls
 //! it, and resets the chip for it.
 
-use std::collections::BTreeMap;
 use std::task::Waker;
 
-use microsim_core::chip::SupplyPin;
-use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
-use microsim_core::sim;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::net::Drive;
 
-use crate::Shared;
 use crate::brown_out::{self, Detector};
 use crate::bus::{Block, Modelled, Refused};
-use crate::regulator::{output_add, supply_net};
+use crate::regulator::Output;
 
 const VREG: u32 = 0x000;
 const BOD: u32 = 0x004;
@@ -53,38 +49,9 @@ const HAD_RUN: u32 = 1 << 16;
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "VREG", offset: VREG, reset: Some(VREG_RESET) },
-    Modelled { name: "BOD", offset: BOD, reset: Some(brown_out::RESET) },
+    Modelled { name: "BOD", offset: BOD, reset: Some(brown_out::RP2040.reset) },
     Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: Some(HAD_POR) },
 ];
-
-/// The regulator's output on the board.
-#[derive(Clone, Copy)]
-pub(crate) struct Output {
-    /// The driver of VREG_VOUT, if the pin is on a net.
-    driver: Option<DriverId>,
-    /// Whether the board supplies DVDD from VREG_VOUT.
-    supplies_core: bool,
-}
-
-impl Output {
-    /// The output of a chip with the supply pins `supplies`, of which `wired`
-    /// are on nets of the board. It holds its voltage from the moment the
-    /// chip is built.
-    pub(crate) fn new(
-        sim: &mut sim::Builder,
-        supplies: &[SupplyPin],
-        wired: &BTreeMap<String, NetId>,
-    ) -> Self {
-        let Some(vout) = supply_net(supplies, wired, "VREG_VOUT") else {
-            return Output { driver: None, supplies_core: false };
-        };
-        let driver = output_add(sim, vout);
-        Output {
-            driver: Some(driver),
-            supplies_core: supply_net(supplies, wired, "DVDD") == Some(vout),
-        }
-    }
-}
 
 pub(crate) struct ChipReset {
     /// What reset the chip last.
@@ -94,20 +61,13 @@ pub(crate) struct ChipReset {
     output: Output,
     detector: Detector,
     waker: Option<Waker>,
-    /// What it waits for, by [`LOOK_WAIT`] and the like.
-    waits: [Option<WaitFor>; 3],
 }
-
-/// The numbers of the block's waits.
-const LOOK_WAIT: u64 = 0;
-const CLOCK_WAIT: u64 = 1;
-const DVDD_WAIT: u64 = 2;
 
 impl ChipReset {
     /// As after power-on.
     pub(crate) fn new(output: Output, detector: Detector) -> Self {
         let (last, vreg) = (Reset::PowerOn, VREG_RESET);
-        ChipReset { last, vreg, output, detector, waker: None, waits: [None; 3] }
+        ChipReset { last, vreg, output, detector, waker: None }
     }
 
     /// Set the regulator to its mode by table 188, with `vreg` as the writable
@@ -203,32 +163,12 @@ impl Block for ChipReset {
         }
         self.set(VREG_RESET, cx);
         self.detector.reset(cause, cx.time());
-        // The chip has forgotten the waits.
-        self.waits = [None; 3];
+        self.detector.chip_reset();
     }
 
     /// Have the detector look at DVDD, and again when it changes.
     fn poll(&mut self, cx: &mut BusCx) {
-        let seen = self.detector.look(cx);
-        if cx.shared::<Shared>().brown_out != seen.watch {
-            cx.shared_mut::<Shared>().brown_out = seen.watch;
-        }
-        if seen.resets {
-            cx.hold_in_reset_again(Reset::PowerOn);
-        }
-        let Some(waker) = &self.waker else { return };
-        let edge = seen.look_at.map(|at| WaitFor::Cycle(cx.clock.edge_at_or_after(at)));
-        let on = [(LOOK_WAIT, edge), (CLOCK_WAIT, edge.map(|_| WaitFor::Clock))];
-        let dvdd = (DVDD_WAIT, Some(WaitFor::Net(self.detector.power_on.dvdd)));
-        for ((number, on), before) in on.into_iter().chain([dvdd]).zip(&mut self.waits) {
-            if let Some(before) = before.take() {
-                cx.wait(WaitRequest::Cancel(number, before));
-            }
-            if let Some(on) = on {
-                cx.wait(WaitRequest::Wait(number, on, waker.clone()));
-            }
-            *before = on;
-        }
+        self.detector.follow(self.waker.as_ref(), cx);
     }
 
     /// The detector goes by DVDD, BOD and the time.

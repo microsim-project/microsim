@@ -42,6 +42,7 @@ use microsim_core::peripheral::{Area, BusCx, Guard, MemoryRequest, Reset, WaitFo
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 
+use super::supply::Supply;
 use super::timer::Timer;
 use crate::Shared;
 use crate::pad::{Latch, Pad};
@@ -78,6 +79,7 @@ const USE_FAST_POWCK: u32 = 1 << 12;
 const USE_BOD_HP: u32 = 1 << 7;
 const USE_BOD_LP: u32 = 1 << 6;
 const USE_VREG_HP: u32 = 1 << 5;
+const USE_VREG_LP: u32 = 1 << 4;
 const HW_PWRUP_SRAM: u32 = SRAM0 | SRAM1;
 
 const FASTDIV_BITS: u32 = 0x7FF;
@@ -389,6 +391,7 @@ impl Power {
     pub(super) fn follow(
         &mut self,
         timer: &mut Timer,
+        supply: &mut Supply,
         waker: Option<&Waker>,
         cx: &mut BusCx,
     ) -> Result<(), &'static str> {
@@ -405,6 +408,8 @@ impl Power {
                 self.phase = Phase::Leaving;
             }
             Phase::Leaving if !timer.runs_from_xosc() => {
+                let uses = [USE_VREG_LP, USE_BOD_LP].map(|bit| self.seq_cfg & bit != 0);
+                supply.low_enter(uses, now, cx)?;
                 let down = self.to & !self.current;
                 let takes = self.srams_take(down, cx) + self.core_takes(down, cx);
                 self.srams_lose(down, cx);
@@ -431,6 +436,7 @@ impl Power {
                 }
             }
             Phase::Rising { at } if now >= at => {
+                supply.low_exit(self.seq_cfg & USE_BOD_HP != 0, now, cx)?;
                 self.current &= !(SWCORE | XIP);
                 self.fast = self.seq_cfg & USE_FAST_POWCK != 0;
                 self.bod_lp &= self.seq_cfg & USE_BOD_HP == 0;

@@ -252,6 +252,9 @@ What changes for users of `microsim-rp`.
   and the halves of the SRAM down, and a pin or the alarm of the always-on timer
   powers the chip up again. The pads hold their levels in the meantime, and a
   memory loses what it holds.
+- RP2350: models the power-on reset and the brown-out detector, which hold the
+  chip in reset while DVDD is too low, and the settings of the core voltage
+  regulator. Another output voltage is a fault.
 
 ## 0.2.0
 

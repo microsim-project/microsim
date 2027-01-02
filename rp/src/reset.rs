@@ -21,8 +21,8 @@
 //! and the pin's history what is left to do. This also catches a pulse that
 //! came and went between two of its polls.
 //!
-//! On the RP2040 the power-on reset block holds the chip in reset too, while
-//! DVDD is too low: see [`crate::brown_out`].
+//! The power-on reset block holds the chip in reset too while DVDD is too low,
+//! and the RP2350's brown-out detector: see [`crate::brown_out`].
 // TODO: measure how long the chip takes from RUN's rise to its first
 // instruction. The datasheet does not say.
 
@@ -33,7 +33,7 @@ use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::brown_out::PowerOn;
+use crate::brown_out::Hold;
 use crate::pad::{Characteristics, RUN, input_add};
 
 /// What a finding of the RUN pin names as having noticed it.
@@ -45,25 +45,25 @@ const BY: &str = "the RUN pin";
 struct Logic {
     run: NetId,
     reads: InputId,
-    /// The power-on reset block, if it has a model.
-    power_on: Option<PowerOn>,
+    /// What holds the chip in reset while DVDD is too low.
+    holds: Vec<Hold>,
 }
 
 /// Add the reset logic to the chip being built, with its RUN pin on `run`,
 /// which it reads and pulls up by the pins' `characteristics` from the moment
-/// the chip is built. `power_on` is its power-on reset block.
+/// the chip is built. `holds` hold it in reset while DVDD is too low.
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     run: NetId,
     characteristics: &Characteristics,
-    power_on: Option<PowerOn>,
+    holds: Vec<Hold>,
 ) {
     let driver = sim.driver_add(run, characteristics.pad_drivers.of(RUN));
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     let reads = input_add(sim, run, &characteristics.thresholds);
-    builder.unmapped("RUN", Async::new(Logic { run, reads, power_on }, behaviour));
+    builder.unmapped("RUN", Async::new(Logic { run, reads, holds }, behaviour));
 }
 
 impl MemoryMapped for Logic {
@@ -120,8 +120,8 @@ fn state(
     }
 }
 
-/// Hold the chip in reset until the power-on reset block lets it go.
-async fn power_on(cx: &Cx<Logic>, block: PowerOn) {
+/// Hold the chip in reset until `block` lets it go.
+async fn supply_wait(cx: &Cx<Logic>, block: Hold) {
     loop {
         let changed = cx.changed(block.dvdd);
         let (now, ends) = cx.access(|_, bus| {
@@ -132,18 +132,17 @@ async fn power_on(cx: &Cx<Logic>, block: PowerOn) {
             return;
         }
         // Resets the chip, and this with it, unless it is held already.
-        cx.access(|_, bus| bus.hold_in_reset(Reset::PowerOn));
+        cx.access(|_, bus| bus.hold_in_reset(block.cause));
         let ends = ends.map(|ends| cx.until(ends));
         first([changed].into_iter().chain(ends)).await;
     }
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { run, reads, power_on: block } = cx.regs(|logic| logic.clone());
-    if let Some(block) = block
-        && matches!(cx.last_reset(), None | Some((Reset::PowerOn, _)))
-    {
-        power_on(&cx, block).await;
+    let Logic { run, reads, holds } = cx.regs(|logic| logic.clone());
+    let last = cx.last_reset().map(|(cause, _)| cause);
+    if let Some(block) = holds.into_iter().find(|hold| hold.is_of(last)) {
+        supply_wait(&cx, block).await;
     }
     let powered = cx.powered_at();
     // The power manager of the RP2350 holds the chip, and lets it go.

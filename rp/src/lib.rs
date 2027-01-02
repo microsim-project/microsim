@@ -26,6 +26,7 @@ mod both;
 mod brown_out;
 mod bus;
 mod busctrl;
+#[cfg(feature = "rp2040")]
 mod chip_reset;
 mod clocks;
 #[cfg(feature = "rp2350")]

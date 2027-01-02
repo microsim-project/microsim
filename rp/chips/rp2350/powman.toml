@@ -1,22 +1,22 @@
 # The registers of POWMAN. RP2350 datasheet, build f6dffdf503a8, section 6.4.
 #
-# Those that are checked are checked against tables 510, 521 to 526, 530 to 552
-# and 554 to 559.
+# Those that are checked are checked against tables 510 to 526, 530 to 552 and
+# 554 to 559.
 
 interrupts = ["IRQ_POW", "IRQ_TIMER"]
 
 [register]
 BADPASSWD = { offset = 0x00, reset = 0x0000_0000, checked = true }
-VREG_CTRL = { offset = 0x04, reset = 0x0000_8050 }
-VREG_STS = { offset = 0x08, reset = 0x0000_0000 }
-VREG = { offset = 0x0C, reset = 0x0000_00B0 }
-VREG_LP_ENTRY = { offset = 0x10, reset = 0x0000_00B4 }
-VREG_LP_EXIT = { offset = 0x14, reset = 0x0000_00B0 }
-BOD_CTRL = { offset = 0x18, reset = 0x0000_0000 }
-BOD = { offset = 0x1C, reset = 0x0000_00B1 }
-BOD_LP_ENTRY = { offset = 0x20, reset = 0x0000_00B0 }
-BOD_LP_EXIT = { offset = 0x24, reset = 0x0000_00B1 }
-LPOSC = { offset = 0x28, reset = 0x0000_0203 }
+VREG_CTRL = { offset = 0x04, reset = 0x0000_8050, checked = true }
+VREG_STS = { offset = 0x08, reset = 0x0000_0000, checked = true }
+VREG = { offset = 0x0C, reset = 0x0000_00B0, checked = true }
+VREG_LP_ENTRY = { offset = 0x10, reset = 0x0000_00B4, checked = true }
+VREG_LP_EXIT = { offset = 0x14, reset = 0x0000_00B0, checked = true }
+BOD_CTRL = { offset = 0x18, reset = 0x0000_0000, checked = true }
+BOD = { offset = 0x1C, reset = 0x0000_00B1, checked = true }
+BOD_LP_ENTRY = { offset = 0x20, reset = 0x0000_00B0, checked = true }
+BOD_LP_EXIT = { offset = 0x24, reset = 0x0000_00B1, checked = true }
+LPOSC = { offset = 0x28, reset = 0x0000_0203, checked = true }
 CHIP_RESET = { offset = 0x2C, reset = 0x0000_0000, checked = true }
 WDSEL = { offset = 0x30, reset = 0x0000_0000, checked = true }
 SEQ_CFG = { offset = 0x34, reset = 0x0010_11F0, checked = true }

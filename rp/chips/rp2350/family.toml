@@ -19,6 +19,15 @@ interrupt_base = 0
 [symbols]
 fROSC = "Frequency of the ring oscillator during boot"
 fLPOSC = "Initial frequency of the low-power oscillator"
+"DVDDTH.POR" = "Threshold of DVDD for the power-on reset"
+"tPOR.ASSERT" = "Delay until the power-on reset asserts"
+"DVDDTH.BOD.ASSERT" = "Threshold of DVDD for a brown-out, as a part of the level that VSEL selects"
+"DVDDTH.BOD.DEASSERT" = "Threshold of DVDD for the end of a brown-out, as a part of the level that VSEL selects"
+"tBOD.ACTIVE" = "Delay until the brown-out detector is active after a power-on reset or a brown-out"
+"tBOD.ASSERT" = "Delay until the brown-out detector asserts"
+"tBOD.DEASSERT" = "Delay until the brown-out detector lets the chip go"
+"tBOD.ENABLE" = "Delay until the brown-out detector is active after its enabling"
+"tBOD.PROG" = "Delay until the brown-out detector is active after a change of its level"
 RPU = "Pull-up of a pad"
 RPD = "Pull-down of a pad"
 

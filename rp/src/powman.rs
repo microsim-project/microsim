@@ -11,14 +11,17 @@
 //! at the aliases for atomic access too. One without is ignored, and sets
 //! BADPASSWD.
 //!
-//! Not modelled, and faults: the regulator's and the brownout detector's
-//! settings and the regulator's interrupt, the outputs that show the power
-//! state (EXT_CTRL0 and EXT_CTRL1), and the chip-level resets that WDSEL has
-//! the watchdog do.
+//! The settings of the core voltage regulator and the brown-out detector are in
+//! [`supply`].
+//!
+//! Not modelled, and faults: the outputs that show the power state (EXT_CTRL0
+//! and EXT_CTRL1), the chip-level resets that WDSEL has the watchdog do, and a
+//! TRIM of the low-power oscillator, whose step is only "typically 1%".
 // TODO: check on hardware that IRQ_TIMER has the alarm alone and IRQ_POW the
 // rest, as their names say. The datasheet does not.
 
 mod power;
+mod supply;
 mod timer;
 
 use std::task::Waker;
@@ -27,10 +30,13 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
+use crate::brown_out::{self, Detector};
 use crate::bus::{Block, Modelled, Refused, Requests};
+use crate::regulator::Output;
 use crate::wake::Wake;
 
 const BADPASSWD: u32 = 0x00;
+const LPOSC: u32 = 0x28;
 const CHIP_RESET: u32 = 0x2C;
 const WDSEL: u32 = 0x30;
 const SEQ_CFG: u32 = 0x34;
@@ -60,9 +66,15 @@ const PASSWORD: u32 = 0x5AFE;
 const HAD_WATCHDOG_RESET_PSM: u32 = 1 << 28;
 const HAD_SWCORE_PD: u32 = 1 << 25;
 const HAD_RUN_LOW: u32 = 1 << 18;
+const HAD_BOR: u32 = 1 << 17;
 const HAD_POR: u32 = 1 << 16;
 const RESCUE_FLAG: u32 = 1 << 4;
 const DOUBLE_TAP: u32 = 1 << 0;
+
+/// Of LPOSC (table 520). "This feature has been removed", it says of MODE.
+const TRIM: u32 = 0x3F << 4;
+const TRIM_RESET: u32 = 0x20 << 4;
+const MODE: u32 = 3;
 
 /// Of BOOTDIS (table 552).
 const NOW: u32 = 1 << 0;
@@ -71,11 +83,39 @@ const NEXT: u32 = 1 << 1;
 /// Of INTR, INTE, INTF and INTS (tables 556 to 559): all four sources, and the
 /// alarm of the timer.
 const SOURCES: u32 = 0xF;
+const VREG_OUTPUT_LOW: u32 = 1 << 0;
 const TIMER_SOURCE: u32 = 1 << 1;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "BADPASSWD", offset: BADPASSWD, reset: Some(0) },
+    Modelled { name: "VREG_CTRL", offset: supply::VREG_CTRL, reset: Some(supply::VREG_CTRL_RESET) },
+    // Table 512 has 0, as before the regulator has started.
+    Modelled { name: "VREG_STS", offset: supply::VREG_STS, reset: None },
+    Modelled { name: "VREG", offset: supply::VREG, reset: Some(supply::VREG_RESET) },
+    Modelled {
+        name: "VREG_LP_ENTRY",
+        offset: supply::VREG_LP_ENTRY,
+        reset: Some(supply::VREG_LP_ENTRY_RESET),
+    },
+    Modelled {
+        name: "VREG_LP_EXIT",
+        offset: supply::VREG_LP_EXIT,
+        reset: Some(supply::VREG_RESET),
+    },
+    Modelled { name: "BOD_CTRL", offset: supply::BOD_CTRL, reset: Some(0) },
+    Modelled { name: "BOD", offset: supply::BOD, reset: Some(brown_out::RP2350.reset) },
+    Modelled {
+        name: "BOD_LP_ENTRY",
+        offset: supply::BOD_LP_ENTRY,
+        reset: Some(supply::BOD_LP_ENTRY_RESET),
+    },
+    Modelled {
+        name: "BOD_LP_EXIT",
+        offset: supply::BOD_LP_EXIT,
+        reset: Some(brown_out::RP2350.reset),
+    },
+    Modelled { name: "LPOSC", offset: LPOSC, reset: Some(TRIM_RESET | MODE) },
     // It says which reset was the last.
     Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: None },
     Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
@@ -133,6 +173,9 @@ pub(crate) struct Powman {
     /// RESCUE_FLAG is never set, as a rescue reset comes from the debugger.
     had: u32,
     double_tap: u32,
+    supply: supply::Supply,
+    /// MODE of LPOSC.
+    lposc_mode: u32,
     timer: timer::Timer,
     power: power::Power,
     /// DBG_PWRCFG, for a debugger, which has no model.
@@ -150,12 +193,14 @@ pub(crate) struct Powman {
 
 impl Powman {
     /// As after power-on, with its interrupts IRQ_POW and IRQ_TIMER of the
-    /// numbers `interrupts`.
-    pub(crate) fn new(interrupts: [u32; 2]) -> Powman {
+    /// numbers `interrupts`, the regulator's output and the brown-out detector.
+    pub(crate) fn new(interrupts: [u32; 2], output: Output, detector: Detector) -> Powman {
         Powman {
             bad_password: false,
             had: HAD_POR,
             double_tap: 0,
+            supply: supply::Supply::new(output, detector),
+            lposc_mode: MODE,
             timer: timer::Timer::default(),
             power: power::Power::default(),
             debug: 0,
@@ -169,14 +214,19 @@ impl Powman {
         }
     }
 
-    /// The registers as after power-on.
-    fn restore(&mut self) {
-        let (interrupts, wake) = (self.interrupts, std::mem::take(&mut self.wake));
-        *self = Powman { wake, ..Powman::new(interrupts) };
+    /// The registers as after power-on, for a reset of the block after `cause`.
+    fn restore(&mut self, cause: Reset, cx: &mut BusCx) {
+        self.supply.reset(cause, cx);
+        self.lposc_mode = MODE;
+        (self.bad_password, self.double_tap) = (false, 0);
+        (self.debug, self.bootdis, self.scratch) = (0, 0, [0; 12]);
+        (self.inte, self.intf) = (0, 0);
+        self.timer = timer::Timer::default();
     }
 
     fn intr(&self) -> u32 {
-        self.power.intr() | if self.timer.has_fired() { TIMER_SOURCE } else { 0 }
+        let fell = if self.supply.fell { VREG_OUTPUT_LOW } else { 0 };
+        self.power.intr() | fell | if self.timer.has_fired() { TIMER_SOURCE } else { 0 }
     }
 
     fn ints(&self) -> u32 {
@@ -188,7 +238,10 @@ impl Powman {
     /// to do.
     fn settle(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         self.timer.settle(cx.time(), cx);
-        let followed = self.power.follow(&mut self.timer, self.wake.waker(), cx);
+        let followed = {
+            let waker = self.wake.waker();
+            self.power.follow(&mut self.timer, &mut self.supply, waker, cx)
+        };
         followed.map_err(Refused::Unmodelled)?;
         let ints = self.ints();
         let lines = [ints & !TIMER_SOURCE, ints & TIMER_SOURCE].map(|ints| u32::from(ints != 0));
@@ -219,6 +272,8 @@ impl Block for Powman {
         self.settle(cx)?;
         Ok(match offset {
             BADPASSWD => u32::from(self.bad_password),
+            supply::FIRST..=supply::LAST => self.supply.read(offset),
+            LPOSC => TRIM_RESET | self.lposc_mode,
             CHIP_RESET => self.had | self.double_tap,
             WDSEL => 0,
             SEQ_CFG => self.power.seq_cfg(),
@@ -249,6 +304,13 @@ impl Block for Powman {
         let bits = value & 0xFFFF;
         match offset {
             BADPASSWD => self.bad_password &= bits & 1 == 0,
+            supply::FIRST..=supply::LAST => {
+                self.supply.write(offset, bits, cx).map_err(Refused::Unmodelled)?;
+            }
+            LPOSC if bits & TRIM != TRIM_RESET => {
+                return Err(Refused::Unmodelled("another TRIM of the low-power oscillator"));
+            }
+            LPOSC => self.lposc_mode = bits & MODE,
             CHIP_RESET => self.double_tap = bits & DOUBLE_TAP,
             WDSEL if bits == 0 => {}
             WDSEL => {
@@ -266,8 +328,8 @@ impl Block for Powman {
             SCRATCH0..=BOOT3 => self.scratch[(offset - SCRATCH0) as usize / 4] = value,
             INTE => self.inte = value & SOURCES,
             INTF => self.intf = value & SOURCES,
-            // The sources are cleared in TIMER and STATE.
-            INTR => {}
+            // The others are cleared in TIMER and STATE.
+            INTR => self.supply.fell &= value & VREG_OUTPUT_LOW == 0,
             INTS | CURRENT_PWRUP_REQ | LAST_SWCORE_PWRUP => {
                 return Err(Refused::Unmodelled("a write to a read-only register"));
             }
@@ -278,7 +340,7 @@ impl Block for Powman {
 
     fn clears(&self, offset: u32) -> u32 {
         match offset {
-            BADPASSWD | BOOTDIS => 1,
+            BADPASSWD | BOOTDIS | INTR => 1,
             CHIP_RESET => RESCUE_FLAG,
             STATE => power::FLAGS,
             timer::LAST => timer::ALARM,
@@ -294,6 +356,7 @@ impl Block for Powman {
         if let Err(Refused::Unmodelled(what)) = self.settle(cx) {
             return cx.fault(PeripheralFault::Unmodelled { what });
         }
+        self.supply.detector.follow(self.wake.waker(), cx);
         let shared = cx.shared::<Shared>();
         if shared.clocks.is_dormant(cx.time()) {
             match self.timer.wakes_at() {
@@ -328,6 +391,7 @@ impl Block for Powman {
     /// ROM recognises two presses of a button.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         self.wake.chip_reset();
+        self.supply.detector.chip_reset();
         self.power.chip_reset(cause, cx);
         match cause {
             Reset::Watchdog => {
@@ -338,10 +402,13 @@ impl Block for Powman {
                 self.had = HAD_SWCORE_PD;
                 self.bootdis_follow();
             }
-            Reset::PowerOn => self.restore(),
+            Reset::PowerOn | Reset::BrownOut => {
+                self.restore(cause, cx);
+                self.had = if cause == Reset::PowerOn { HAD_POR } else { HAD_BOR };
+            }
             _ => {
                 let double_tap = self.double_tap;
-                self.restore();
+                self.restore(cause, cx);
                 (self.had, self.double_tap) = (HAD_RUN_LOW, double_tap);
             }
         }

@@ -148,8 +148,9 @@
 //! components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
-//! average: the switching is not modelled. DVDD is on it unless the board
-//! supplies it with something else.
+//! average: the switching is not modelled, and neither is another voltage. DVDD
+//! is on it unless the board supplies it with something else. The power-on
+//! reset and the brown-out detector watch DVDD.
 //!
 //! An address that the datasheet does not list is a bus error, which the
 //! Hazard3 takes as an exception (section 2.2). With the Cortex-M33 it stops
@@ -188,7 +189,7 @@ use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::net::{Electrical, NetId, Rails};
 use microsim_core::sim::{Measured, Sim};
 use microsim_core::{PeripheralFault, sim};
 use microsim_desc::{
@@ -199,6 +200,7 @@ use microsim_riscv::hazard3;
 use crate::accessctrl::{self, Accessctrl, Filter};
 use crate::adc::{self, Adc};
 use crate::bootram::{self, BootRam};
+use crate::brown_out::{self, Detector, Limits};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::gates::{self, Gated, To};
 use crate::clocks::{self, Clocks};
@@ -220,7 +222,7 @@ use crate::pwm::{self, Pwm};
 use crate::qmi::ctrl::XipCtrl;
 use crate::qmi::window::External;
 use crate::qmi::{self, Qmi};
-use crate::regulator::{output_add, supply_net};
+use crate::regulator::{Output, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::sha256::{self, Sha256};
@@ -553,12 +555,10 @@ impl Config {
             builder.pad(name, net);
         }
 
-        // Section 6.3: the regulator "will power up as soon as its supplies are
-        // available", with 1.1 V.
         let supplies = chip.supply_pins_of(part);
-        if let Some(out) = supply_net(&supplies, &wiring.supplies, "VREG_LX") {
-            output_add(sim, out);
-        }
+        let (regulator, detector) =
+            core_supply_add(chip, &self.params, &supplies, &wiring.supplies, rails, sim)
+                .map_err(refused)?;
 
         memories_add(chip, self.rom, &mut builder).map_err(refused)?;
         // Both run from reset. What interrupts each has for itself is for the
@@ -593,6 +593,7 @@ impl Config {
                 outputs,
                 usb: ([on_usb[0].1, on_usb[1].1], *dpsram.start()),
                 adc: &adc,
+                supply: (regulator, &detector),
                 socket: &socket,
                 boot_arch: self.boot_arch,
                 filter: &filter,
@@ -618,7 +619,7 @@ impl Config {
             timers: timer::RP2350.counters(),
             run,
         };
-        reset::add(sim, &mut builder, run, &characteristics, None);
+        reset::add(sim, &mut builder, run, &characteristics, detector.holds);
         voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] = banks_add(sim, in_banks, outputs, &characteristics, !from_a3);
@@ -626,6 +627,23 @@ impl Config {
         builder.starts_as_built();
         Ok(builder)
     }
+}
+
+/// Add the core voltage regulator's output, which is there as section 6.3 has
+/// it "as soon as its supplies are available", and the detector that watches
+/// DVDD.
+fn core_supply_add(
+    chip: &Chip,
+    params: &Params,
+    supplies: &[SupplyPin],
+    wired: &BTreeMap<String, NetId>,
+    rails: Rails,
+    sim: &mut sim::Builder,
+) -> Result<(Output, Detector), String> {
+    let regulator = Output::new(sim, supplies, wired, "VREG_LX");
+    let dvdd = supply_net(supplies, wired, "DVDD").unwrap_or(rails.vcc);
+    let limits = Limits::new(&brown_out::RP2350, chip, params, sim)?;
+    Ok((regulator, Detector::new(&brown_out::RP2350, sim, dvdd, rails.gnd, limits)))
 }
 
 /// Add the boot ROM of `chip`, with the image `image`, and its SRAM.
@@ -716,6 +734,8 @@ struct Model<'a> {
     usb: ([NetId; 2], u32),
     /// The ADC's supply, and the temperature that its sensor measures.
     adc: &'a (adc::Supply, Option<Measured<f64>>),
+    /// The regulator's output, and the brown-out detector.
+    supply: (Output, &'a Detector),
     /// What the processors share with the registers, and the architecture that
     /// the chip starts with.
     socket: &'a Arc<Socket>,
@@ -898,7 +918,7 @@ impl Model<'_> {
             }
             "pio" => self.pio(names, builder, domains),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
-            "powman" => self.on_bus(names, Powman::new(self.interrupts()), builder),
+            "powman" => self.on_bus(names, self.powman(), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
             "pwm" => {
                 let pwm = Pwm::<_, 2>::new(self.interrupts(), self.outputs.pwm);
@@ -1115,6 +1135,11 @@ impl Model<'_> {
         let name = &self.peripheral.name;
         let (reset, gate) = (resets::RP2350.bit(name), gates::RP2350.of_registers(name));
         Bus { block, names, reset, gate }
+    }
+
+    fn powman(&self) -> Powman {
+        let (regulator, detector) = self.supply;
+        Powman::new(self.interrupts(), regulator, detector.clone())
     }
 
     /// Add the peripheral with the registers `block`, called `names`.

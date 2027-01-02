@@ -99,8 +99,8 @@ and the XIP cache read the external flash. It has the UARTs, the SPIs, the I2Cs,
 the ADC, the two timers, the PWM, the DMA, the three PIO blocks, the USB
 controller as a device and a host, the OTP, the TRNG, the SHA-256 accelerator,
 the watchdog, the always-on timer and the power manager's power states, from
-which that timer or a pin wakes the chip. The clocks have their gates, and the
-chip its SLEEP and DORMANT states.
+which that timer or a pin wakes the chip. The brown-out detector watches DVDD.
+The clocks have their gates, and the chip its SLEEP and DORMANT states.
 
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its

@@ -85,7 +85,7 @@ use microsim_core::sim::{self, Measured};
 use microsim_desc::{Chip, Core, Error, Revision, param_set};
 
 use crate::adc::{self, Adc};
-use crate::brown_out::{self, Detector};
+use crate::brown_out::{self, Detector, Limits};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::busctrl::{self, Busctrl};
 use crate::chip_reset::{self, ChipReset};
@@ -102,7 +102,7 @@ use crate::pio::{self, Pio};
 use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
-use crate::regulator::supply_net;
+use crate::regulator::{Output, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::rtc::{self, Rtc};
@@ -407,7 +407,7 @@ struct Context<'a, 'b> {
     /// as SRAM.
     windows: [(u32, u32); 2],
     /// The voltage regulator's output.
-    regulator: chip_reset::Output,
+    regulator: Output,
     /// The brown-out detector.
     detector: Detector,
     /// REVISION of CHIP_ID, by which the errata differ.
@@ -506,29 +506,6 @@ fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Resets::new(std::mem::take(&mut cx.resettable), false);
     let block = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, block);
-}
-
-/// The parameters of the power-on reset and the brown-out detector of the chip
-/// being built, which `chip` describes, with the chip's `params`.
-fn brown_out_limits(
-    chip: &Chip,
-    params: &Params,
-    sim: &sim::Builder,
-) -> Result<brown_out::Limits, String> {
-    let found = |symbol: &str| {
-        let found = chip.parameters.iter().find(|parameter| parameter.symbol == symbol);
-        found.ok_or_else(|| format!("its description needs a checked parameter {symbol}"))
-    };
-    let time = |symbol| found(symbol)?.time_in(params, sim, sim.component());
-    Ok(brown_out::Limits {
-        power_on: found("DVDDTH.POR")?.voltage_in(params, sim, sim.component())?,
-        power_on_assert: time("tPOR.ASSERT")?,
-        threshold: found("DVDDTH.BOD")?.ratio_in(params, sim, sim.component())?,
-        active: time("tBOD.ACTIVE")?,
-        assert: time("tBOD.ASSERT")?,
-        enable: time("tBOD.ENABLE")?,
-        program: time("tBOD.PROG")?,
-    })
 }
 
 /// Add the voltage regulator and the chip-level reset.
@@ -880,12 +857,12 @@ impl Describe for Config {
         let clocks = clocks::outputs::wires(sim);
         let dreqs = [0, 1].map(|block| pio::dreqs(sim, block, pio::Version::V0));
         let supplies = chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part));
-        let regulator = chip_reset::Output::new(sim, &supplies, &wiring.supplies);
+        let regulator = Output::new(sim, &supplies, &wiring.supplies, "VREG_VOUT");
         let Some(rails) = wiring.rails else { return error("it is on no rails") };
         let dvdd = supply_net(&supplies, &wiring.supplies, "DVDD").unwrap_or(rails.vcc);
-        let limits = brown_out_limits(chip, &self.params, sim).or_else(error)?;
-        let detector = Detector::new(sim, dvdd, rails.gnd, limits);
-        let power_on = detector.power_on;
+        let limits = Limits::new(&brown_out::RP2040, chip, &self.params, sim).or_else(error)?;
+        let detector = Detector::new(&brown_out::RP2040, sim, dvdd, rails.gnd, limits);
+        let holds = detector.holds.clone();
         let adc_supply = adc::Supply::new(rails, &supplies, &wiring.supplies);
         let adc_dreq = adc::dreq(sim);
         // The USB controller drives its pins, so it needs their nets first.
@@ -963,7 +940,7 @@ impl Describe for Config {
             }));
         }
         let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks };
-        reset::add(sim, &mut builder, run, &characteristics, Some(power_on));
+        reset::add(sim, &mut builder, run, &characteristics, holds);
         let [_, debug @ ..] =
             fixed.map(|(pin, net)| fixed::add(sim, &mut builder, pin, net, &characteristics));
         voltage_select::add(sim, &mut builder);
