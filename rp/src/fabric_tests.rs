@@ -23,14 +23,25 @@ const ON_APB: u32 = 0x4000_0000;
 const BUSCTRL: u32 = 0x4003_0000;
 const DMA: u32 = 0x5000_0000;
 
+/// The XIP cache as SRAM, and CTRL of the XIP block.
+const CACHE: u32 = 0x1500_0000;
+const XIP_CTRL: u32 = 0x1400_0000;
+
+/// 512 turns of a loop, which are longer than the flush of the XIP cache after
+/// reset: `movs r6, #128`, `lsls r6, r6, #2`, `subs r6, #1` and `bne`.
+const DELAY: &[u16] = &[0x2680, 0x00B6, 0x3E01, 0xD1FD];
+
 // What PERFSEL selects: the contested accesses to a port. All of them are the
 // next.
+const XIP: u32 = 16;
 const SRAM4: u32 = 6;
 const SRAM1: u32 = 12;
 const SRAM0: u32 = 14;
 
 // The bodies of the loops, which have the address of their data in r0.
 const NOP: &[u16] = &[0xBF00];
+/// `str r1, [r0]`.
+const STORE: &[u16] = &[0x6001];
 /// `ldr r3, [r0]`.
 const LOAD: &[u16] = &[0x6803];
 const LOAD_NOP: &[u16] = &[0x6803, 0xBF00];
@@ -69,7 +80,13 @@ fn endless(body: &'static [u16], data: u32) -> Loop {
 /// An RP2040 whose cores have these loops to do, each with the SysTick as its
 /// clock, and sleep after.
 fn chip(loops: &[Loop]) -> Standalone {
-    let program = code(thumb_asm!(
+    chip_starting(loops, &[])
+}
+
+/// As [`chip`], with `first` before the loops.
+fn chip_starting(loops: &[Loop], first: &[u16]) -> Standalone {
+    let mut program: Vec<u8> = first.iter().flat_map(|half| half.to_le_bytes()).collect();
+    program.extend(code(thumb_asm!(
         "
             ldr r5, =0xE000E010     @ SYST_CSR
             ldr r6, =0x00FFFFFF
@@ -79,7 +96,7 @@ fn chip(loops: &[Loop]) -> Standalone {
             str r6, [r5]
             bx r4
         "
-    ));
+    )));
     let config = Config::new(device(), &rom_with(&program));
     let config = config.param("fROSC", Param::Typical).unwrap();
     let config = if loops.len() == 1 { config.core_1_held() } else { config };
@@ -246,6 +263,53 @@ fn cores_on_different_banks_do_not_hold_each_other_up() {
         let (took, [_, _, contested, _]) = run(&mut chip);
         assert_near(took, 2242);
         assert_eq!(contested, 0);
+    }
+}
+
+/// An RP2040 with these loops to do and the XIP cache as SRAM.
+fn chip_with_cache(loops: &[Loop]) -> Standalone {
+    let mut chip = chip_starting(loops, DELAY);
+    chip.write(XIP_CTRL, Size::Word, 0).unwrap();
+    chip.advance_to(chip.time_of_cycle(1100)).unwrap();
+    chip.write(CACHE, Size::Word, 0).unwrap();
+    counters_select(&mut chip, [XIP, SRAM4]);
+    chip
+}
+
+/// The XIP cache as SRAM is on the port of the flash, and a read that follows a
+/// write there takes a cycle more.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.6.3.1: "Reads and writes are
+/// one cycle, but there is a wait state on consecutive write-read sequences".
+/// An RP2040 B1 took 2242 cycles with 1024 accesses for loads and for stores of
+/// one core. With another that loads it took 2242 to 2306 for loads, by how the
+/// loops met, and 3130 to 3138 for stores. The model has 3138 or 3202 for
+/// those.
+#[test]
+fn the_cache_as_sram_has_a_wait_state_between_a_write_and_a_read() {
+    for body in [LOAD, STORE] {
+        let (took, [contested, all, ..]) = run(&mut chip_with_cache(&[measured(body, CACHE)]));
+        assert_eq!((took, contested, all), (2242, 0, 1024));
+    }
+    for (body, cycles) in [(LOAD, 2242..=2306), (STORE, 3130..=3202)] {
+        let mut chip = chip_with_cache(&[measured(body, CACHE), endless(LOAD, CACHE)]);
+        let (took, _) = run(&mut chip);
+        assert!(cycles.contains(&took), "{took}");
+    }
+}
+
+/// The same with the DMA, whose writes come in every cycle that the core
+/// leaves.
+///
+/// An RP2040 B1 took 2242 cycles with its reads and 3266 with its writes, and
+/// all 1024 loads were contested.
+#[test]
+fn the_dma_has_a_core_wait_as_it_writes_to_the_cache_as_sram() {
+    for (from, to, cycles) in [(CACHE, BANKS[1], 2242), (BANKS[1], CACHE, 3266)] {
+        let mut chip = chip_with_cache(&[measured(LOAD, CACHE)]);
+        dma_start(&mut chip, from, to, u32::MAX, false);
+        let (took, [contested, ..]) = run(&mut chip);
+        assert_eq!((took, contested), (cycles, 1024));
     }
 }
 

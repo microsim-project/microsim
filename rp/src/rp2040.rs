@@ -50,7 +50,7 @@
 //! measured on an RP2040 B1: see [`microsim_core::chip::crossbar`]. What the
 //! model leaves out: accesses of two masters in the same cycle read and write
 //! in the order of the cores and not of the arbiter, and a core that waits for
-//! the flash chip is in nobody's way.
+//! the flash chip holds up only who needs the flash's port too.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -833,7 +833,11 @@ impl Describe for Config {
         let rosc_hz = crate::oscillator_hz(chip, &self.params, "fROSC", sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
-        builder.crossbar(Ports { of: crate::bus::port, waits: crate::bus::wait_states });
+        builder.crossbar(Ports {
+            of: crate::bus::port,
+            waits: crate::bus::wait_states,
+            read_after_write: crate::bus::read_after_write,
+        });
         // The two have the same interrupts but IO_BANK0's (section 2.3.2).
         let bank = chip
             .peripheral("IO_BANK0")

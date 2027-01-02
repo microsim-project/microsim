@@ -142,8 +142,12 @@ What changes for users of `microsim-rp`.
   are one cycle later. One that a write of INTE or INTF causes takes a cycle less.
 - RP2040: BUSCTRL is modelled: the priorities of the bus masters, and the
   performance counters of the accesses to each port of the bus fabric and of the
-  contested ones. Selecting the accesses to the flash or a reserved event is a
-  fault. Before, every access to BUSCTRL was.
+  contested ones. Selecting a reserved event is a fault, and so is reading a count
+  of the accesses to the flash after the flash chip was read. Before, every access
+  to BUSCTRL was.
+- RP2040: the XIP cache is 16 kB of SRAM at 0x15000000 while it is disabled, with
+  the timing of an RP2040 B1. It was a fault. What the cache and the SRAM leave in
+  the memory for each other is undefined, and reading it a fault.
 - RP2040: setting AVAILABLE in a USB buffer control register together with the
   bits next to it, or less than a cycle of `clk_usb` after them, is a finding of
   the kind `SetupTime`, as the controller may see it first. The example in the

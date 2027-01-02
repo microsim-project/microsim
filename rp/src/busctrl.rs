@@ -7,14 +7,16 @@
 //! later than it asked for it.
 //!
 //! Each of the four counters can count the accesses to a port of the crossbar,
-//! or the contested ones. The instructions that the cores fetch from the ROM
-//! and the SRAM count as well. Not modelled, and a fault once PERFSEL selects
-//! it, is counting:
+//! or the contested ones. The instructions that the cores fetch from the ROM,
+//! the SRAM and the flash count as well.
 //!
-//! - accesses to the flash, as a core that waits for the flash chip is not on
-//!   the crossbar meanwhile
-//! - the events 20 to 30, which table 4 does not have. Event 31, which is
-//!   selected after reset, is taken to be none.
+//! Not modelled, and a fault, are:
+//!
+//! - selecting the events 20 to 30, which table 4 does not have. Event 31,
+//!   which is selected after reset, is taken to be none.
+//! - reading a count of the accesses to the flash after one that the flash chip
+//!   had to answer. A master that waits for that is not on the crossbar, which
+//!   misses its fetches and who waited for it.
 // TODO: check on hardware whether BUS_PRIORITY_ACK is ever seen at 0, such as
 // before the first write or while a port has no access, whether event 31 counts
 // nothing, whether the write that selects an event or clears a counter counts
@@ -78,6 +80,8 @@ const RESERVED: u32 = 20;
 pub(crate) struct Accesses {
     apb: Cell<u64>,
     fastperi: Cell<u64>,
+    /// The reads of the flash chip for the XIP window.
+    misses: Cell<u64>,
 }
 
 impl Accesses {
@@ -94,6 +98,13 @@ impl Accesses {
     }
 }
 
+impl Accesses {
+    /// Count a read of the flash chip for the XIP window.
+    pub(crate) fn miss(&self) {
+        self.misses.set(self.misses.get() + 1);
+    }
+}
+
 /// How often `event` has come.
 fn count(event: u32, cx: &mut BusCx) -> u64 {
     match event {
@@ -107,14 +118,20 @@ fn count(event: u32, cx: &mut BusCx) -> u64 {
     }
 }
 
+/// How often the flash chip was read for the XIP window.
+fn misses(cx: &BusCx) -> u64 {
+    cx.shared::<Shared>().accesses.misses.get()
+}
+
 /// PERFCTRx, with its PERFSELx.
 #[derive(Clone, Copy)]
 struct Counter {
     event: u32,
     /// The count when the event was selected, or when it was cleared since.
     counted: u32,
-    /// How often the event had come by then.
+    /// How often the event had come by then, and the flash chip was read.
     from: u64,
+    misses: u64,
 }
 
 impl Counter {
@@ -133,7 +150,10 @@ pub(crate) struct Busctrl {
 
 impl Default for Busctrl {
     fn default() -> Self {
-        Busctrl { priority: 0, counters: [Counter { event: NONE, counted: 0, from: 0 }; 4] }
+        Busctrl {
+            priority: 0,
+            counters: [Counter { event: NONE, counted: 0, from: 0, misses: 0 }; 4],
+        }
     }
 }
 
@@ -169,6 +189,13 @@ impl Block for Busctrl {
                 let counter = self.counters[number];
                 match register {
                     PERFSEL0 => Ok(counter.event),
+                    _ if matches!(counter.event, FLASH_CONTESTED | FLASH)
+                        && counter.misses != misses(cx) =>
+                    {
+                        let what =
+                            "a count of the accesses to the flash after the flash chip was read";
+                        Err(Refused::Unmodelled(what))
+                    }
                     _ => Ok(counter.value(count(counter.event, cx))),
                 }
             }
@@ -192,15 +219,13 @@ impl Block for Busctrl {
                 let (event, counted) = match (register, value & EVENTS) {
                     // "Write any value to clear" (table 8).
                     (PERFCTR0, _) => (was, 0),
-                    (_, FLASH_CONTESTED | FLASH) => {
-                        return Err(Refused::Unmodelled("a count of the accesses to the flash"));
-                    }
                     (_, event @ (0..RESERVED | NONE)) => {
                         (event, self.counters[number].value(count(was, cx)))
                     }
                     _ => return Err(Refused::Unmodelled("a count of an event that is reserved")),
                 };
-                self.counters[number] = Counter { event, counted, from: count(event, cx) };
+                self.counters[number] =
+                    Counter { event, counted, from: count(event, cx), misses: misses(cx) };
                 self.tell(cx);
             }
             _ => return Err(Refused::NoModel),
@@ -382,7 +407,7 @@ mod tests {
     /// Section 2.1.1.2: "Each is a 24-bit saturating counter."
     #[test]
     fn a_counter_saturates_at_24_bits() {
-        let counter = Counter { event: APB, counted: 0xFF_FFFE, from: 7 };
+        let counter = Counter { event: APB, counted: 0xFF_FFFE, from: 7, misses: 0 };
         assert_eq!([7, 8, 9].map(|count| counter.value(count)), [0xFF_FFFE, 0xFF_FFFF, 0xFF_FFFF]);
     }
 
@@ -415,15 +440,11 @@ mod tests {
 
     /// Selecting an event that the model does not count is a fault.
     ///
-    /// Table 4: 16 and 17 are the accesses to the flash, and 20 to 30 are not
-    /// in it.
+    /// Table 4: 20 to 30 are not in it.
     #[test]
-    fn counts_of_the_flash_and_reserved_events_are_not_modelled() {
-        for event in [16, 17].into_iter().chain(20..31) {
-            let what = match event {
-                20.. => "a count of an event that is reserved",
-                _ => "a count of the accesses to the flash",
-            };
+    fn counts_of_reserved_events_are_not_modelled() {
+        for event in 20..31 {
+            let what = "a count of an event that is reserved";
             assert_eq!(chip().write(BUSCTRL + 0x0C, Size::Word, event), Err(unmodelled(what)));
         }
     }

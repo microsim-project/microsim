@@ -89,6 +89,10 @@ pub(crate) fn wait_states(addr: u32, write: bool) -> u32 {
     if write && alias && interposed { apb + 2 } else { apb }
 }
 
+/// The port of the flash, its cache and the registers of both.
+#[cfg(feature = "rp2040")]
+const XIP: usize = 8;
+
 /// The ports of the RP2040's crossbar, by the number of their events in table 4
 /// of its datasheet, of which each has two.
 ///
@@ -101,7 +105,7 @@ pub(crate) fn port(addr: u32) -> Option<usize> {
     const SRAM0: usize = 7;
     Some(match addr >> 24 {
         0x00 => 9,
-        0x10..0x20 => 8,
+        0x10..0x20 => XIP,
         0x20 if addr < 0x2004_0000 => SRAM0 - (addr as usize >> 2 & 3),
         0x20 if addr < 0x2004_1000 => 3,
         0x20 => 2,
@@ -110,6 +114,19 @@ pub(crate) fn port(addr: u32) -> Option<usize> {
         0x50..0x60 => 1,
         _ => return None,
     })
+}
+
+/// The wait states more of a read on `port` that follows a write at once: one
+/// for the XIP cache as SRAM, whose "consecutive write-read sequences" have
+/// one, as "there is no write forwarding buffer" (section 2.6.3.1). An RP2040
+/// B1 has it.
+///
+/// A core that has the bus for itself is not held up by it, which matters to
+/// code that runs from the cache and writes to it.
+// TODO: nor is that measured.
+#[cfg(feature = "rp2040")]
+pub(crate) fn read_after_write(port: usize) -> u32 {
+    u32::from(port == XIP)
 }
 
 /// A register that a model implements. The peripheral's description has to

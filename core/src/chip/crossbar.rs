@@ -56,6 +56,9 @@ pub struct Ports {
     pub of: fn(addr: u32) -> Option<usize>,
     /// The wait states of an access to an address, and whether it is a write.
     pub waits: fn(addr: u32, write: bool) -> u32,
+    /// The wait states more of a read that goes out with the data of a write on
+    /// the same port, as of a memory that cannot do both at a time.
+    pub read_after_write: fn(port: usize) -> u32,
 }
 
 /// Accesses to words that follow each other.
@@ -104,6 +107,7 @@ struct Asked {
     port: usize,
     at: u64,
     waits: u32,
+    write: bool,
 }
 
 /// The side of one bus master.
@@ -128,8 +132,10 @@ struct Port {
     asking: u8,
     /// The master it served last.
     last: usize,
-    /// The last cycle of the data of its latest access.
+    /// The last cycle of the data of its latest access, and whether that was a
+    /// write.
     busy: u64,
+    wrote: bool,
     /// The master that is next, chosen while the port is busy.
     next: Option<usize>,
     accesses: u64,
@@ -298,7 +304,7 @@ impl Crossbar {
         let waits = (self.ports.waits)(addr, write);
         match (self.ports.of)(addr) {
             Some(port) => {
-                self.master[master].asked = Some(Asked { port, at, waits });
+                self.master[master].asked = Some(Asked { port, at, waits, write });
                 self.port[port].asking |= 1 << master;
             }
             None => self.master[master].done = at + 1 + u64::from(waits),
@@ -497,10 +503,14 @@ impl Crossbar {
         }
         let Some(master) = chosen else { return };
         let asked = self.master[master].asked.take().expect("the master asks for the port");
-        let done = now + 1 + u64::from(asked.waits);
+        let follows_write =
+            !asked.write && self.port[number].wrote && self.port[number].busy == now;
+        let more = if follows_write { (self.ports.read_after_write)(number) } else { 0 };
+        let done = now + 1 + u64::from(asked.waits + more);
         self.master[master].done = done;
+        let port = &mut self.port[number];
         port.asking &= !(1 << master);
-        (port.last, port.busy, port.next) = (master, done, None);
+        (port.last, port.busy, port.wrote, port.next) = (master, done, asked.write, None);
         port.accesses += 1;
         port.contested += u64::from(asked.at < now);
         if let Some(core) = self.core.get_mut(master)
@@ -657,6 +667,7 @@ mod tests {
     const PORTS: Ports = Ports {
         of: |addr| (addr < 0xF_0000).then_some((addr >> 16) as usize),
         waits: |addr, _| if addr >> 16 == 1 { 2 } else { 0 },
+        read_after_write: |port| u32::from(port == 3),
     };
     const SLOW: u32 = 0x1_0000;
     const DATA: u32 = 0x2_0000;
@@ -732,6 +743,28 @@ mod tests {
             crossbar.port[2].last
         });
         assert_eq!(served.collect::<Vec<_>>(), [DMA_WRITE, DMA_READ, 0, 1]);
+    }
+
+    /// A read right after a write takes as long as the port has it, whoever
+    /// makes them, and nothing else does.
+    #[test]
+    fn a_read_after_a_write_can_have_wait_states() {
+        for (addr, reads_at) in [(DATA, 3), (0x3_0000, 4)] {
+            let mut crossbar = Crossbar::new(PORTS);
+            crossbar.dma_busy_set(true);
+            // DMA write, DMA read, core 0 and core 1, in turns.
+            crossbar.ask_for(DMA_READ, addr, true, 0);
+            crossbar.ask_for(0, addr, false, 0);
+            crossbar.ask_for(1, addr, true, 0);
+            crossbar.port[(addr >> 16) as usize].last = DMA_WRITE;
+            crossbar.advance(20);
+            let done = [DMA_READ, 0, 1].map(|master| crossbar.master[master].done);
+            assert_eq!(done, [1, reads_at - 1, reads_at], "{addr:#x}");
+            // Not with a cycle between them.
+            crossbar.ask_for(0, addr, false, 20);
+            crossbar.advance(30);
+            assert_eq!(crossbar.master[0].done, 21);
+        }
     }
 
     /// A master of high priority goes before others, for as long as it asks.

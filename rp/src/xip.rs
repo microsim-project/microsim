@@ -26,8 +26,13 @@
 //! around the address and fills that half of the line, and the lines of a
 //! full set are replaced in turn.
 //!
-//! Not modelled, and faults: a write at 0x11 to 0x13, and the cache as
-//! SRAM at 0x15.
+//! While the cache is disabled, its memory is 16 kB of SRAM at 0x15, mirrored
+//! across the segment. It is there over a flush, which empties the tags alone.
+//! Which line is where in it is not known. So a word that was not written since
+//! the cache last took something from the flash is undefined, and so is what
+//! the cache holds once the SRAM was written, until a flush.
+//!
+//! Not modelled, and a fault: a write at 0x11 to 0x13.
 // TODO: check on hardware how much of a line a miss fills, which line is
 // replaced, and how long after the transfer the access is answered. The
 // counters of XIP_CTRL can tell the first two.
@@ -91,11 +96,15 @@ struct Set {
 #[derive(Clone)]
 struct Cache {
     sets: Vec<Set>,
+    /// It has taken something from the flash since it was emptied.
+    filled: bool,
+    /// What it took was overwritten since, in the SRAM.
+    overwritten: bool,
 }
 
 impl Cache {
     fn new() -> Cache {
-        Cache { sets: vec![Set::default(); SETS] }
+        Cache { sets: vec![Set::default(); SETS], filled: false, overwritten: false }
     }
 
     /// The set, the tag and the place in the line of the word at the
@@ -114,6 +123,7 @@ impl Cache {
     /// of its address if there is one, else in a free line, else in place
     /// of the line whose turn it is.
     fn fill(&mut self, word: u32, data: u32) {
+        self.filled = true;
         let (set, tag, half) = Cache::place(word);
         let set = &mut self.sets[set];
         let free = |line: &Line| line.valid == [false; 2];
@@ -144,6 +154,44 @@ impl Cache {
     }
 }
 
+/// The words of the cache's memory: 16 kB.
+const WORDS: usize = 4096;
+
+/// The memory of the cache as SRAM.
+#[derive(Clone)]
+struct Sram {
+    words: Vec<u32>,
+    /// Which words were written since the cache last used the memory.
+    written: Vec<bool>,
+    /// Whether any was.
+    used: bool,
+}
+
+impl Sram {
+    fn new() -> Sram {
+        Sram { words: vec![0; WORDS], written: vec![false; WORDS], used: false }
+    }
+
+    fn get(&self, address: u32) -> Option<u32> {
+        let word = address as usize / 4 % WORDS;
+        self.written[word].then_some(self.words[word])
+    }
+
+    fn put(&mut self, address: u32, size: Size, value: u32) {
+        let (word, shift) = (address as usize / 4 % WORDS, 8 * (address & 3));
+        let mask = lanes(!0, 0, size) << shift;
+        self.words[word] = self.words[word] & !mask | value << shift & mask;
+        (self.written[word], self.used) = (true, true);
+    }
+
+    /// The cache has put something in its memory.
+    fn forget(&mut self) {
+        if std::mem::take(&mut self.used) {
+            self.written.fill(false);
+        }
+    }
+}
+
 /// A read of the flash that an access to the window waits for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Miss {
@@ -160,6 +208,7 @@ pub(crate) struct Miss {
 pub(crate) struct Xip {
     pub ssi: Bus<Ssi>,
     cache: Cache,
+    sram: Sram,
     /// The end of the flush that last emptied the cache.
     flushed: u64,
     /// The read of the flash that an access waits for, until the function
@@ -169,7 +218,7 @@ pub(crate) struct Xip {
 
 impl Xip {
     pub(crate) fn new(ssi: Bus<Ssi>) -> Xip {
-        Xip { ssi, cache: Cache::new(), flushed: 0, miss: None }
+        Xip { ssi, cache: Cache::new(), sram: Sram::new(), flushed: 0, miss: None }
     }
 
     /// Empty the cache if XIP_CTRL has flushed it since it was last
@@ -195,6 +244,7 @@ impl Xip {
     pub(crate) fn fill(&mut self, miss: Miss, data: u32, cx: &BusCx) {
         self.flush(cx);
         if miss.fill {
+            self.sram.forget();
             self.cache.fill(miss.word, data);
         }
     }
@@ -207,6 +257,9 @@ impl Xip {
     ) -> Result<u32, PeripheralFault> {
         let (enabled, _) = self.flush(cx);
         let (alias, word) = (address >> 24 & 3, address & WORD);
+        if enabled && self.cache.overwritten {
+            return Err(PeripheralFault::Undefined { what: OVERWRITTEN });
+        }
         if enabled
             && alias & 2 == 0
             && let Some(data) = self.cache.get(word)
@@ -217,6 +270,7 @@ impl Xip {
             return Err(unmodelled(what));
         }
         cx.defer()?;
+        cx.shared::<Shared>().accesses.miss();
         self.miss = Some(Miss { word, fill: enabled && alias & 1 == 0 });
         Ok(0)
     }
@@ -233,22 +287,62 @@ impl Xip {
         self.cache.remove(address & WORD);
         Ok(())
     }
+
+    /// "Access to the 0x15… segment produces a bus error unless the cache is
+    /// disabled" (section 2.6.3.1).
+    fn sram_read(
+        &mut self,
+        address: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
+        if self.flush(cx).0 {
+            return Err(PeripheralFault::Refused { addr: address });
+        }
+        let word = self.sram.get(address);
+        let word = word.ok_or(PeripheralFault::Undefined { what: NOT_WRITTEN })?;
+        Ok(lanes(word, address, size))
+    }
+
+    /// "Writing to cache-as-SRAM whilst a flush is in progress can corrupt the
+    /// data memory contents" (section 2.6.3.2).
+    fn sram_write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let (enabled, flushed) = self.flush(cx);
+        if enabled {
+            return Err(PeripheralFault::Refused { addr: address });
+        }
+        if cx.cycle < flushed {
+            return Err(PeripheralFault::Undefined { what: DURING_FLUSH });
+        }
+        self.cache.overwritten |= self.cache.filled;
+        self.sram.put(address, size, value);
+        Ok(())
+    }
 }
 
-/// What has no model about the cache as SRAM: "Access to the 0x15…
-/// segment produces a bus error unless the cache is disabled", and "Once
-/// the cache is disabled, this region behaves as an additional 16 kB SRAM
-/// bank" (section 2.6.3.1).
-const CACHE_AS_SRAM: &str = "the XIP cache as SRAM";
+const NOT_WRITTEN: &str =
+    "a word of the XIP cache as SRAM that was not written since the cache last used it";
+const OVERWRITTEN: &str =
+    "what the XIP cache holds after a write to it as SRAM, without a flush since";
+const DURING_FLUSH: &str = "a write to the XIP cache as SRAM during a flush";
 
 impl MemoryMapped for Xip {
     /// A read that the cache answers does nothing else. XIP_CTRL's
     /// counters of accesses and hits have no model.
     fn peek(&self, address: u32, size: Size, cx: &PeekCx) -> Option<u32> {
         let control = cx.shared::<Shared>().cache;
+        if address >> 24 == 0x15 && !control.enabled {
+            return Some(lanes(self.sram.get(address)?, address, size));
+        }
         let cached = matches!(address >> 24, 0x10 | 0x11) && control.enabled;
         // A flush that the cache has not seen yet is for a read to see.
-        if !cached || control.flushed != self.flushed {
+        if !cached || control.flushed != self.flushed || self.cache.overwritten {
             return None;
         }
         Some(lanes(self.cache.get(address & WORD)?, address, size))
@@ -257,7 +351,7 @@ impl MemoryMapped for Xip {
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match address >> 24 {
             0x10..=0x13 => self.window_read(address, size, cx),
-            0x15 => Err(unmodelled(CACHE_AS_SRAM)),
+            0x15 => self.sram_read(address, size, cx),
             _ => MemoryMapped::read(&mut self.ssi, address, size, cx),
         }
     }
@@ -271,7 +365,7 @@ impl MemoryMapped for Xip {
     ) -> Result<(), PeripheralFault> {
         match address >> 24 {
             0x10..=0x13 => self.window_write(address, cx),
-            0x15 => Err(unmodelled(CACHE_AS_SRAM)),
+            0x15 => self.sram_write(address, size, value, cx),
             _ => MemoryMapped::write(&mut self.ssi, address, size, value, cx),
         }
     }
@@ -283,12 +377,16 @@ impl Registers for Xip {}
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_asm::thumb_asm;
+    use microsim_core::param::Param;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::Level;
     use microsim_core::sim::{Stop, Time};
-    use microsim_core::{ComponentFault, Fault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::{chip_with_flash_running, code, in_u1, release};
+    use crate::rp2040::{Config, device};
+    use crate::tests::{
+        chip_with_flash_of, chip_with_flash_running, code, in_u1, release, rom_with,
+    };
 
     const IO_QSPI: u32 = 0x4001_8000;
     const PADS_QSPI: u32 = 0x4002_0000;
@@ -708,25 +806,154 @@ mod tests {
         );
     }
 
-    /// An access to the cache as SRAM, and a write at 0x11 to 0x13, fault.
+    /// A write at 0x11 to 0x13 faults.
     ///
-    /// Section 2.6.3.1: "0x15… Use XIP cache as SRAM bank". Table 156:
-    /// ERR_BADWRITE decides whether "writes to any alias other than 0x0" "will
-    /// produce a bus fault" or "are silently ignored".
+    /// Table 156: ERR_BADWRITE decides whether "writes to any alias other than
+    /// 0x0" "will produce a bus fault" or "are silently ignored".
     #[test]
-    fn the_cache_as_sram_and_writes_at_the_other_aliases_are_not_modelled() {
-        let fault_for = |program: &[u8], address: u32| {
-            let mut chip = chip(program, [address, 0, address, address]);
-            chip.run(10_000).unwrap_err()
-        };
-        let sram = unmodelled("the XIP cache as SRAM");
-        assert_eq!(fault_for(READS, 0x1500_0000), sram);
-        assert_eq!(fault_for(READS, 0x15FF_FFFC), sram);
-        let write = thumb_asm!("str r1, [r0]");
-        assert_eq!(fault_for(write, 0x1500_0000), sram);
+    fn writes_at_the_other_aliases_are_not_modelled() {
         let bad_write = unmodelled("a write to the XIP address window at 0x11 to 0x13");
-        assert_eq!(fault_for(write, 0x1100_0000), bad_write);
-        assert_eq!(fault_for(write, 0x13FF_FFFC), bad_write);
+        for address in [0x1100_0000, 0x13FF_FFFC] {
+            let mut chip = chip(thumb_asm!("str r1, [r0]"), [address, 0, address, address]);
+            assert_eq!(chip.run(10_000), Err(bad_write.clone()));
+        }
+    }
+
+    /// A chip with the cache disabled, and its flush after reset over.
+    fn chip_with_sram() -> Standalone {
+        let mut chip = chip(thumb_asm!("1: cmp r0, #0\n beq 1b\n bx r0"), [0; 4]);
+        chip.advance_to(chip.time_of_cycle(1100)).unwrap();
+        chip.write(XIP_CTRL, Size::Word, 0).unwrap();
+        chip
+    }
+
+    fn undefined(what: &'static str) -> Fault {
+        let fault = PeripheralFault::Undefined { what };
+        in_u1(ComponentFault::Peripheral { peripheral: "XIP_SSI".into(), fault })
+    }
+
+    /// The disabled cache is 16 kB of SRAM, mirrored across its segment, and
+    /// keeps its contents over a flush.
+    ///
+    /// Section 2.6.3.1: "0x15… Use XIP cache as SRAM bank, mirrored across
+    /// entire segment". Section 2.6.3.2: a flush is "zeroing the cache tag
+    /// memory". Erratum RP2040-E9: after a reset that flushes the cache, "the
+    /// cache contents are preserved".
+    #[test]
+    fn the_disabled_cache_is_sram() {
+        let mut chip = chip_with_sram();
+        chip.write(0x1500_3FFC, Size::Word, 0x1234_5678).unwrap();
+        chip.write(0x1500_3FFD, Size::Byte, 0xAB).unwrap();
+        chip.write(FLUSH, Size::Word, 1).unwrap();
+        for address in [0x1500_3FFC, 0x1500_7FFC, 0x15FF_FFFC] {
+            assert_eq!(chip.read(address, Size::Word), Ok(0x1234_AB78));
+        }
+        assert_eq!(chip.read(0x1500_3FFE, Size::Half), Ok(0x1234));
+    }
+
+    /// The processor runs code from the cache as SRAM.
+    #[test]
+    fn the_processor_runs_code_from_the_cache_as_sram() {
+        let mut chip = chip_with_sram();
+        let code = code(thumb_asm!("movs r4, #42\n b ."));
+        for (address, half) in (0x1500_0000..).step_by(2).zip(code.chunks(2)) {
+            let half = u16::from_le_bytes([half[0], half[1]]);
+            chip.write(address, Size::Half, half.into()).unwrap();
+        }
+        chip.cpu.r[0] = 0x1500_0001;
+        chip.run(100).unwrap();
+        assert_eq!(chip.cpu.r[4], 42);
+    }
+
+    /// An access to the cache as SRAM while it is enabled is a bus error.
+    ///
+    /// Section 2.6.3.1: "Access to the 0x15… segment produces a bus error
+    /// unless the cache is disabled by clearing CTRL.EN."
+    #[test]
+    fn the_enabled_cache_is_no_sram() {
+        let mut chip = chip(READS, [SRAM; 4]);
+        let fault = PeripheralFault::Refused { addr: 0x1500_0000 };
+        let refused = in_u1(ComponentFault::Peripheral { peripheral: "XIP_SSI".into(), fault });
+        assert_eq!(chip.read(0x1500_0000, Size::Word), Err(refused.clone()));
+        assert_eq!(chip.write(0x1500_0000, Size::Word, 0), Err(refused));
+    }
+
+    /// What the cache and the SRAM leave in the memory for each other is
+    /// undefined, and so is a write during a flush.
+    ///
+    /// The datasheet does not say where in the memory a line of the cache is.
+    /// Section 2.6.3.2: "Writing to cache-as-SRAM whilst a flush is in progress
+    /// can corrupt the data memory contents."
+    #[test]
+    fn what_the_cache_and_the_sram_leave_for_each_other_is_undefined() {
+        let mut chip = chip(READS, [0x1000_0040; 4]);
+        chip.run(10_000).unwrap();
+        chip.write(XIP_CTRL, Size::Word, 0).unwrap();
+        assert_eq!(chip.read(0x1500_0000, Size::Word), Err(undefined(super::NOT_WRITTEN)));
+
+        let mut chip = self::chip(READS, [0x1000_0040; 4]);
+        chip.run(10_000).unwrap();
+        chip.write(XIP_CTRL, Size::Word, 0).unwrap();
+        chip.write(0x1500_0000, Size::Word, 1).unwrap();
+        chip.write(XIP_CTRL, Size::Word, 1).unwrap();
+        assert_eq!(chip.read(0x1000_0040, Size::Word), Err(undefined(super::OVERWRITTEN)));
+
+        let mut chip = chip_with_sram();
+        chip.write(FLUSH, Size::Word, 1).unwrap();
+        let during = chip.write(0x1500_0000, Size::Word, 1);
+        assert_eq!(during, Err(undefined(super::DURING_FLUSH)));
+    }
+
+    /// A core that the cache answers waits while the flash is read for the
+    /// other one.
+    ///
+    /// On an RP2040 B1 1024 loads of a cached word against a core that read
+    /// past the cache took as long as 1024 reads of the flash. PERFSEL's events
+    /// 16 and 17, the contested and all accesses to the port, counted 1023 and
+    /// 2047 from around the loop, which the model refuses to do.
+    #[test]
+    fn a_hit_waits_for_the_others_miss() {
+        let program = thumb_asm!(
+            "
+                ldr r0, =0xD0000000     @ CPUID of the SIO
+                ldr r0, [r0]
+                ldr r1, =0x10000000
+                ldr r2, =0x13000100
+                movs r3, #128
+                lsls r3, r3, #3
+                cmp r0, #0
+                bne 2f
+                ldr r4, [r1]
+            1:
+                ldr r4, [r1]
+                subs r3, #1
+                bne 1b
+                b .
+            2:
+                ldr r4, [r2]
+                b 2b
+            "
+        );
+        let config = Config::new(device(), &rom_with(&code(program)));
+        let config = config.param("fROSC", Param::Typical).unwrap();
+        let mut chip = chip_with_flash_of(&image(), config);
+        set_up(&mut chip, WITH_INSTRUCTION);
+        release(&mut chip, "BUSCTRL");
+        for (register, event) in [(0x4003_000C, 16), (0x4003_0014, 17)] {
+            chip.write(register, Size::Word, event).unwrap();
+        }
+        chip.run(1000).unwrap();
+        while chip.core(0).r[3] != 0 {
+            chip.run(1000).unwrap();
+        }
+        // The first read of each core, and one for each load of core 0.
+        assert!(transfers(&chip) >= 1024, "{}", transfers(&chip));
+        let what = "a count of the accesses to the flash after the flash chip was read";
+        let fault = PeripheralFault::Unmodelled { what };
+        let refused = in_u1(ComponentFault::Peripheral { peripheral: "BUSCTRL".into(), fault });
+        for counter in [0x4003_0008, 0x4003_0010] {
+            assert_eq!(chip.read(counter, Size::Word), Err(refused.clone()));
+        }
     }
 
     /// A read from outside the core that the cache cannot answer is refused,
