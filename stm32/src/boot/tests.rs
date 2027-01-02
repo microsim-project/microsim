@@ -1,6 +1,5 @@
 //! Tests of the boot pins against the chips' reference manuals and datasheets.
 
-use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::Segment;

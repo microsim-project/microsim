@@ -151,5 +151,5 @@ async fn behaviour(cx: Cx<Boot>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "stm32f3", feature = "stm32f4")))]
 mod tests;

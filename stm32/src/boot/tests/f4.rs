@@ -1,6 +1,8 @@
 //! The STM32F411, whose BOOT1 is PB2: RM0383 rev 4 section 2.4 and DS10314
 //! rev 8.
 
+use microsim_core::param::Param;
+
 use super::*;
 use crate::stm32f411::device;
 use crate::testing::boot0_low;
