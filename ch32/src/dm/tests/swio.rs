@@ -73,7 +73,7 @@ impl Wire {
             self.drive(Drive::Low, self.one).await;
             self.drive(Drive::PullUp, self.one).await;
             let level = self.cx.level(self.net);
-            value = value << 1 | u32::from(level == Level::High);
+            value = value << 1 | u32::from(level != Level::Low);
             if level == Level::Low {
                 self.cx.changed(self.net).await;
                 self.cx.delay(self.high).await;
@@ -354,8 +354,10 @@ fn the_configuration_registers_refuse_what_they_do_not_have() {
     assert!(fault.contains("reserved clock division"), "{fault}");
 }
 
-/// The manual does not say how the chip sends a 0. Its length has to be that of
-/// a 0 that the debugger sends.
+/// The manual does not say how the chip sends a 0. PicoRVD, a debugger for the
+/// RP2040, has in `singlewire.pio` that the chip "will drive pin low starting
+/// immediately and continue for ~800 ns to signal 0". It looks at the wire
+/// after 480 ns, and needs it back after 822 ns for the stop bit.
 // TODO: measure the length on hardware.
 #[test]
 fn the_chip_holds_the_wire_low_for_a_0() {
@@ -369,7 +371,27 @@ fn the_chip_holds_the_wire_low_for_a_0() {
     let history = bench.mcu.nets().history(bench.mcu.pad("PD1").unwrap());
     let [.., (fell, Level::Low), (rose, Level::High)] = history else { panic!("{history:?}") };
     let held = *rose - *fell;
-    assert!(held >= T * 9 && held <= T * 11, "{held}");
+    assert!(held > T * 5 && held <= T * 6, "{held}");
+}
+
+/// The chip reads the wire by PD1's thresholds: CH32V003DS0 V1.8 table 3-16. A
+/// Raspberry Pi Pico has a pull-down of at least 50 kΩ on the pin that a debug
+/// probe uses, next to the pull-up of 1 kΩ on the wire. Of 3.3 V, 3.24 V are
+/// left.
+#[test]
+fn a_strong_pull_up_outweighs_a_weak_pull_down_on_the_wire() {
+    let mut bench = Bench::wired();
+    let (net, rails) = (bench.mcu.pad("PD1").unwrap(), bench.mcu.rails);
+    let mut board = bench.mcu.sim.component_build("board", None).on(rails);
+    for (drive, ohms) in [(Drive::PullUp, 1_000.0), (Drive::PullDown, 50_000.0)] {
+        let pulls = Electrical { pull_up: ohms, pull_down: ohms, ..Electrical::PLACEHOLDER };
+        let driver = board.driver_add(net, pulls);
+        board.drive(driver, drive);
+    }
+    bench.write(SHDWCFGR, 0x5AA5_0400);
+    bench.write(CFGR, 0x5AA5_0400);
+    // CPBR has OUTSTA, so the chip answers.
+    assert_eq!(bench.read(CPBR), 0x0001_0401);
 }
 
 /// A debugger without a pull-up, that lets go of the wire in a packet.

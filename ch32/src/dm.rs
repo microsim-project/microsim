@@ -111,9 +111,9 @@ const TDIV: u32 = 0b11;
 const TDIV_NORMAL: u32 = 0b01;
 
 /// Add the debug module.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let base = description.base;
-    let wire = swio::Wire::new(&description.name, cx);
+    let wire = swio::Wire::new(&description.name, chip, cx);
     let regs = Regs {
         base,
         data: [0; 2],

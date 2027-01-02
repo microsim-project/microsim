@@ -27,10 +27,10 @@
 
 use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::{Context, Shared, Taken};
+use microsim_stm32::{Context, Description, Pin, Shared, Taken};
 
 use super::{OUTPUT, Regs, TDIV};
 
@@ -40,7 +40,7 @@ const BY: &str = "the debug interface's SWIO";
 /// The chip's side of the wire.
 #[derive(Clone, Copy)]
 pub struct Wire {
-    net: NetId,
+    pin: Pin,
     driver: DriverId,
     /// The place of its clock in [`Shared::own_clocks`], and the frequency.
     clock: usize,
@@ -49,11 +49,12 @@ pub struct Wire {
 
 impl Wire {
     /// The wire of the debug module `name`.
-    pub fn new(name: &str, cx: &mut Context) -> Wire {
+    pub fn new(name: &str, chip: &Description, cx: &mut Context) -> Wire {
         let net = cx.pin("PD1");
+        let pin = cx.input(net, chip.inputs.of_pad("PD1"));
         let driver = cx.sim.driver_add(net, cx.pad_drivers.of("PD1"));
         let hz = cx.hsi.rate.hz / 3;
-        Wire { net, driver, clock: cx.own_clock(name, hz), hz }
+        Wire { pin, driver, clock: cx.own_clock(name, hz), hz }
     }
 }
 
@@ -72,11 +73,15 @@ struct Timing {
     /// The shortest high level that is a stop bit. CPBR's SOPN has "at least 8
     /// times the time base", which is less than this.
     stop: u64,
-    /// How long the chip holds the wire for a 0. No document says.
+    /// The edge of the clock, from the start of a bit, at which the chip lets
+    /// go of the wire after a 0. No document says. PicoRVD, which debugs real
+    /// chips at the normal speed, has "~800 ns" in its `singlewire.pio`, and
+    /// has the next packet begin 3072 ns after the last bit of a read. 2250 ns
+    /// of that are the stop bit, so the chip lets go within 822 ns.
     hold: u64,
 }
 
-const NORMAL: Timing = Timing { one: 4, zero: 6, reset: 64, gap: 16, stop: 18, hold: 10 };
+const NORMAL: Timing = Timing { one: 4, zero: 6, reset: 64, gap: 16, stop: 18, hold: 6 };
 const FAST: Timing = Timing { one: 2, zero: 4, reset: 32, gap: 8, stop: 10, hold: 5 };
 
 /// How the wire left the packet.
@@ -104,7 +109,7 @@ pub async fn behaviour(cx: Cx<Regs>, wire: Wire) {
         loop {
             // The wire is high, or nothing drives it.
             while port.level() != Level::Low {
-                port.cx.changed(wire.net).await;
+                port.cx.changed(wire.pin.net).await;
             }
             port.cx.regs(|regs| regs.is_idle = false);
             match port.packet().await {
@@ -149,7 +154,7 @@ struct Port {
 
 impl Port {
     fn level(&self) -> Level {
-        self.cx.level(self.wire.net)
+        self.cx.nets(|nets, _| nets.reading(self.wire.pin.input))
     }
 
     fn timing(&self) -> &'static Timing {
@@ -177,11 +182,18 @@ impl Port {
         }
     }
 
-    /// Wait for the wire to change, until the cycle `until` at most. Returns
-    /// whether it did.
+    /// Wait for what the chip reads to change, until the cycle `until` at most.
+    /// Returns whether it did. The net also changes as who drives it does.
     async fn changed(&self, until: Option<u64>) -> bool {
-        let change = self.cx.changed(self.wire.net);
-        first([change].into_iter().chain(until.map(|cycle| self.cx.until(cycle)))).await.0 == 0
+        let level = self.level();
+        while self.level() == level {
+            let change = self.cx.changed(self.wire.pin.net);
+            let waits = [change].into_iter().chain(until.map(|cycle| self.cx.until(cycle)));
+            if first(waits).await.0 != 0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Take a packet, whose first bit has just begun.
@@ -259,7 +271,7 @@ impl Port {
     /// Whether the wire has no clear level in a packet, which is a finding.
     fn is_unclear(&self) -> bool {
         let time = self.cx.access(|_, bus| bus.time());
-        let finding = Finding::unclear_input(self.level(), self.wire.net, time, BY);
+        let finding = Finding::unclear_input(self.level(), self.wire.pin.net, time, BY);
         let is_unclear = finding.is_some();
         finding.into_iter().for_each(|finding| self.cx.report(finding));
         is_unclear
@@ -268,7 +280,7 @@ impl Port {
     /// Report a level whose length is in none of the manual's ranges.
     fn broke_protocol(&self) {
         let time = self.cx.access(|_, bus| bus.time());
-        self.cx.report(Finding::protocol(self.wire.net, time, BY));
+        self.cx.report(Finding::protocol(self.wire.pin.net, time, BY));
     }
 
     /// Take the next bit of the packet.
