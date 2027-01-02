@@ -753,8 +753,9 @@ pub struct Transceiver<C = TaskCx> {
     /// Since when the bus was idle at high speed, if this end has gone back to
     /// full speed for that and has yet to look what it means.
     reverted: Option<Time>,
-    /// The bus is suspended, and was at high speed before.
-    was_high_speed: bool,
+    /// The bus is suspended, and was at high speed before, where it was idle
+    /// since then.
+    was_high_speed: Option<Time>,
     /// The voltage in the last start-of-frame packet was that of a bus without
     /// a device.
     is_disconnected: bool,
@@ -787,7 +788,7 @@ impl<C: Context> Transceiver<C> {
             suspended: false,
             resume: None,
             reverted: None,
-            was_high_speed: false,
+            was_high_speed: None,
             is_disconnected: false,
             is_testing: false,
         }
@@ -825,7 +826,7 @@ impl<C: Context> Transceiver<C> {
             self.cx.drive(pull_up, Drive::HighZ);
         }
         self.speed = Speed::High;
-        (self.suspended, self.was_high_speed) = (false, false);
+        (self.suspended, self.was_high_speed) = (false, None);
         (self.reset, self.resume, self.reverted, self.last_end) = (None, None, None, None);
         self.is_disconnected = false;
     }
@@ -1032,7 +1033,7 @@ impl<C: Context> Transceiver<C> {
         }
         self.resume_release();
         self.last_end = None;
-        (self.suspended, self.was_high_speed, self.reverted) = (false, false, None);
+        (self.suspended, self.was_high_speed, self.reverted) = (false, None, None);
     }
 
     /// The state of the lines as a receiver of chirps sees it.
@@ -1159,7 +1160,7 @@ impl<C: Context> Transceiver<C> {
             let by = "USB TDRSMUP, the duration of remote wakeup signalling";
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
-        if self.role == Role::Host && self.was_high_speed {
+        if self.role == Role::Host && self.was_high_speed.is_some() {
             // Without the J at the end.
             self.high_speed_enter();
         } else if self.role == Role::Host {
@@ -1487,7 +1488,7 @@ impl<C: Context> Transceiver<C> {
     /// speed before its suspend, as a device sees it. The bus is at high speed
     /// again then (section 7.1.7.7).
     fn is_high_speed_resumed(&mut self, now: Time) -> bool {
-        if !self.was_high_speed {
+        if self.was_high_speed.is_none() {
             return false;
         }
         let Some(start) = self.resume else { return false };
@@ -1554,7 +1555,7 @@ impl<C: Context> Transceiver<C> {
         match self.line_state() {
             LineState::Se0 => self.lasted(LineState::Se0, since),
             _ => {
-                self.was_high_speed = true;
+                self.was_high_speed = Some(since);
                 self.lasted(LineState::J, since)
             }
         }
@@ -1570,7 +1571,7 @@ impl<C: Context> Transceiver<C> {
                 }
                 self.reset = Some(since);
                 self.resume = None;
-                (self.suspended, self.was_high_speed) = (false, false);
+                (self.suspended, self.was_high_speed) = (false, None);
                 Start::Reset
             }
             LineState::J => {
@@ -1581,7 +1582,9 @@ impl<C: Context> Transceiver<C> {
                 self.suspended = false;
                 match self.role {
                     Role::Host => {
-                        if since - self.last_change_before(since) < REMOTE_WAKEUP_IDLE {
+                        let idle_since =
+                            self.was_high_speed.unwrap_or_else(|| self.last_change_before(since));
+                        if since - idle_since < REMOTE_WAKEUP_IDLE {
                             let by = "USB TWTRSM, the idle time before remote wakeup";
                             self.cx.report(Finding::protocol(self.pins.dp, since, by));
                         }

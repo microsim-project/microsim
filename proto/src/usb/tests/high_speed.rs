@@ -354,7 +354,8 @@ fn a_resume_at_high_speed_shorter_than_20_ms_is_a_finding() {
     assert_eq!(bus.finding(), RESUME_BY);
 }
 
-/// Section 7.1.7.7: a device drives K, and the host takes over.
+/// Section 7.1.7.7: a device drives K, and the host takes over. The 5 ms in the
+/// idle state before that count from the end of the traffic at high speed.
 #[test]
 fn a_device_wakes_a_bus_that_was_at_high_speed() {
     let (mut bus, mut host, mut device) = fast();
@@ -368,13 +369,28 @@ fn a_device_wakes_a_bus_that_was_at_high_speed() {
     });
     let heard = bus.spawn(async move |cx| {
         assert_eq!(device.next_event().await, Event::Suspend);
-        cx.delay(Time::from_ms(6)).await;
+        cx.delay(Time::from_ms(2)).await;
         device.resume_send(Time::from_ms(2)).await;
         (device.next_event().await, device.speed())
     });
     assert_eq!(bus.finish(&heard), (Event::Packet(Ok(setup())), Speed::High));
     assert_eq!(bus.sim.result_take(&woken), Some(Speed::High));
     assert_eq!(bus.sim.findings(), []);
+}
+
+#[test]
+fn a_wakeup_less_than_5_ms_after_high_speed_is_a_finding() {
+    let (mut bus, mut host, mut device) = fast();
+    bus.spawn(async move |_| {
+        host.next_event().await;
+        host.next_event().await;
+    });
+    bus.spawn(async move |cx| {
+        device.next_event().await;
+        cx.delay(Time::from_ms(1)).await;
+        device.resume_send(Time::from_ms(2)).await;
+    });
+    assert_eq!(bus.finding(), "USB TWTRSM, the idle time before remote wakeup");
 }
 
 /// Section 7.1.7.5: a device at high speed sees a reset 3 ms after its start,
