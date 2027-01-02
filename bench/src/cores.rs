@@ -36,7 +36,7 @@ const COUNT: u32 = ROUNDS * 16;
 const LIMIT: u64 = 100_000_000;
 
 /// The groups of the arithmetic program, and how many of them have no floats.
-const GROUPS: usize = 12;
+pub const GROUPS: usize = 12;
 const GROUPS_NO_FLOAT: usize = 10;
 
 pub fn benchmarks() -> Vec<Benchmark> {
@@ -55,7 +55,7 @@ pub fn benchmarks() -> Vec<Benchmark> {
 
 /// Checks the results of the first `groups` groups of the arithmetic program,
 /// which `peek` reads by their offset, against those of the host.
-fn arith_check(groups: usize, peek: impl Fn(usize) -> Option<u8>) {
+pub fn arith_check(groups: usize, mut peek: impl FnMut(usize) -> Option<u8>) {
     let expected = include_bytes!("../../firmware/arith.expected");
     for (group, expected) in expected.chunks(4).take(groups).enumerate() {
         let actual: Vec<_> = (0..4).map(|n| peek(group * 4 + n).unwrap()).collect();

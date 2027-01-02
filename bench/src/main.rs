@@ -51,6 +51,7 @@ mod rp2040;
 mod rp2350;
 mod spi;
 mod stm32c031;
+mod stm32f411;
 mod table;
 mod timer;
 mod uart;
@@ -68,6 +69,7 @@ fn benchmarks() -> Vec<Benchmark> {
     [
         &cores::benchmarks()[..],
         stm32c031::BENCHMARKS,
+        stm32f411::BENCHMARKS,
         rp2040::BENCHMARKS,
         rp2350::BENCHMARKS,
         ch32v003::BENCHMARKS,
