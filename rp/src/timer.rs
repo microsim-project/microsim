@@ -13,13 +13,12 @@
 //! the counter. It then disarms itself and raises its interrupt.
 //! [`run`], an `async` function, waits for the next alarm.
 //!
-//! The wait is for a cycle of the system clock, worked out from the tick
-//! as it is then. So the clocks cannot change that or the system clock
-//! while an alarm is armed, see [`Tree::set`](crate::clocks::Tree::set).
+//! The wait is for a cycle of the system clock, worked out from the tick as it
+//! is then. A change of either has it worked out again: see
+//! [`Tree::set`](crate::clocks::Tree::set).
 //!
 //! The RP2350's also have SOURCE, to "ignore the tick and count clk_sys cycles
-//! instead", and LOCKED, "to disable write access to timer". The alarms of a
-//! timer that counts cycles do not mind a change of the clocks.
+//! instead", and LOCKED, "to disable write access to timer".
 //!
 //! Not modelled, and faults: the timer on a tick generator whose setting
 //! the datasheet does not define, pausing the timer, and a write to a locked
@@ -29,6 +28,7 @@
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::{Time, first};
+use microsim_desc::Chip;
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -100,16 +100,17 @@ pub(crate) const RP2350: Variant = Variant {
 };
 
 impl Variant {
-    /// What the timers count, as after reset.
-    pub(crate) fn counters(&self) -> Box<[Counter]> {
+    /// What the timers of `chip` count, as after reset.
+    pub(crate) fn counters(&self, chip: &Chip) -> Box<[Counter]> {
+        let base = |name| chip.peripherals.iter().find(|timer| timer.name == name)?.base;
         let counter = |&(name, generator)| Counter {
             name,
+            base: base(name).expect("a timer has an address"),
             generator,
             gate: self.gates.of_registers(name),
             stopped: None,
             zero: 0,
             of_clk_sys: false,
-            armed: false,
         };
         self.clocks.iter().map(counter).collect()
     }
@@ -127,6 +128,8 @@ impl Variant {
 pub(crate) struct Counter {
     /// The timer's name in RESETS.
     pub name: &'static str,
+    /// The address of its registers.
+    pub base: u32,
     /// Its tick generator.
     pub generator: usize,
     /// The gate of its `clk_sys`.
@@ -137,17 +140,9 @@ pub(crate) struct Counter {
     zero: u64,
     /// It counts cycles of `clk_sys` in place of ticks.
     of_clk_sys: bool,
-    /// An alarm was armed when its registers were last written.
-    armed: bool,
 }
 
 impl Counter {
-    /// Whether an alarm waits for a time worked out from the clocks.
-    /// It does not while it has no clock of its own in `clocks`, or had none.
-    pub(crate) fn needs_clocks(&self, clocks: &Tree) -> bool {
-        self.armed && !self.of_clk_sys && self.stopped.is_none() && clocks.gates.has(self.gate)
-    }
-
     /// How far what it counts has come by `now`, at the cycle `cycle` of
     /// `clk_sys`.
     fn raw(&self, clocks: &Tree, cycle: u64, now: Time) -> u64 {
@@ -179,7 +174,7 @@ impl Counter {
 
     /// RESETS puts the timer into reset.
     pub(crate) fn hold(&mut self) {
-        (self.of_clk_sys, self.armed) = (false, false);
+        self.of_clk_sys = false;
     }
 }
 
@@ -328,14 +323,6 @@ impl Timer {
         Some(cx.clock.edge_at_or_after(at))
     }
 
-    /// Tell the clocks whether an alarm is armed.
-    fn share(&self, cx: &mut BusCx) {
-        let armed = self.armed != 0;
-        if cx.shared::<Shared>().timers[self.index].armed != armed {
-            cx.shared_mut::<Shared>().timers[self.index].armed = armed;
-        }
-    }
-
     /// Have the counter go on from its time with what SOURCE, written as
     /// `value`, selects (RP2350 table 1353).
     fn source_set(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
@@ -360,7 +347,7 @@ pub(crate) async fn run(cx: Cx<Bus<Timer>>) {
             timer.block.next(bus)
         });
         match next {
-            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
+            Some(cycle) => drop(first([cx.until(cycle), cx.written(), cx.clock_changed()]).await),
             None => cx.written().await,
         }
     }
@@ -415,7 +402,6 @@ impl Block for Timer {
         }
         if self.variant.locks && offset == SOURCE {
             self.source_set(value, cx)?;
-            self.share(cx);
             return Ok(());
         }
         match self.variant.offset(offset) {
@@ -451,7 +437,6 @@ impl Block for Timer {
             }
             _ => return Err(Refused::NoModel),
         }
-        self.share(cx);
         Ok(())
     }
 
@@ -743,32 +728,49 @@ mod tests {
         assert!(chip.cpu.scs.is_pending(IRQ0 + 3));
     }
 
-    /// The clocks cannot change under an armed alarm.
+    /// An armed alarm follows a change of the tick, sooner or later than
+    /// before.
     ///
-    /// The model's limit: the alarm's wait is worked out from the tick and the
-    /// system clock as they are when it is armed. Table 222: CLK_REF_DIV is at
-    /// offset 0x34 of CLOCKS.
+    /// Table 548: "the alarm fires when TIMER_ALARM0 == TIMELR", whatever the
+    /// tick has been. Table 222: CLK_REF_DIV is at offset 0x34 of CLOCKS.
     #[test]
-    fn a_change_of_the_tick_while_an_alarm_is_armed_is_not_modelled() {
+    fn an_armed_alarm_follows_a_change_of_the_tick() {
+        for changes in [[(TICK, 1 << 9 | 2), (TICK, 1 << 9 | 12)], [(0x4000_8034, 2 << 8); 2]] {
+            let mut chip = chip();
+            chip.write(ALARM0, Size::Word, 100).unwrap();
+            for (register, value) in changes {
+                run(&mut chip, 10);
+                chip.write(register, Size::Word, value).unwrap();
+            }
+            loop {
+                let fired = chip.read(INTR, Size::Word).unwrap();
+                let time = chip.read(TIMERAWL, Size::Word).unwrap();
+                assert_eq!(fired != 0, time >= 100, "{time}");
+                if fired != 0 {
+                    break;
+                }
+                let next = chip.now() + Time::from_ns(500);
+                chip.advance_to(next).unwrap();
+            }
+        }
+    }
+
+    /// An alarm waits while the tick does not run, and goes on with it.
+    ///
+    /// Table 541: bit 9 of TICK starts the generator.
+    #[test]
+    fn an_armed_alarm_waits_for_a_tick_that_is_stopped() {
         let mut chip = chip();
-        chip.write(ALARM0, Size::Word, 100).unwrap();
-        let what = "a change of the system clock or the tick while an alarm of the timer is armed";
-        assert_eq!(
-            chip.write(TICK, Size::Word, 1 << 9 | 6),
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "WATCHDOG".into(),
-                fault: PeripheralFault::Unmodelled { what }
-            }))
-        );
-        assert_eq!(
-            chip.write(0x4000_8034, Size::Word, 2 << 8),
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "CLOCKS".into(),
-                fault: PeripheralFault::Unmodelled { what }
-            }))
-        );
-        chip.write(ARMED, Size::Word, 1).unwrap();
-        assert_eq!(chip.write(TICK, Size::Word, 1 << 9 | 6), Ok(()));
+        chip.write(INTE, Size::Word, 1).unwrap();
+        chip.write(ALARM0, Size::Word, 20).unwrap();
+        chip.write(TICK, Size::Word, 6).unwrap();
+        run(&mut chip, 100);
+        assert_eq!(chip.read(INTR, Size::Word), Ok(0));
+        chip.write(TICK, Size::Word, 1 << 9 | 6).unwrap();
+        run(&mut chip, 25);
+        // Before a read of a register, which has the timer look at the time.
+        assert!(chip.cpu.scs.is_pending(IRQ0));
+        assert_eq!(chip.read(INTR, Size::Word), Ok(1));
     }
 
     /// Pausing the timer is a fault, and the registers that only read cannot be

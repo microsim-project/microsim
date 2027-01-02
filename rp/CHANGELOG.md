@@ -255,6 +255,8 @@ What changes for users of `microsim-rp`.
 - RP2350: models the power-on reset and the brown-out detector, which hold the
   chip in reset while DVDD is too low, and the settings of the core voltage
   regulator. Another output voltage is a fault.
+- The clocks can change while an alarm of the timer is armed, which then comes by
+  the new ones. That was a fault.
 
 ## 0.2.0
 

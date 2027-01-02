@@ -311,7 +311,8 @@ impl To {
     }
 }
 
-/// What a peripheral of the [`Gated`] hears as its gate opens. It looks again
+/// What a peripheral of the [`Gated`] hears as its gate opens, and a timer as
+/// its tick changes. It looks again
 /// at what it waits for.
 pub(crate) const CLOCK_RUNS: Signal = Signal { number: 1, data: [0; 2] };
 

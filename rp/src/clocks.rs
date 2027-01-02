@@ -793,11 +793,9 @@ impl Tree {
         let shared = cx.shared::<Shared>();
         let old = shared.clocks.settled();
         self = self.settled();
-        let waits = shared.timers.iter().filter(|timer| timer.needs_clocks(&self));
-        let armed = waits.fold(0, |armed, timer| armed | 1_u32 << timer.generator);
         let at_work = AtWork::of(shared);
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
-        let mut tick_changes = 0;
+        let mut tick_changes = 0_u32;
         for which in 0..TICKERS {
             if old.ticking(which, now) != self.ticking(which, now) {
                 let ticker = &mut self.tickers[which];
@@ -825,13 +823,6 @@ impl Tree {
         self.gates.check(&at_work).map_err(Refused::Unmodelled)?;
         self.pins_check(shared, now).map_err(Refused::Unmodelled)?;
         self.limits_check(hz, now).map_err(Refused::Unmodelled)?;
-        // The timer's wait for its next alarm is for a cycle of the
-        // system clock, worked out from both.
-        if armed & tick_changes != 0 || armed != 0 && sys_changes {
-            return Err(Refused::Unmodelled(
-                "a change of the system clock or the tick while an alarm of the timer is armed",
-            ));
-        }
         if at_work.uarts != 0 && self.peri_hz(now).is_some_and(|peri| uart::too_fast(peri, hz)) {
             return Err(Refused::Unmodelled(uart::TOO_FAST));
         }
@@ -861,6 +852,12 @@ impl Tree {
             None if stands_still.is_some() => cx.clock_switch(cx.cycle, hz, starts),
             None if sys_changes => cx.frequency_set(cx.cycle, hz),
             None => {}
+        }
+        // A timer's wait for its next alarm is worked out from its tick.
+        for timer in cx.shared::<Shared>().timers.clone() {
+            if tick_changes >> timer.generator & 1 != 0 {
+                cx.peripheral_signal(timer.base, gates::CLOCK_RUNS);
+            }
         }
         for to in PERI {
             self.peri_run(to, &old, now, cx);

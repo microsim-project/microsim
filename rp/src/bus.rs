@@ -764,7 +764,7 @@ mod tests {
                 clocks: Tree::new(&variant::RP2040, start),
                 crystal: (crystal, crate::pad::input_add(sim, input, &pins.xin_thresholds)),
                 voltage_select: crate::voltage_select::Settings::new(sim, Some(debug)),
-                timers: crate::timer::RP2040.counters(),
+                timers: crate::timer::RP2040.counters(crate::rp2040::device()),
                 run: nets[0],
             };
             let mut shared = Shared::rp2040(sim, (nets, gpios), &pins, outputs, common);

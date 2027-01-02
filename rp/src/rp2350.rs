@@ -616,7 +616,7 @@ impl Config {
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
             crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
             voltage_select: voltage_select::Settings::new(sim, None),
-            timers: timer::RP2350.counters(),
+            timers: timer::RP2350.counters(chip),
             run,
         };
         reset::add(sim, &mut builder, run, &characteristics, detector.holds);

@@ -951,7 +951,7 @@ impl Describe for Config {
         let xin = pad::input_add(sim, input, &characteristics.xin_thresholds);
         let voltage_select = voltage_select::Settings::new(sim, Some(debug));
         let crystal = (crystal, xin);
-        let timers = timer::RP2040.counters();
+        let timers = timer::RP2040.counters(chip);
         let resets = &resets::RP2040;
         let common = Common { resets, clocks, crystal, voltage_select, timers, run };
         let pads = (nets, gpios);

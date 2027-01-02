@@ -204,20 +204,33 @@ fn a_timer_counts_the_cycles_of_clk_sys() {
     assert_eq!(read(&mut mcu, TIMER0 + TIMERAWL), time);
 }
 
-/// The model's limit: an alarm's wait is worked out from the tick and `clk_sys`
-/// as they are when it is armed. Another timer's tick does not matter, nor do
-/// the clocks to one that counts cycles.
+/// Table 1343: "the alarm fires when TIMER_ALARM0 == TIMELR", however the
+/// clocks change until then. The Pico SDK always leaves an alarm armed once it
+/// has slept.
 #[test]
-fn a_change_of_an_armed_alarms_clock_is_not_modelled() {
-    let mut mcu = chip();
-    write(&mut mcu, TIMER0 + ALARM0, 1000);
-    write(&mut mcu, TICKS + 0xC, 0);
-    let what = "a change of the system clock or the tick while an alarm of the timer is armed";
-    assert_eq!(unmodelled(mcu.write(TICKS, Word, 0)), ("TICKS".into(), what));
-    assert_eq!(unmodelled(mcu.write(CLK_REF_DIV, Word, 2 << 16)), ("CLOCKS".into(), what));
-    write(&mut mcu, TIMER0 + SOURCE, 1);
-    write(&mut mcu, TICKS, 0);
-    write(&mut mcu, CLK_REF_DIV, 2 << 16);
+fn an_armed_alarm_follows_the_clocks() {
+    // Ticks of 2 cycles and then of 24, where a generator stands still for a
+    // change, and clk_ref divided by 2.
+    let ticks: &[_] =
+        &[(TICKS, 0), (TICKS + 4, 2), (TICKS, 1), (TICKS, 0), (TICKS + 4, 24), (TICKS, 1)];
+    for changes in [ticks, &[(CLK_REF_DIV, 2 << 16), (CLK_REF_DIV, 1 << 16)]] {
+        let mut mcu = chip();
+        write(&mut mcu, TIMER0 + ALARM0, 100);
+        for &(register, value) in changes {
+            run(&mut mcu, 10);
+            write(&mut mcu, register, value);
+        }
+        loop {
+            let fired = read(&mut mcu, TIMER0 + INTR);
+            let time = read(&mut mcu, TIMER0 + TIMERAWL);
+            assert_eq!(fired != 0, time >= 100, "{time}");
+            if fired != 0 {
+                break;
+            }
+            let next = mcu.now() + Time::from_ns(500);
+            mcu.advance_to(next).unwrap();
+        }
+    }
 }
 
 /// Table 1352: "Set locked bit to disable write access to timer. Once set,
