@@ -196,6 +196,8 @@ fn refs_00_takes_the_voltage_of_aref_as_the_reference() {
 fn the_reserved_bits_of_admux_and_adcsrb_read_as_zero() {
     for device in devices() {
         let mut mcu = chip(on(device), RUN, 0, 0, 0);
+        // ACME with MUX3, DS80000855C section 2.4.1.
+        mcu.sim.allow(FindingKind::Erratum);
         for (register, expected) in [(ADMUX, 0b1110_1111), (ADCSRB, 0b0100_0111)] {
             mcu.write(register.into(), Size::Byte, 0xFF).unwrap();
             assert_eq!(mcu.read(register.into(), Size::Byte), Ok(expected), "{register:#x}");

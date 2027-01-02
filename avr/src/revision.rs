@@ -5,8 +5,42 @@
 //! It leaves out those with an erratum that is not modelled, such as the
 //! ATtiny45's of revision E and older, whose EEPROM may read wrong at a low
 //! voltage (doc2586Q section 27.2.2).
+//!
+//! The revisions of the ATmega328P differ in their [`Errata`] alone.
 
 use microsim_desc::Chip;
+
+/// The errata that revisions of a chip have and its models know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Errata {
+    /// "The 32 kHz oscillator does not work as a system clock and if it used as
+    /// an asynchronous timer, it is inaccurate": DS80000855C section 2.2.1.
+    pub watch_crystal: bool,
+    /// "When running the device as a TWI slave with a system clock above 2 MHz,
+    /// the data setup time for the first bit after ACK may, in some cases, be
+    /// too short": section 2.3.1.
+    pub twi_setup: bool,
+    /// "If the ACME [...] bit in ADCSRB is set while MUX3 in ADMUX is '1'
+    /// [...], all MUXs are turned off until the ACME bit is cleared": section
+    /// 2.4.1.
+    pub multiplexer: bool,
+}
+
+impl Errata {
+    /// Those of the chip named `chip` in its revision `name`. DS80000855C
+    /// chapter 1 has them by revision.
+    pub fn of(chip: &str, name: &str) -> Errata {
+        match (chip, name) {
+            ("ATmega328P", "A" | "B") => {
+                Errata { watch_crystal: true, twi_setup: false, multiplexer: true }
+            }
+            ("ATmega328P", "D") => {
+                Errata { watch_crystal: false, twi_setup: true, multiplexer: true }
+            }
+            _ => Errata::default(),
+        }
+    }
+}
 
 /// What ends the symbols of the parameters of the standard power-on reset, in a
 /// chip whose newest revision has the enhanced one.

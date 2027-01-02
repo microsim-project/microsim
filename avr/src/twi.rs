@@ -46,6 +46,11 @@
 //! After 0x88, 0x98, 0xA0, 0xC0 and 0xC8, clearing TWINT leaves the TWI not
 //! addressed, and with TWSTA it sends a START once the bus is free.
 //!
+//! In the silicon revisions with the erratum of DS80000855C section 2.3.1, the
+//! first bit of a byte may change too shortly before SCL rises without "a delay
+//! between setting TWDR and TWCR", which the model takes to be 1 µs. Less is a
+//! finding, and the byte goes out as it should.
+//!
 //! # Interrupts
 //!
 //! TWINT requests the TWI interrupt while TWIE is set, from the cycle after
@@ -133,9 +138,9 @@
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
-use microsim_core::{Finding, PeripheralFault};
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
 use crate::{Shared, power, sleep};
@@ -212,6 +217,14 @@ pub mod status {
     pub const ST_LAST_DATA: u8 = 0xC8;
     pub const NONE: u8 = 0xF8;
 }
+
+/// How long a slave transmitter with the erratum of DS80000855C section 2.3.1
+/// has to wait between the writes of TWDR and TWCR.
+///
+/// The document asks for "a delay", and has the TWI work without one at up to 2
+/// MHz. Two writes are at least two cycles apart, which is 1 µs there.
+// TODO: measure on a revision D how long the delay has to be.
+const SETUP: Time = Time::from_us(1);
 
 /// What the TWI reports itself as, in findings.
 const BY: &str = "the TWI";
@@ -324,6 +337,10 @@ pub struct Regs {
     stopped_at: Option<u64>,
     /// TWHS, on a chip with TWHSR.
     twhs: Option<bool>,
+    /// Whether it has the erratum of [`SETUP`].
+    short_setup: bool,
+    /// When TWDR was last written, since TWINT was last set.
+    loaded: Option<Time>,
 }
 
 pub type Twi = Async<Regs>;
@@ -331,13 +348,15 @@ pub type Twi = Async<Regs>;
 /// The TWI with its registers where `layout` has them, requesting `vector`,
 /// on `wires`. Whether another interrupt that wakes the chip aborts the
 /// receiving of an address is `wake_aborts`. Without, that faults. With
-/// `high_speed` it has TWHSR.
+/// `high_speed` it has TWHSR. With `short_setup` the first bit that a slave
+/// transmitter sends may come too late for SCL: see [`SETUP`].
 pub fn placed(
     wires: Wires,
     layout: Layout,
     vector: u32,
     wake_aborts: bool,
     high_speed: bool,
+    short_setup: bool,
 ) -> Twi {
     let regs = Regs {
         wires,
@@ -364,6 +383,8 @@ pub fn placed(
         woke: false,
         stopped_at: None,
         twhs: high_speed.then_some(false),
+        short_setup,
+        loaded: None,
     };
     Async::new(regs, behaviour)
 }
@@ -973,6 +994,7 @@ impl Regs {
 
     fn raise(&mut self, status: u8, cycle: u64) {
         self.twint = true;
+        self.loaded = None;
         self.status = status;
         self.raised_at = cycle;
     }
@@ -1112,6 +1134,7 @@ impl Regs {
             return Ok(());
         }
         if self.twint && value & TWINT != 0 {
+            self.setup_check(cx);
             self.pending = if self.status >= status::SR_SLA_ACK {
                 self.slave_action(value)?
             } else {
@@ -1135,12 +1158,25 @@ impl Regs {
         Ok(())
     }
 
-    fn twdr_write(&mut self, value: u8) {
+    /// Report a slave transmitter's byte that TWDR has had for less than
+    /// [`SETUP`] as TWINT is cleared, in a chip with the erratum.
+    fn setup_check(&self, cx: &mut BusCx) {
+        let sends = matches!(self.status, status::ST_SLA_ACK | status::ST_DATA_ACK);
+        let is_late = self.loaded.is_some_and(|loaded| cx.time() < loaded + SETUP);
+        if self.short_setup && sends && is_late {
+            let (kind, time) = (FindingKind::Erratum, cx.time());
+            let by = "the TWI as slave transmitter, with TWCR written within 1 µs of TWDR";
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
+    }
+
+    fn twdr_write(&mut self, value: u8, cx: &BusCx) {
         // Section 22.9.2: TWWC "is set when attempting to write to the TWI
         // Data Register – TWDR when TWINT is low. This flag is cleared by
         // writing the TWDR Register when TWINT is high."
         if self.twint {
             self.twdr = value;
+            self.loaded = Some(cx.time());
             (self.foreign, self.woke) = (false, false);
             self.twwc = false;
         } else {
@@ -1206,7 +1242,7 @@ impl MemoryMapped for Regs {
             // The status bits are read-only, and bit 2 reads as 0.
             TWSR => self.twps = value & TWPS,
             TWAR => self.twar = value,
-            TWDR => self.twdr_write(value),
+            TWDR => self.twdr_write(value, cx),
             TWCR => self.twcr_write(value, cx)?,
             // Bit 0 reads as 0.
             TWAMR => self.twamr = value & !1,

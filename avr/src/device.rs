@@ -29,7 +29,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::ram_interface::{self, RAMAR, RAMDR};
-use crate::revision::chip_as;
+use crate::revision::{Errata, chip_as};
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
@@ -111,6 +111,8 @@ pub struct Device {
     pub part: String,
     /// The silicon revision, such as `"C"`, if the description lists any.
     pub(crate) revision: Option<String>,
+    /// The errata of that revision.
+    pub(crate) errata: Errata,
     /// The part as each older revision that the description lists.
     pub(crate) older: Vec<Device>,
     /// The supply pins of the part's package.
@@ -692,16 +694,15 @@ impl Device {
         let Some((newest, older)) = chip.revisions.split_last() else {
             return Device::plan(chip, part);
         };
-        let as_revision = |name: &str| Device::plan(&chip_as(chip, name), part);
-        let mut device = as_revision(&newest.name)?;
-        device.revision = Some(newest.name.clone());
-        for revision in older {
-            let revision = &revision.name;
-            device
-                .older
-                .push(Device { revision: Some(revision.clone()), ..as_revision(revision)? });
-        }
-        Ok(device)
+        let as_revision = |name: &str| {
+            let mut device = Device::plan(&chip_as(chip, name), part)?;
+            device.revision = Some(name.to_owned());
+            device.errata = Errata::of(&chip.name, name);
+            Ok(device)
+        };
+        let older = older.iter().map(|revision| as_revision(&revision.name));
+        let older = older.collect::<Result<_, Error>>()?;
+        Ok(Device { older, ..as_revision(&newest.name)? })
     }
 
     fn plan(chip: &Chip, part: &str) -> Result<Device, Error> {
@@ -3152,6 +3153,7 @@ impl<'a> Planner<'a> {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
             revision: None,
+            errata: Errata::default(),
             older: Vec::new(),
             supplies: self.chip.supply_pins_of(self.part),
             flash_words: self.flash_words,

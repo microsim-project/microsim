@@ -482,6 +482,14 @@ pub(crate) fn clock_source(
                 return Err(format!("{} is reserved", setting(device, "ULPOSCSEL", ulposcsel)));
             }
         },
+        Source::LowFrequencyCrystal if device.errata.watch_crystal => {
+            return Err(format!(
+                "{} selects the low-frequency crystal oscillator, which does not work as system \
+                 clock in silicon revision {}",
+                setting(device, "CKSEL", cksel),
+                device.revision.as_deref().unwrap_or_default()
+            ));
+        }
         source @ (Source::LowFrequencyCrystal
         | Source::LowFrequencyCrystalBySut
         | Source::FullSwingCrystal

@@ -23,7 +23,8 @@
 //! chip from them, and stops in power-down and standby mode, after which its
 //! registers are lost. Not modelled, and a fault when used: PSRASY and TSM
 //! with the asynchronous timer, and a clock on TOSC1 that changes while the
-//! timer counts it.
+//! timer counts it. In a silicon revision whose oscillator is inaccurate, a
+//! crystal is a finding, and counts as it is.
 //!
 //! Timer/Counter0 of the ATtiny87 and 167 is that timer with one compare unit,
 //! without a mode that has OCR0A as TOP but CTC (DS40002167A chapter 10). TOSC1
@@ -40,12 +41,12 @@
 
 use std::iter;
 
-use microsim_core::PeripheralFault;
 use microsim_core::chip::oscillator::{self, crystal_circuit, external_clock};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Square};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
@@ -101,6 +102,8 @@ pub struct Oscillator {
     /// The net that is high while a source of the chip's clock has TOSC1, on a
     /// chip where that is XTAL1.
     pub clocked: Option<NetId>,
+    /// Whether a crystal's count is inaccurate, DS80000855C section 2.2.1.
+    pub inaccurate: bool,
 }
 
 /// What a timer has for asynchronous operation.
@@ -854,6 +857,13 @@ impl Timer8 {
                     });
                 }
             };
+            if oscillator.inaccurate {
+                let (kind, time) = (FindingKind::Erratum, cx.time());
+                let by = "the Timer/Counter's crystal oscillator, which is inaccurate in this \
+                          silicon revision (ASSR ASn)";
+                let net = Some(oscillator.nets.input);
+                cx.report(Finding { kind, net, time, by, component: () });
+            }
             let start_up = circuit.crystal.start_up.unwrap_or(Time::ZERO);
             Square::new(circuit.crystal.frequency, cx.time() + start_up)
         };

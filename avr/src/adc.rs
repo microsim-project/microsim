@@ -392,6 +392,9 @@ const GROUND: u8 = 0b01_1111;
 /// The channels of the ATmega48 family's MUX3:0 that are not pins (DS40002061B
 /// table 24-4).
 const MUX3_0: u8 = 0x0F;
+
+/// The highest bit of MUX3:0.
+const MUX3: u8 = 1 << 3;
 const TEMPERATURE_48: u8 = 0b1000;
 const BANDGAP_48: u8 = 0b1110;
 const GROUND_48: u8 = 0b1111;
@@ -1153,13 +1156,17 @@ pub struct Regs {
     adsc_from: u64,
     /// How often ADEN has been cleared, which ends a conversion.
     disabled: u64,
+    /// Whether ACME with MUX3 turns the multiplexer off, and whether it has.
+    multiplexer_fails: bool,
+    multiplexer_off: bool,
 }
 
 pub type Adc = Async<Regs>;
 
 /// The ADC of `kind` with its registers and the comparator's where a device has
 /// them, its interrupt at `vector` and the comparators' at `comparators`,
-/// converting and comparing `wires` against `references`.
+/// converting and comparing `wires` against `references`. With
+/// `multiplexer_fails` it has the erratum of `Regs::multiplexer_follow`.
 pub fn placed(
     kind: Kind,
     layout: Layout,
@@ -1167,6 +1174,7 @@ pub fn placed(
     (comparator, second): (u32, Option<u32>),
     wires: Wires,
     references: References,
+    multiplexer_fails: bool,
 ) -> Adc {
     let compared = comparator::Wires { crossing: wires.crossing, gnd: wires.rails.gnd };
     let (aci, capture, output) = (wires.aci, wires.capture, wires.output);
@@ -1223,6 +1231,8 @@ pub fn placed(
         adsc_from: 0,
         didr,
         disabled: 0,
+        multiplexer_fails,
+        multiplexer_off: false,
     };
     Async::new(regs, behaviour)
 }
@@ -1788,6 +1798,24 @@ impl Regs {
         // Doc8495H table 16-1, note 1.
         self.refs_changed |= self.kind == Kind::Attiny441 && self.admux != channel;
         self.refs_follow(before, cx);
+        self.multiplexer_follow(cx);
+    }
+
+    /// Turn the multiplexer off or on again, in a chip with the erratum of
+    /// DS80000855C section 2.4.1: "If the ACME [...] bit in ADCSRB is set while
+    /// MUX3 in ADMUX is '1' [...], all MUXs are turned off until the ACME bit
+    /// is cleared." It does not say whether setting MUX3 after ACME does so
+    /// too. The model takes it to.
+    // TODO: measure on hardware whether it does.
+    fn multiplexer_follow(&mut self, cx: &mut BusCx) {
+        let was_off = self.multiplexer_off;
+        let fails = self.multiplexer_fails && self.acme();
+        self.multiplexer_off = fails && (was_off || self.admux & MUX3 != 0);
+        if self.multiplexer_off && !was_off {
+            let (kind, time) = (FindingKind::Erratum, cx.time());
+            let by = "the analog multiplexer, which ACME with MUX3 set turns off (ADCSRB, ADMUX)";
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
     }
 
     fn admuxb_write(&mut self, value: u8, cx: &mut BusCx) {
@@ -2149,6 +2177,9 @@ impl Regs {
     /// Sample the input of a conversion and convert it, to a code if the
     /// voltage is known.
     fn sample(&self, latched: Latched, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
+        if self.multiplexer_off {
+            return Ok(None);
+        }
         let references = &self.references;
         let reference = match latched.reference {
             Reference::Aref => match self.aref(cx) {
@@ -2325,6 +2356,7 @@ impl Regs {
     fn adcsrb_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (before, refs) = ((self.adate, self.selection()), self.refs());
         self.adcsrb = value & self.kind.adcsrb();
+        self.multiplexer_follow(cx);
         self.refs_follow(refs, cx);
         self.reselect(before, cx)
     }
@@ -2493,6 +2525,9 @@ impl Regs {
 
     /// The negative input of the comparator that the ADC's multiplexer selects.
     fn multiplexed(&self) -> Negative {
+        if self.multiplexer_off {
+            return Negative::Unknown;
+        }
         let mux5 = self.adcsrb & self.kind.mux5() != 0;
         let pin = usize::from(self.admux & 0b111);
         let pin = match self.kind {

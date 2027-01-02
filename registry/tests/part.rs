@@ -813,8 +813,8 @@ fn a_part_is_of_a_revision_that_its_description_lists() {
         "cannot choose the revision of the STM32G071RBT: the STM32G071 has no revision Q, only B, Y, X"
     );
     assert_eq!(
-        error("ATmega328P-PU"),
-        "cannot choose the revision of the ATmega328P-PU: its description lists no silicon \
+        error("ATmega168P-20PU"),
+        "cannot choose the revision of the ATmega168P-20PU: its description lists no silicon \
          revisions"
     );
 }

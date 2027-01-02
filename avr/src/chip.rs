@@ -3447,6 +3447,7 @@ fn model_add(
                         crystal,
                         external,
                         clocked,
+                        inaccurate: device.errata.watch_crystal,
                     })
                 }
             };
@@ -3524,7 +3525,9 @@ fn model_add(
         }
         Model::Twi { layout, vector, wake_aborts, high_speed, .. } => {
             let Some(TwiWires::Twi(wires)) = wiring.twi else { panic!("the TWI is wired") };
-            let twi = twi::placed(wires, layout.clone(), *vector, *wake_aborts, *high_speed);
+            let short_setup = device.errata.twi_setup;
+            let (layout, vector) = (layout.clone(), *vector);
+            let twi = twi::placed(wires, layout, vector, *wake_aborts, *high_speed, short_setup);
             peripherals.push(name, twi)
         }
         Model::TwiSlave { layout, vector, has_twhnm, .. } => {
@@ -3647,7 +3650,15 @@ fn model_add(
         Model::Adc { layout, vector, kind, comparator, second, .. } => {
             let (wires, references) = wiring.adc.clone().expect("the ADC is wired");
             let vectors = (*comparator, *second);
-            let adc = adc::placed(*kind, layout.clone(), *vector, vectors, wires, references);
+            let adc = adc::placed(
+                *kind,
+                layout.clone(),
+                *vector,
+                vectors,
+                wires,
+                references,
+                device.errata.multiplexer,
+            );
             peripherals.push(name, adc)
         }
         Model::Exint { layout, vectors, int, pcint, synchronous, bits, .. } => {

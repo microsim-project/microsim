@@ -2,19 +2,19 @@
 //! on the bus at 100 kHz, which puts pull-ups on it.
 
 use microsim_asm::avr_asm;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Task, Time};
+use microsim_core::{FindingKind, PeripheralFault};
 use microsim_proto::i2c::testing::Controller;
 
 use super::super::{TWAR, TWCR, TWDR, TWEA, TWEN, TWIE, TWINT, TWSR, TWSTA, TWSTO, status};
 use super::{bus, cycle, times, twi_fault};
-use crate::atmega168p;
 use crate::atmega328p::{Standalone, Stop};
 use crate::exint::{EIMSK, PCICR, PCMSK1};
 use crate::system::SMCR;
 use crate::testing::{build, build_for, crystal_for, elf_load};
+use crate::{atmega168p, atmega328p};
 
 /// TWAR with the slave's address, 0x42.
 const OWN: u8 = 0x42 << 1;
@@ -69,11 +69,15 @@ const SLAVE: &[u8] = avr_asm!(
     "
 );
 
+/// For r21, so that TWCR is written 1 µs after TWDR at 16 MHz, as the erratum
+/// of DS80000855C section 2.3.1 asks for.
+const DELAY: u8 = 5;
+
 /// A slave at TWAR `twar` with TWAMR `twamr`, answering each TWINT with
 /// `answer`, and sending `replies` in turn.
 fn slave(twar: u8, twamr: u8, answer: u8, replies: &[u8]) -> Standalone {
     let mut mcu = elf_load(SLAVE);
-    mcu.cpu.r[20..=25].copy_from_slice(&[answer, 0, answer, TWEA | TWEN, twar, twamr]);
+    mcu.cpu.r[20..=25].copy_from_slice(&[answer, DELAY, answer, TWEA | TWEN, twar, twamr]);
     for (addr, &byte) in (0x200..).zip(replies) {
         mcu.write(addr, Size::Byte, u32::from(byte)).unwrap();
     }
@@ -210,6 +214,52 @@ fn a_slave_transmitter_sends_bytes_with_the_status_codes_of_table_22_5() {
     });
     assert_eq!(finish(&mut mcu, &master), (true, [0x96, 0x3C]));
     assert_eq!(log(&mut mcu), [0xA8, OWN | 1, 0xB8, 0x96, 0xC0, 0x3C]);
+}
+
+/// What `revision` of an ATmega328P at 16 MHz finds as a slave transmitter that
+/// writes TWCR `cycles` after TWDR, for a master that reads a byte.
+fn found_as_transmitter(revision: &str, cycles: usize) -> Vec<FindingKind> {
+    let mut board = crystal_for(atmega328p::device(), 16_000_000);
+    board.config = board.config.revision(revision).unwrap();
+    let mut mcu = build_for(board, |a| {
+        a.ldi(16, OWN).ldi(17, TWEA | TWEN).ldi(18, 0x96).ldi(19, ANSWER);
+        a.sts(TWAR, 16).sts(TWCR, 17);
+        let wait = a.here();
+        // SBRS r20, 7, which is TWINT.
+        a.lds(20, TWCR).word(0xFF47).rjmp(wait);
+        a.sts(TWDR, 18);
+        // STS takes two cycles.
+        for _ in 2..cycles {
+            a.nop();
+        }
+        a.sts(TWCR, 19);
+        let spin = a.here();
+        a.nop().rjmp(spin);
+    });
+    mcu.sim.allow(FindingKind::Erratum);
+    let master = master(&mut mcu, |c| async move {
+        c.start().await;
+        c.send(OWN | 1).await;
+        c.receive(false).await
+    });
+    assert_eq!(mcu.run(1_000_000), Ok(Stop::Requested));
+    assert_eq!(mcu.sim.result_take(&master), Some(0x96), "the byte goes out");
+    mcu.sim.findings().iter().map(|finding| finding.kind).collect()
+}
+
+/// DS80000855C section 2.3.1, of revision D alone: "When running the device as
+/// a TWI slave with a system clock above 2 MHz, the data setup time for the
+/// first bit after ACK may, in some cases, be too short." The workaround is "a
+/// delay between setting TWDR and TWCR", without its length. Two STS at 2 MHz
+/// are 1 µs apart, which the model takes for enough.
+#[test]
+fn twcr_written_soon_after_twdr_is_a_finding_as_slave_transmitter() {
+    assert_eq!(found_as_transmitter("D", 2), [FindingKind::Erratum]);
+    assert_eq!(found_as_transmitter("D", 15), [FindingKind::Erratum]);
+    assert_eq!(found_as_transmitter("D", 16), []);
+    for revision in ["A", "B"] {
+        assert_eq!(found_as_transmitter(revision, 2), [], "{revision}");
+    }
 }
 
 /// With TWEA cleared, the slave transmitter's byte is its last: the master
@@ -532,8 +582,8 @@ const START_UP: u64 = 16 * 1024;
 /// A slave at [`OWN`] that goes to sleep with `smcr` in SMCR and `twcr` in
 /// TWCR, and does not go to sleep again. Its handler logs TWSR from 0x0100
 /// on, reads TWDR into r19 for the statuses for which `reads` says so, 0x80
-/// or all, loads TWDR with r21 if `loads`, and answers with TWIE besides
-/// [`ANSWER`].
+/// or all, loads TWDR with r21 and waits if `loads`, and answers with TWIE
+/// besides [`ANSWER`].
 fn sleeping_slave(smcr: u8, twcr: u8, reads_all: bool, loads: bool) -> Standalone {
     const HANDLER: u16 = 64;
     let mut mcu = build(|a| {
@@ -550,7 +600,9 @@ fn sleeping_slave(smcr: u8, twcr: u8, reads_all: bool, loads: bool) -> Standalon
         }
         a.lds(19, TWDR);
         if loads {
-            a.sts(TWDR, 21);
+            a.sts(TWDR, 21).ldi(17, DELAY);
+            let delay = a.here();
+            a.subi(17, 1).brne(delay);
         }
         a.ldi(16, ANSWER | TWIE).sts(TWCR, 16).reti();
         while a.here() < main {

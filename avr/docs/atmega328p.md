@@ -42,6 +42,18 @@ of what the datasheet rules out or leaves open.
 - **Fuses**: CKOUT, the clock output on CLKO, and DWEN, debugWIRE, have to be
   unprogrammed.
 
+It is built as its newest silicon revision, D, and with `.revision("A")` or
+`.revision("B")` as an older one. Its errata are findings:
+
+- **Watch crystal**, in A and B: CKSEL cannot select the low-frequency crystal
+  oscillator, which does not work there. As the clock of Timer/Counter2 it is
+  inaccurate. The model counts it as it is.
+- **TWI**, in D: a slave transmitter that writes TWCR within 1 µs of TWDR may
+  have SDA change too late. The errata sheet asks for a delay without its length,
+  and 1 µs is what the model takes from it.
+- **ACME**, in all: set while MUX3 is, it turns the analog multiplexer off until
+  ACME is cleared. Conversions and comparisons have no defined result then.
+
 OSCCAL and the calibration byte in the signature row have what a test gives with
 `Config::calibration` of `microsim::avr::atmega328p`. Without that, reading
 either and writing OSCCAL are faults.

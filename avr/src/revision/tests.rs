@@ -1,4 +1,7 @@
-//! The silicon revisions of the ATtiny25, ATtiny45 and ATtiny85, from doc2586Q.
+//! The silicon revisions of the ATtiny25, ATtiny45 and ATtiny85, from doc2586Q,
+//! and of the ATmega328P, from DS80000855C.
+
+mod atmega328p;
 
 use microsim_core::FindingKind;
 use microsim_core::param::Param;
@@ -8,7 +11,7 @@ use microsim_core::sim::Time;
 use crate::chip::{Config, Stop};
 use crate::device::Device;
 use crate::testing::build_for;
-use crate::{atmega328p, attiny25, attiny45, attiny85};
+use crate::{atmega168p, attiny25, attiny45, attiny85};
 
 type Revision = (&'static str, bool, bool);
 type Chip = (fn() -> &'static Device, &'static [Revision]);
@@ -101,6 +104,6 @@ fn a_revision_that_is_not_listed_is_refused() {
     assert!(std::ptr::eq(newest.device, attiny85::device()));
     let error = config.revision("A").unwrap_err();
     assert!(matches!(error, SetupError::Unknown { .. }), "{error}");
-    let error = Config::new(atmega328p::device()).revision("A").unwrap_err();
+    let error = Config::new(atmega168p::device()).revision("A").unwrap_err();
     assert!(error.to_string().contains("lists no silicon revisions"), "{error}");
 }

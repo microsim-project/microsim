@@ -179,6 +179,11 @@ What changes for users of `microsim-avr`.
 - The ATmega328P starts 19 cycles of its clock source after a reset, plus the
   time that SUT selects, as its errata sheet DS80000855C corrects the datasheet.
   It was 14, and 4 with the low-frequency crystal oscillator.
+- The ATmega328P can be built as its silicon revisions A, B and D, with
+  `Config::revision`, and is a D otherwise. The errata of DS80000855C are a
+  `FindingKind::Erratum`: ACME set while MUX3 is, in all of them, TWCR written
+  within 1 µs of TWDR by a slave transmitter in D, and Timer/Counter2 on a watch
+  crystal in A and B, which do not run from one as system clock.
 
 ## 0.2.0
 

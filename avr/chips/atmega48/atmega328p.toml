@@ -8,6 +8,13 @@ documents = ["DS40002061", "DS80000855", "DS40002198"]
 # Section 14.3.2: PC6 is the reset pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]
 
+# DS80000855C chapter 1: the silicon revisions, by their letters' places in the
+# alphabet, as firmware cannot read them. Revision C was never released.
+[revisions]
+A = 1
+B = 2
+D = 4
+
 # DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, which
 # DS40002061B chapter 37 gives this chip.
 # Table 28-10: the signature bytes. Table 27-13: the boot loader section's
