@@ -2,8 +2,9 @@
 
 Firmware that uses something that is not modelled stops the run with a fault
 that names it. The documentation of each crate has the detail. Some chips and
-parts have a page of their own, with their pins, their parameters and what is not
-modelled: the [ATmega328P](../avr/docs/atmega328p.md), the
+parts have a page of their own, with their pins, their parameters and what is
+not modelled: the [ATmega328P](../avr/docs/atmega328p.md), the chips of the
+tinyAVR 2-series, such as the [ATtiny1624](../avr/docs/attiny1624.md), the
 [STM32C031](../stm32/docs/stm32c031.md) and the
 [74HC595](../parts/docs/74hc595.md).
 
@@ -37,7 +38,7 @@ known.
 | [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
 | [ATtiny202][attiny202], [ATtiny204][attiny204], [ATtiny402][attiny402], [ATtiny404][attiny404], [ATtiny406][attiny406], [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
-| [ATtiny424][attiny424], [ATtiny426][attiny426], [ATtiny427][attiny427], [ATtiny824][attiny824], [ATtiny826][attiny826], [ATtiny827][attiny827], [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627], [ATtiny3224][attiny3224], [ATtiny3226][attiny3226], [ATtiny3227][attiny3227] | the temperature sensor, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error |
+| [ATtiny424][attiny424], [ATtiny426][attiny426], [ATtiny427][attiny427], [ATtiny824][attiny824], [ATtiny826][attiny826], [ATtiny827][attiny827], [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627], [ATtiny3224][attiny3224], [ATtiny3226][attiny3226], [ATtiny3227][attiny3227] | the temperature sensor, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error, and some functions of other peripherals: see [the ATtiny1624's page](../avr/docs/attiny1624.md) |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
