@@ -662,7 +662,6 @@ fn a_brown_out_resets_the_chip() {
 fn a_chip_whose_fuses_cannot_run_is_not_built() {
     for (fuse, value, why) in [
         ("WDTCFG", 0x0C, "reserved"),
-        ("CRCSRC", 0, "check of the flash"),
         ("FREQSEL", 0, "reserved"),
         ("RSTPINCFG", 3, "reserved"),
         ("LVL", 1, "reserved"),

@@ -26,7 +26,8 @@ The chips with 32 KB have errata that the smaller ones lack:
 - Without LOWLAT, a conversion of the ADC with its amplifier starts before the
   amplifier is ready. So does one right after LOWLAT is set, if the ADC was
   configured before. Both are findings.
-- CRCSCAN with a part of the flash does not work, and is a fault.
+- CRCSCAN with a part of the flash does not work, and is a fault. A chip whose
+  fuse CRCSRC asks for that is not built.
 - ST or STD to an address below 64 or to SLPCTRL.CTRLA is lost right after a
   store to another of these. That is a finding.
 

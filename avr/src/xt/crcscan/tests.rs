@@ -2,10 +2,17 @@
 //! Section numbers are DS40002204A's.
 
 use microsim_asm::avr_asm;
+use microsim_core::chip::BuildError;
+use microsim_core::finding::FindingKind;
+use microsim_core::param::Param;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::Level;
+use microsim_core::sim::{Stop, Time};
 use microsim_loader::Segment;
 
 use super::checksum;
-use crate::xt::chip::Config;
+use crate::attiny1614;
+use crate::xt::chip::{Config, Standalone};
 use crate::xt::testing::{Bench, assert_fault, config, config_of_32_kb};
 
 const CTRLA: u32 = 0x120;
@@ -219,4 +226,139 @@ fn with_the_erratum_only_the_whole_flash_is_scanned() {
     }
     let fault = bench(1, 2).fault();
     assert!(fault.to_string().contains("erratum"), "{fault}");
+}
+
+// ---- before the program starts ----
+
+/// Reads the registers, and sets PB0.
+const STARTED: &[u8] = avr_asm!(
+    mcu = "attiny1614",
+    "sbi VPORTB_DIR, 0
+    sbi VPORTB_OUT, 0
+    lds r18, 0x120
+    lds r21, 0x122
+    rjmp .-2"
+);
+
+/// The chip of `config` with [`STARTED`] and the checksum of the flash before
+/// each of `ends` there.
+fn started(config: Config, ends: &[u32]) -> Bench {
+    let mut mcu = Bench::with(config, STARTED);
+    for &end in ends {
+        let data = checksum(mcu.mem.flash_start(end / 2 - 1).unwrap()).to_be_bytes().to_vec();
+        mcu.load(&[Segment { addr: end - 2, data }]).unwrap();
+    }
+    mcu
+}
+
+/// Sections 27.3.1 and 27.5.2: after a check that succeeds the program runs,
+/// with ENABLE and OK set and the section in SRC, whose values are not those of
+/// CRCSRC.
+///
+/// The value of MODE is that of Microchip's simulator. Section 27.5.2 has it
+/// "non-zero".
+#[test]
+fn a_program_starts_after_a_good_check_of_the_section_that_crcsrc_selects() {
+    let config = || config().fuse("BOOTEND", 1).fuse("APPEND", 4);
+    for (crcsrc, source, end) in [(0, 0, 0x4000), (1, 2, 0x100), (2, 1, 0x400)] {
+        let mut mcu = started(config().fuse("CRCSRC", crcsrc), &[end]);
+        mcu.halt();
+        assert_eq!((mcu.r(18), mcu.r(21)), (ENABLE, OK), "CRCSRC {crcsrc}");
+        assert_eq!(mcu.level("PB0"), Level::High);
+        mcu.sim.allow(FindingKind::UndefinedRegister);
+        assert_eq!(mcu.get(CTRLB), 2 << 4 | source, "CRCSRC {crcsrc}");
+    }
+}
+
+/// Section 27.3.1: if the check fails, "the CPU will hang executing no code",
+/// with ENABLE set and OK clear. That is a finding.
+#[test]
+fn no_program_starts_after_a_check_that_fails() {
+    let config = || config().fuse("BOOTEND", 1).fuse("APPEND", 4);
+    for (crcsrc, written) in [(0, 0x400), (1, 0x400), (2, 0x100)] {
+        let mut mcu = started(config().fuse("CRCSRC", crcsrc), &[written]);
+        mcu.sim.allow(FindingKind::Assertion);
+        mcu.halt();
+        assert_eq!((mcu.cpu.cpu.pc, mcu.level("PB0")), (0, Level::Floating), "CRCSRC {crcsrc}");
+        assert_eq!((mcu.get(CTRLA), mcu.get(STATUS)), (ENABLE, 0), "CRCSRC {crcsrc}");
+        let kinds: Vec<_> = mcu.sim.findings().iter().map(|finding| finding.kind).collect();
+        assert_eq!(kinds, [FindingKind::Assertion], "CRCSRC {crcsrc}");
+    }
+    let mut mcu = started(config().fuse("CRCSRC", 0), &[]);
+    let fault = mcu.run(1_000).unwrap_err().to_string();
+    assert!(fault.contains("CRCSRC"), "{fault}");
+}
+
+/// Section 12.3.2.2: the time in reset "will also increase if the Cyclic
+/// Redundancy Check Memory Scan (CRCSCAN) is configured to run at start-up".
+/// Section 27.3.2: by three cycles for each word, which at 20 MHz / 6 are
+/// 900 ns.
+#[test]
+fn the_check_has_the_reset_last_longer() {
+    let start = |crcsrc| {
+        let config = Config::new(attiny1614::device()).params(Param::Typical);
+        let config = config.fuse("SUT", 0).fuse("BOOTEND", 4).fuse("CRCSRC", crcsrc);
+        let mut mcu = started(config, &[0x400, 0x4000]);
+        mcu.halt();
+        mcu.changed("PB0")
+    };
+    let without = start(3);
+    for (crcsrc, words) in [(0, 0x2000), (1, 0x200)] {
+        let longer = start(crcsrc) - without;
+        let expected = Time::from_ns(900 * words);
+        assert!(longer.as_ps().abs_diff(expected.as_ps()) <= 300_000, "{longer:?}, {expected:?}");
+    }
+}
+
+/// Section 12.3.2.2 has the check in every reset.
+#[test]
+fn every_reset_checks_the_flash_again() {
+    let mut mcu = started(config().fuse("CRCSRC", 0), &[0x4000]);
+    mcu.halt();
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!(mcu.level("PB0"), Level::High);
+    mcu.load(&[Segment { addr: 0x2000, data: vec![0] }]).unwrap();
+    mcu.sim.allow(FindingKind::Assertion);
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    assert_eq!((mcu.level("PB0"), mcu.get(STATUS)), (Level::Floating, 0));
+}
+
+/// Section 27.5.2: "To ensure proper operation of the CRC under code execution,
+/// write the MODE bit to 0x0 again." Section 27.5.1: RESET clears it too.
+#[test]
+fn mode_has_to_be_cleared_before_a_scan_by_the_program() {
+    let bench = || {
+        let mut mcu = started(config().fuse("CRCSRC", 0), &[0x4000]);
+        mcu.halt();
+        mcu
+    };
+    let fault = bench().put(CTRLA, ENABLE).unwrap_err();
+    assert_fault(&fault, "CRCSCAN", "MODE");
+    let fault = bench().read(CTRLB, Size::Byte).unwrap_err();
+    assert!(fault.to_string().contains("MODE"), "{fault}");
+    for write in [(CTRLB, 0), (CTRLA, RESET)] {
+        let mut mcu = bench();
+        mcu.set(&[write]);
+        assert_eq!(mcu.get(CTRLB), 0);
+        mcu.put(CTRLA, ENABLE).unwrap();
+        assert_eq!(mcu.get(STATUS), OK | BUSY);
+    }
+}
+
+/// DS40002342C section 2.5.1, which "Running CRC scan on the entire Flash
+/// works" ends.
+#[test]
+fn with_the_erratum_a_chip_that_checks_a_part_of_the_flash_is_not_built() {
+    let config = |crcsrc| config_of_32_kb().fuse("CRCSRC", crcsrc);
+    for (crcsrc, bootend, is_built) in [(1, 0, true), (0, 1, true), (1, 1, false)] {
+        match Standalone::new(config(crcsrc).fuse("BOOTEND", bootend)) {
+            Ok(_) => assert!(is_built, "{crcsrc}, {bootend}"),
+            Err(BuildError::Config { why, .. }) => {
+                assert!(!is_built && why.contains("erratum"), "{why}");
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
 }

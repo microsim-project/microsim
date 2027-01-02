@@ -48,7 +48,9 @@
 //!
 //! The chip starts from the 16/20 MHz oscillator divided by 6 (table 10-1). It
 //! stays in reset for tWAKEUP and the time that the fuse SUT adds, from when
-//! VDD is above VPOR, after every reset (table 36-6 and section 6.10.4.6).
+//! VDD is above VPOR, after every reset (table 36-6 and section 6.10.4.6). With
+//! the fuse CRCSRC it stays there for the check of the flash too, and runs no
+//! code if that fails (sections 12.3.2.2 and 27.3.1).
 
 use std::collections::BTreeMap;
 
@@ -100,6 +102,10 @@ const BY: &str = "the AVRxt core";
 /// What [`Erratum::LostWrite`] has met.
 const LOST: &str = "ST or STD to an address below 64 or to SLPCTRL.CTRLA, right after a store to \
                     another, which is lost,";
+
+/// What checks the flash before the program starts.
+const CHECK: &str = "the check of the flash before the program starts, which the fuse CRCSRC asks \
+                     for and after whose failure the CPU runs no code,";
 
 /// The serial number of a chip whose test chooses none, the same in every chip.
 ///
@@ -439,6 +445,19 @@ enum Sleep {
     Resuming(u64),
 }
 
+/// Where the chip stands with the check of the flash before the program starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    /// A reset is over, and the core has not got to it.
+    Due,
+    /// It has failed, which is still to be reported.
+    Failed,
+    /// It has failed, so that the core runs no code.
+    Halted,
+    /// There is none, or it was a success.
+    Over,
+}
+
 /// The registers that CCP protects.
 #[derive(Clone, Debug)]
 struct Protected {
@@ -470,8 +489,11 @@ pub struct Processor {
     wdt: PeripheralId,
     nvmctrl: PeripheralId,
     crcscan: PeripheralId,
-    /// CRCSCAN may have been asked for a scan.
+    /// CRCSCAN may have been asked for a scan, or `check` is not over.
     scans: bool,
+    check: Check,
+    /// How many bytes of flash the check reads, if there is one.
+    checks: Option<u32>,
     /// The boot section gets locked once the program leaves it.
     boot_locks: bool,
     /// CPUINT as it was when the core became idle.
@@ -575,9 +597,37 @@ impl Processor {
         Ok(Some(self.idle(1, chip)))
     }
 
+    /// Go on with the check of the flash before the program starts, whose time
+    /// the reset has taken. None once the program may run.
+    fn check_on(&mut self, mem: &Memory, chip: &Chip) -> Option<CoreStep> {
+        match self.check {
+            Check::Due => {
+                self.check = Check::Over;
+                let bytes = self.checks?;
+                let words = mem.flash_start(bytes / 2).expect("a reset clears BOOTLOCK");
+                let is_ok = crcscan::checksum(words) == 0;
+                if !is_ok {
+                    self.check = Check::Failed;
+                }
+                Some(self.tell(Request::Signal(self.crcscan, crcscan::checked(is_ok))))
+            }
+            Check::Failed => {
+                self.check = Check::Halted;
+                Some(self.tell(Request::Report(FindingKind::Assertion, CHECK)))
+            }
+            Check::Halted => Some(self.idle(1, chip)),
+            Check::Over => None,
+        }
+    }
+
     /// Begin the scan of flash that CRCSCAN has been asked for, once it is
     /// time.
     fn scan(&mut self, mem: &Memory, chip: &Chip) -> Result<Option<CoreStep>, ComponentFault> {
+        if self.check != Check::Over
+            && let Some(step) = self.check_on(mem, chip)
+        {
+            return Ok(Some(step));
+        }
         let begins = chip.io.peripherals.typed::<Crcscan>(self.crcscan).regs(crcscan::Regs::begins);
         let Some((at, bytes)) = begins else {
             self.scans = false;
@@ -1253,7 +1303,9 @@ impl Core for Processor {
             wdt,
             nvmctrl,
             crcscan,
-            scans: false,
+            scans: start.check.is_some(),
+            check: Check::Due,
+            checks: start.check,
             boot_locks: false,
             application: start.application,
             vector_words: device.vector_words,
@@ -1278,7 +1330,8 @@ impl Core for Processor {
 
     fn reset(&mut self, mem: &mut Memory) {
         mem.reset();
-        (self.boot_locks, self.scans) = (false, false);
+        (self.check, self.scans) = (Check::Due, self.checks.is_some());
+        self.boot_locks = false;
         (self.waiting, self.sleep, self.entering) = (None, None, None);
         self.cpu.reset();
     }
@@ -1398,6 +1451,8 @@ struct Start {
     rate: Rate,
     /// Where the application section starts, in words.
     application: u32,
+    /// How many bytes of flash are checked before the program starts, if any.
+    check: Option<u32>,
 }
 
 /// The peripherals of the chip that `config` describes, with its pins on the
@@ -1441,8 +1496,9 @@ fn peripherals(
                 clkctrl::new(*base, values.osc20m, values.osculp32k, device.has_crystal()),
             ),
             "cpuint" => peripherals.push(name, Cpuint::new(*base)),
-            "crcscan" => peripherals
-                .push(name, crcscan::new(*base, device, selected.sections, bonded.errata)),
+            "crcscan" => {
+                peripherals.push(name, crcscan::new(*base, device, &selected, bonded.errata))
+            }
             "gpio" => peripherals.push(name, Storage::gpior(*base)),
             "nvmctrl" => {
                 let irq = peripheral.interrupt("EE")?;
@@ -1484,11 +1540,30 @@ fn peripherals(
 
     let pin = selected.reset.and_then(|pad| pins.get(pad));
     let pin = pin.map(|&net| input(sim, net, &device.reset_thresholds));
-    let start_up = values.wake_up + selected.start_up;
+    let rate = clkctrl::reset_rate(values.osc20m.rate);
+    let check = check_time(device, config.errata()?, selected.check, rate)?;
+    let start_up = values.wake_up + selected.start_up + check;
     let logic = new_reset(pin, start_up, !skip_start_up, detector, &values, sim);
     peripherals.push("RESET", logic);
-    let rate = clkctrl::reset_rate(values.osc20m.rate);
-    Ok((peripherals, map, Start { rate, application: selected.application }))
+    let check = selected.check.map(|check| check.bytes);
+    Ok((peripherals, map, Start { rate, application: selected.application, check }))
+}
+
+/// For how much longer `check` has a `device` of `errata`, whose clock has
+/// `rate` then, stay in reset. Or why it cannot make it.
+fn check_time(
+    device: &Description,
+    errata: Errata,
+    check: Option<crcscan::AtStart>,
+    rate: Rate,
+) -> Result<Time, String> {
+    let Some(check) = check else { return Ok(Time::ZERO) };
+    if check.bytes != device.memories.flash.size.into() && errata.has(Erratum::CrcscanPart) {
+        return Err(
+            "a check of a part of the flash does not work by an erratum (CRCSRC)".to_owned()
+        );
+    }
+    Ok(Time::from_ps(check.cycles() * 1_000_000_000_000 / rate.hz))
 }
 
 /// Have the stores to the non-volatile memories go to the peripheral `id`,

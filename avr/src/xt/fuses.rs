@@ -13,7 +13,7 @@ use microsim_loader::LoadError;
 use super::description::Description;
 use super::nvmctrl::Sections;
 use super::port::Role;
-use super::{bod, wdt};
+use super::{bod, crcscan, wdt};
 
 /// The bytes in a block of flash, in which BOOTEND counts. Section 6.10.4.8.
 const BLOCK: u32 = 256;
@@ -91,6 +91,8 @@ pub struct Selected<'a> {
     pub application: u32,
     /// Where the sections of flash end.
     pub sections: Sections,
+    /// The check of the flash before the program starts.
+    pub check: Option<crcscan::AtStart>,
 }
 
 impl<'a> Selected<'a> {
@@ -102,14 +104,10 @@ impl<'a> Selected<'a> {
                 .ok_or_else(|| format!("its description needs a fuse {name}"))?;
             Ok::<u8, String>((u32::from(bytes[index]) & field.mask()).wrapping_shr(field.bit) as u8)
         };
-        let unmodelled = |what: &str| Err(format!("{what} is not modelled yet"));
         let reserved = |name: &str, value: u8| Err(format!("{name} = {value} is reserved"));
         let watchdog = value("WDTCFG")?;
         if wdt::is_reserved(watchdog) {
             return reserved("WDTCFG", watchdog);
-        }
-        if value("CRCSRC")? != 3 {
-            return unmodelled("a check of the flash before the program starts (CRCSRC)");
         }
         // DS80000886C section 2.2.1, which every chip has.
         if value("OSCLOCK")? != 0 {
@@ -145,6 +143,13 @@ impl<'a> Selected<'a> {
         let sampfreq = value("SAMPFREQ")? << 4;
         let flash = device.memories.flash.size.into();
         let sections = sections(flash, value("BOOTEND")?, value("APPEND")?)?;
+        // The values of SRC in CRCSCAN.CTRLB are others: section 27.5.2.
+        let check = match value("CRCSRC")? {
+            0 => Some((0, flash)),
+            1 => Some((2, sections.boot)),
+            2 => Some((1, sections.code)),
+            _ => None,
+        };
         Ok(Selected {
             mhz,
             start_up: Time::from_ms(start_up),
@@ -156,6 +161,7 @@ impl<'a> Selected<'a> {
             detector: bod::Settings { sampfreq, ..detector },
             application: if sections.boot < flash { sections.boot / 2 } else { 0 },
             sections,
+            check: check.map(|(source, bytes)| crcscan::AtStart { source, bytes }),
         })
     }
 }

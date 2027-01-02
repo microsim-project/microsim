@@ -60,9 +60,11 @@ of the 2-series.
 - **Signature row**: what production measured, such as the calibration of the
   temperature sensor.
 
-The chip is not built with fuses that ask for the check of the flash before the
-program starts, CRCSRC, for the brown-out detector in sampled mode or in sleep
-alone, or for OSCLOCK.
+The chip is not built with fuses that ask for the brown-out detector in sampled
+mode or in sleep alone, or for OSCLOCK.
+
+With the fuse CRCSRC, a flash without its checksum keeps the program from
+starting, which is a finding.
 
 These do not show in the run, and are no fault:
 
