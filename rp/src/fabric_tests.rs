@@ -39,6 +39,13 @@ const BRANCH: &[u16] = &[0xE000, 0xBF00];
 /// `mov r3, lr`, `bl` to the next instruction and `mov lr, r3`.
 const CALL: &[u16] = &[0x4673, 0xF000, 0xF800, 0x469E];
 
+/// `adr r3`, `adds r3, #1`, `nop` and `blx r3` to the next instruction.
+const CALL_REGISTER: &[u16] = &[0xA301, 0x3301, 0xBF00, 0x4798];
+/// `adr r3`, `adds r3, #1`, `push {r3}` and `pop {pc}` to the next instruction.
+const RETURN: &[u16] = &[0xA301, 0x3301, 0xB408, 0xBD00];
+/// The same with the `pop` in the first half of its word, which it leaves.
+const RETURN_EVEN: &[u16] = &[0xA302, 0x3301, 0xBF00, 0xB408, 0xBD00, 0xBF00];
+
 /// What one core does: 16 times `body` in each of its turns.
 #[derive(Clone, Copy)]
 struct Loop {
@@ -149,6 +156,24 @@ fn a_core_alone_is_not_held_up() {
         let (took, counted) = run(&mut chip);
         let loads = if body == LOAD { 1024 } else { 0 };
         assert_eq!((took, counted), (cycles, [0, loads, 0, fetches + 3]));
+    }
+}
+
+/// A core fetches nothing past a BLX in the second half of its word, or a POP
+/// into PC in either half.
+///
+/// On an RP2040 B1 the loops took as many cycles, and 26 accesses to the bank
+/// of the code were from around the loop: 2205, 2202 and 3226 in all.
+#[test]
+fn a_core_fetches_nothing_past_a_branch_in_its_word() {
+    for (body, cycles, fetches) in
+        [(CALL_REGISTER, 5314, 2176), (RETURN, 8386, 2176), (RETURN_EVEN, 9410, 3200)]
+    {
+        let mut chip = chip(&[measured(body, BANKS[0])]);
+        counters_select(&mut chip, [SRAM0, SRAM4]);
+        let (took, [.., counted]) = run(&mut chip);
+        assert_eq!(took, cycles);
+        assert_eq!(counted, fetches + 3);
     }
 }
 

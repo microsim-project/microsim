@@ -22,8 +22,9 @@
 //! next one can start. It makes the core's fetches by itself, as a Cortex-M0+
 //! does on an RP2040 B1: a word as soon as no more than one halfword is left
 //! that no instruction has started with, once the core's own bus is free,
-//! unless that halfword is a B or a BX, or the instruction a BL. The fetch at a
-//! branch's target starts two cycles before the instruction there.
+//! unless that halfword is a B, BX, BLX or POP into PC, or the instruction a BL
+//! or such a POP. The fetch at a branch's target starts two cycles before the
+//! instruction there.
 //!
 //! A core that waits for long, such as for a flash chip, is not on the crossbar
 //! until it carries on.
@@ -40,6 +41,8 @@ pub const MASTERS: usize = 4;
 pub const DMA_READ: usize = 2;
 /// The master that is a DMA controller's write port.
 pub const DMA_WRITE: usize = 3;
+/// The order in which the masters get their turns at a port.
+const TURNS: [usize; MASTERS] = [DMA_WRITE, DMA_READ, 0, 1];
 /// The most ports that a crossbar has.
 pub const PORTS: usize = 16;
 
@@ -182,12 +185,11 @@ impl When {
 ///
 /// A port that several masters ask for goes to one of high priority first. Of
 /// those alike, it goes to the next after the one it served last, in the order
-/// DMA write, DMA read, core 1, core 0. A port with wait states chooses as soon
+/// DMA write, DMA read, core 0, core 1. A port with wait states chooses as soon
 /// as somebody asks while it is busy, and keeps to that, as AHB-Lite has an
 /// address stay until the access before it is over.
 ///
-/// That is how an RP2040 B1 does it. Where core 1 is in the order has not been
-/// measured.
+/// That is how an RP2040 B1 does it.
 #[derive(Debug)]
 pub struct Crossbar {
     ports: Ports,
@@ -330,9 +332,9 @@ impl Crossbar {
         self.notes[core].set(Note { cycles, halves, target, news, ..note });
     }
 
-    /// The instruction after the one that `core` notes is a B or a BX
-    /// in the same word, which the core has fetched already. It fetches nothing
-    /// after it then.
+    /// The instruction after the one that `core` notes is a B, BX, BLX or POP
+    /// into PC in the same word, which the core has fetched already. It fetches
+    /// nothing after it then.
     pub fn note_branch_next(&self, core: usize) {
         let note = self.notes[core].get();
         self.notes[core].set(Note { before_branch: true, ..note });
@@ -481,8 +483,8 @@ impl Crossbar {
                 port.asking & 1 << master != 0
                     && self.master[master].asked.is_some_and(|asked| asked.at <= now)
             };
-            // Downwards from the one before the last.
-            let order = (1..=MASTERS).map(|step| (port.last + MASTERS - step) % MASTERS);
+            let last = TURNS.iter().position(|&master| master == port.last).unwrap_or(0);
+            let order = (1..=MASTERS).map(|step| TURNS[(last + step) % MASTERS]);
             let mut asking = order.filter(asks);
             let first = asking.next()?;
             let high = |master: &usize| self.high[*master];
@@ -546,9 +548,12 @@ impl Crossbar {
             self.ask_for(core, target & !3, false, now);
             return;
         }
-        // Nor does a BL that is in one word, in the first of its three cycles.
-        let calls = note.target.is_some() && note.halves == 2 && note.at & 2 == 0;
-        if pipeline.have <= 1 && !(started && (note.before_branch || calls)) {
+        // Nor does a BL that is in one word, in the first of its three cycles,
+        // or a POP, which has read what it branches to.
+        let calls = note.halves == 2 && note.at & 2 == 0;
+        let pops = note.runs[0].is_some_and(|run| !run.write);
+        let leaves = note.target.is_some() && (calls || pops);
+        if pipeline.have <= 1 && !(started && (note.before_branch || leaves)) {
             pipeline.fetch = Some(Fetch { halves: 2 });
             let word = pipeline.word;
             pipeline.word = word.wrapping_add(4);
@@ -706,6 +711,27 @@ mod tests {
         assert_eq!((read, write), (vec![2, 4, 6], vec![1, 3, 5]));
         // Each waited for a cycle but the first.
         assert_eq!(crossbar.counted(2), (6, 5));
+    }
+
+    /// All four masters that ask at once get their turns in the order DMA
+    /// write, DMA read, core 0, core 1.
+    ///
+    /// As on an RP2040 B1, where all of them wrote to or read from a PIO.
+    #[test]
+    fn the_masters_have_their_order() {
+        let mut crossbar = Crossbar::new(PORTS);
+        crossbar.dma_busy_set(true);
+        // Core 1 was served last.
+        crossbar.ask_for(1, DATA, false, 0);
+        crossbar.advance(1);
+        for master in 0..MASTERS {
+            crossbar.ask_for(master, DATA, false, 1);
+        }
+        let served = (1..5).map(|cycle| {
+            crossbar.advance(cycle + 1);
+            crossbar.port[2].last
+        });
+        assert_eq!(served.collect::<Vec<_>>(), [DMA_WRITE, DMA_READ, 0, 1]);
     }
 
     /// A master of high priority goes before others, for as long as it asks.

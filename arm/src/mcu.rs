@@ -817,8 +817,8 @@ fn note_end<C: Cortex>(core: &C, chip: &Chip, mem: &Memory, cycles: Cycles) {
         let (halves, target) = core.went_on();
         crossbar.note_end(chip.core_number(), cycles, halves, target);
         let (next, ..) = core.place();
-        // B and BX.
-        let branches = |op: u32| op >> 11 == 0x1C || op >> 7 == 0x8E;
+        // B, BX and BLX, and POP into PC.
+        let branches = |op: u32| op >> 11 == 0x1C || op >> 8 == 0x47 || op >> 8 == 0xBD;
         if crossbar.follows()
             && target.is_none()
             && next & 2 != 0

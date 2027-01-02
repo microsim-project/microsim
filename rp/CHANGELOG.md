@@ -84,8 +84,6 @@ What changes for users of `microsim-rp`.
 - Models the resus circuit of both chips, which has the chip run from `clk_ref`
   if the PLL of its system clock stops, and its interrupt. It was a fault. The
   chip stands still for as long as an RP2040 B1 does.
-- RP2040: the two cores do not slow each other down at the memories, as they do
-  on the chip when both access the same bank.
 - RP2040: models the clock gates and the SLEEP state, which the Pico SDK's
   `low_power_sleep_until_irq` and its like use: a core can go to deep sleep, and
   WAKE_EN0 to SLEEP_EN1 say which peripherals have their clocks while the chip
