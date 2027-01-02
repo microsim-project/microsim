@@ -150,8 +150,8 @@ floating-inputs = ["U1.QSPI_SD0", "U1.QSPI_SD1", "U1.QSPI_SD2", "U1.QSPI_SD3"]
 # - U2, the regulator, with L1, D1 and R2. The pins VSYS and 3V3_EN are left out
 #   with them.
 # - Q1, through which GPIO29 measures VSYS, with R5, R6 and C3. GPIO29 is open.
-# - J1, the USB connector, with R12 and R13, as the RP2040's USB controller is
-#   not modelled.
+# - J1, the USB connector, with R12 and R13. A USB host goes on U1.USB_DP and
+#   U1.USB_DM.
 # - D2, the LED on GPIO25, with R3.
 # - SW1, the button BOOTSEL.
 # - C1, C2, C4 to C15 and C18, the decoupling capacitors. The supplies are ideal,

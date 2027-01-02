@@ -3,7 +3,7 @@
 # Needs Rust with the thumbv6m-none-eabi target, arm-none-eabi-g++ with newlib,
 # Raspberry Pi's riscv32-pico-elf-gcc from the releases of pico-sdk-tools, CMake,
 # make and Python, all of which `nix develop .#rpi-firmware` has. Also needs the
-# network, for the crates that Cargo.lock names.
+# network, for the crates that Cargo.lock names and the sources of PicoRVD.
 set -eu
 cd "$(dirname "$0")"
 
@@ -69,3 +69,20 @@ for program in serial sensors cores blocks; do
     cp "$build2350-arm-s/$program.elf" "pico2-$program-arm.elf"
 done
 cp "$build2350-arm-s/double.elf" pico2-double-arm.elf
+
+# The debugger PicoRVD for a CH32V003, unchanged, by aappleby under the MIT
+# licence in LICENSE-picorvd.txt: https://github.com/aappleby/picorvd. It builds
+# in the folder `bin` of its sources, where it looks for a header that it makes.
+commit=4310ade17a3930dc43ce5cc59b38acc85db11e19
+source=../../../target/tmp/picorvd-$commit
+if [ ! -f "$source/CMakeLists.txt" ]; then
+    mkdir -p "$source"
+    curl -sSfL -o "$source.tar.gz" "https://github.com/aappleby/picorvd/archive/$commit.tar.gz"
+    tar xzf "$source.tar.gz" -C "$source" --strip-components=1 --no-same-owner
+fi
+PICO_SDK_PATH="$sdk" cmake -S "$source" -B "$source/bin" -DCMAKE_BUILD_TYPE=Release \
+    -DPICO_BOARD=pico -DPICO_NO_PICOTOOL=1 -DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-debug
+cmake --build "$source/bin" --parallel
+cp "$source/bin/picorvd.elf" picorvd.elf
+chmod a-x picorvd.elf
+cp "$source/LICENSE" LICENSE-picorvd.txt

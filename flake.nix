@@ -290,6 +290,8 @@
               pkgs.gcc-arm-embedded
               rpi-riscv-toolchain
               pkgs.cmake
+              # For the sources of PicoRVD.
+              pkgs.curl
               pkgs.gnumake
               pkgs.python3
             ];

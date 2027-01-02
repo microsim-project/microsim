@@ -6,6 +6,7 @@ mod board_file;
 mod esp32_c3_super_mini;
 mod galactic_unicorn;
 mod nucleo_g071rb;
+mod picorvd;
 mod raspberry_pi_pico;
 mod raspberry_pi_pico_w;
 mod td4;

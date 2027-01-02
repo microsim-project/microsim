@@ -32,6 +32,7 @@ microsim-devices.workspace = true
 microsim-proto.workspace = true
 microsim-registry = { workspace = true, features = [
   "avr",
+  "ch32",
   "esp",
   "nrf",
   "rp",
