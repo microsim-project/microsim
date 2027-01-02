@@ -52,8 +52,8 @@ of the 2-series.
   controls the direction in the dual-slope modes.
 - **TCBs**: SYNCUPD in the modes that an event starts, the noise canceller with
   ASYNC, and a clock from TCA0 while that counts events.
-- **CCL**: OSC20M or OSCULP32K as the clock of a LUT, FEEDBACK without the
-  sequential logic, and SPI0's MISO as an input.
+- **CCL**: OSC20M or OSCULP32K as the clock of a LUT, and FEEDBACK without the
+  sequential logic.
 - **CPUINT**: round robin scheduling with the compact vector table.
 - **NVMCTRL**: the command CHER, and a reset while flash or the EEPROM is
   written.
