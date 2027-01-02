@@ -2964,6 +2964,13 @@ fn a_core_has_nothing_of_its_own_to_do_unless_it_says() {
 }
 
 #[test]
+#[should_panic(expected = "a core count a clock that it cannot")]
+fn a_core_counts_no_clock_but_its_own_unless_it_says() {
+    let clock = Clock::new(1_000_000);
+    Bare.count_set(DomainCount::new(clock.clone(), clock));
+}
+
+#[test]
 fn a_core_keeps_nothing_through_an_outage_unless_it_says() {
     let mut ram = Ram::default();
     Bare.power_on(&mut ram);

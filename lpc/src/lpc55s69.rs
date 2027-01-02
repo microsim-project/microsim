@@ -47,6 +47,9 @@
 //! too fast for the flash's access time, for the voltage of the DC-DC converter
 //! or for the silicon revision is a finding.
 //!
+//! SysTick of each CPU counts the CPU's clock or the one that SYSTICKCLKSELn of
+//! SYSCON selects. Enabling it while that is stopped is a finding.
+//!
 //! The PMC powers the oscillators and the PLLs up, sets the voltage of the
 //! DC-DC converter and has the cause of the last reset.
 //!
@@ -141,7 +144,7 @@ use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
 use crate::boot::{self, Boot};
 use crate::bus::{self, Block, Bus, Modelled, Names, Unmodelled};
-use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
+use crate::clocks::{self, Fros, Function, PERIPHERALS, Tree};
 use crate::comparator::{self, Comparator};
 use crate::crc::{self, Crc};
 use crate::ctimer::{self, Ctimer};
@@ -519,34 +522,7 @@ impl Config {
         let pads = Pads::new(sim, chip, lines, &pads, (rails, &thresholds), &drivers);
         let mut pads = pads.map_err(refused)?;
         pads.inverted_switches = silicon.inverted_switches;
-        builder.shared_with(move |chip| {
-            // They are off after reset, and get their frequency as they start.
-            let function_clocks = functions.map(|id| {
-                let domain = chip.oscillator_add(clocks::FRO_1M_HZ, false);
-                chip.place(id, domain);
-                domain
-            });
-            Shared {
-                gates: Gates::BOOTED,
-                clocks: tree,
-                function_clocks,
-                always_on_edges: [None; clocks::ALWAYS_ON.len()],
-                doubled: [false; INTERFACES],
-                pads,
-                aux_bias: anactrl::AUX_BIAS_RESET,
-                ports: usbhost::Ports::RESET,
-                comparator: comparator::Registers::RESET,
-                pin_inputs: inputmux::RESET,
-                captures: inputmux::CAPTURES_RESET,
-                dma_inputs: inputmux::DMA_RESET,
-                software_reset: false,
-                security,
-                keys: Default::default(),
-                prince: prince::Registers::BOOTED,
-                activation_code: None,
-                max_hz: silicon.max_hz,
-            }
-        });
+        shared_add(&mut builder, silicon, tree, functions, (pads, security));
         builder.unmapped("BOOT", self.boot().map_err(refused)?);
         Ok(builder)
     }
@@ -671,7 +647,7 @@ impl Config {
         builder: &mut Builder<v8m::Config>,
         silicon: Silicon,
         wiring: &Internal,
-    ) -> Result<[PeripheralId; FUNCTIONS], String> {
+    ) -> Result<[PeripheralId; PERIPHERALS], String> {
         let chip = self.device;
         let mut functions = Vec::new();
         for group in groups(&chip.peripherals)? {
@@ -746,7 +722,7 @@ impl Config {
             }?;
         }
         functions.sort_by_key(|(function, _)| function.index());
-        if !functions.iter().map(|&(function, _)| function).eq(Function::all()) {
+        if !functions.iter().map(|&(function, _)| function).eq(Function::all().take(PERIPHERALS)) {
             return Err("it does not have each peripheral with a function clock once".into());
         }
         let ids: Vec<_> = functions.into_iter().map(|(_, id)| id).collect();
@@ -1055,6 +1031,51 @@ impl Config {
         }
         Ok(id)
     }
+}
+
+/// Add what the peripherals share, with the clocks as `tree` has them and the
+/// `functions` that have a clock of their own.
+fn shared_add(
+    builder: &mut Builder<v8m::Config>,
+    silicon: Silicon,
+    tree: Tree,
+    functions: [PeripheralId; PERIPHERALS],
+    (pads, security): (Pads, Security),
+) {
+    let max_hz = silicon.max_hz;
+    builder.shared_with(move |chip| {
+        // They are off after reset, and get their frequency as they start.
+        let function_clocks = Function::all().map(|function| {
+            let domain = chip.oscillator_add(clocks::FRO_1M_HZ, false);
+            match function {
+                Function::Systick(cpu) => chip.core_count(cpu, domain),
+                _ => chip.place(functions[function.index()], domain),
+            }
+            domain
+        });
+        let function_clocks: Vec<_> = function_clocks.collect();
+        let function_clocks = function_clocks.try_into().expect("there are as many");
+        Shared {
+            gates: Gates::BOOTED,
+            clocks: tree,
+            function_clocks,
+            always_on_edges: [None; clocks::ALWAYS_ON.len()],
+            doubled: [false; INTERFACES],
+            pads,
+            aux_bias: anactrl::AUX_BIAS_RESET,
+            ports: usbhost::Ports::RESET,
+            comparator: comparator::Registers::RESET,
+            pin_inputs: inputmux::RESET,
+            captures: inputmux::CAPTURES_RESET,
+            dma_inputs: inputmux::DMA_RESET,
+            software_reset: false,
+            security,
+            keys: Default::default(),
+            prince: prince::Registers::BOOTED,
+            activation_code: None,
+            max_hz,
+        }
+    });
 }
 
 /// How CPU1 is configured next to CPU0, which is as `first`: without the MPU,

@@ -16,11 +16,13 @@
 
 use std::convert::Infallible;
 use std::ops::RangeInclusive;
+#[cfg(feature = "armv8m")]
+use std::sync::Arc;
 
 use microsim_core::chip::crossbar::Run;
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
-    BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
+    BuildError, Core, DomainCount, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
 };
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::peripheral::{PeripheralId, Rights};
@@ -421,6 +423,11 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn systick_stop(&mut self);
     /// Start SysTick's clocks again at the current cycle.
     fn systick_start(&mut self);
+    /// Have SysTick's reference clock be `count`, for a core whose SysTick can
+    /// have one that is not a fraction of the core's clock.
+    fn reference_set(&mut self, _count: DomainCount) {
+        panic!("SysTick of this core has no reference clock of its own");
+    }
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles>;
     fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
     where
@@ -654,6 +661,10 @@ impl Cortex for v8m::Cpu {
 
     fn systick_start(&mut self) {
         self.scs.systick_start(v8m::Cpu::now(self));
+    }
+
+    fn reference_set(&mut self, count: DomainCount) {
+        self.scs.reference_set(Arc::new(count));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -1052,6 +1063,11 @@ impl Core for v8m::Cpu {
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
         resume(self, answer, mem, chip)
+    }
+
+    /// SysTick's reference clock.
+    fn count_set(&mut self, count: DomainCount) {
+        Cortex::reference_set(self, count);
     }
 
     /// The RXEV input, which brings events from outside the core, as from

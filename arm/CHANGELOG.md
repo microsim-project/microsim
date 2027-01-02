@@ -122,6 +122,9 @@ What changes for users of `microsim-arm`.
   a `wait_states::WaitStates` says, and `bare::Memory::wait_states` does so on
   the bare machine. The core then models its fetches, which run ahead of the
   instructions.
+- SysTick of an ARMv8-M core counts a clock domain that the chip gives it with
+  `Chip::core_count` as its reference clock. Enabling it while that is stopped is
+  a finding.
 
 ## 0.2.0
 

@@ -12,7 +12,10 @@
 //! section D1.1): debug but for DEMCR.TRCENA, and most of the identification
 //! registers. So do the NVIC registers past the interrupts the chip has.
 
-use microsim_core::ComponentFault;
+use std::sync::Arc;
+
+use microsim_core::chip::DomainCount;
+use microsim_core::{ComponentFault, FindingKind};
 
 use super::Config;
 use super::coprocessor::Present;
@@ -24,6 +27,7 @@ use crate::faults::{self, BFSR, BUSFAULTENA, Fault, Faults, SFARVALID, Violation
 use crate::nvic::exception::*;
 use crate::nvic::{self as nvic_state, MAX_IRQS, Nvic, Set, StateBit, reg as nvic};
 use crate::systick::SysTick;
+use crate::systick::reg::SYST_CSR;
 use crate::v8m::priority::Target;
 
 /// Where the System Control Space starts and ends.
@@ -307,6 +311,8 @@ pub struct Requests {
     pub event: bool,
     /// AIRCR.SYSRESETREQ was written.
     pub reset: bool,
+    /// What the write shows that is probably a mistake.
+    pub finding: Option<(FindingKind, &'static str)>,
 }
 
 /// The registers of which each Security state has its own, and those bits of
@@ -393,6 +399,9 @@ pub struct Scs {
     pub(super) both: Option<Box<Both>>,
     /// The coprocessors that the chip adds.
     coprocessors: Present,
+    /// SysTick's reference clock, if it is not a fraction of the core's. Each
+    /// state's timer has the same.
+    pub(super) reference: Option<Arc<DomainCount>>,
 }
 
 impl Scs {
@@ -427,6 +436,7 @@ impl Scs {
             secure: both.is_some(),
             both,
             coprocessors: present,
+            reference: None,
         }
     }
 
@@ -779,6 +789,12 @@ impl Scs {
         self.systicks().for_each(|systick| systick.start(cycle));
     }
 
+    /// Have the reference clock of the timers be `count`.
+    pub(crate) fn reference_set(&mut self, count: Arc<DomainCount>) {
+        self.systicks().for_each(|systick| systick.reference_set(count.clone()));
+        self.reference = Some(count);
+    }
+
     /// The timer of each state.
     fn systicks(&mut self) -> impl Iterator<Item = &mut SysTick> {
         let other = self.both.iter_mut().map(|both| &mut both.other.systick);
@@ -919,14 +935,10 @@ impl Scs {
         pc: u32,
     ) -> Result<Requests, ComponentFault> {
         self.sync(cycle);
-        let mut requests = Requests::default();
         if self.own.systick.write(offset, value, cycle) {
-            let what = "SysTick's reference clock";
-            return match self.own.systick.is_stuck() {
-                true => Err(ComponentFault::Unmodelled { what }),
-                false => Ok(requests),
-            };
+            return self.systick_written(offset);
         }
+        let mut requests = Requests::default();
         let name = self.name(offset);
         let unmodelled = |what| Err(ComponentFault::Unmodelled { what });
         match offset {
@@ -1005,6 +1017,16 @@ impl Scs {
             _ => return unmodelled(name),
         }
         Ok(requests)
+    }
+
+    /// What comes of a write to SysTick's register at `offset`, which has it.
+    fn systick_written(&self, offset: u32) -> Result<Requests, ComponentFault> {
+        if self.own.systick.is_stuck() {
+            return Err(ComponentFault::Unmodelled { what: "SysTick's reference clock" });
+        }
+        let has_no_clock = offset == SYST_CSR && self.own.systick.has_no_clock();
+        let finding = has_no_clock.then_some((FindingKind::ClockStopped, "SysTick"));
+        Ok(Requests { finding, ..Requests::default() })
     }
 
     /// Write the register at `offset`, one of the Secure state alone, which is

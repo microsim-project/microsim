@@ -481,7 +481,21 @@ impl<C: Core> Machine<C> {
             let restarts = self.chip.for_cores.iter().all(restarts);
             assert!(restarts, "a peripheral holds one core of a chip that does not have two");
         }
+        if self.chip.clocks_changed {
+            self.counts_pass();
+        }
         self.core_resets_follow(asked) || reset
+    }
+
+    /// Tell the cores that count a clock besides their own of its edges.
+    #[cold]
+    fn counts_pass(&mut self) {
+        self.chip.clocks_changed = false;
+        for core in 0..self.core_count() {
+            if let Some(count) = self.chip.count_of(core) {
+                self.part(core).0.count_set(count);
+            }
+        }
     }
 
     /// Reset the cores if the chip was reset since the machine last looked.

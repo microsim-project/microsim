@@ -52,6 +52,9 @@ use crate::usbphy::Phy;
 const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
+/// The first of two each.
+const SYSTICKCLKSEL: u32 = 0x260;
+const SYSTICKCLKDIV: u32 = 0x300;
 const ADCCLKSEL: u32 = 0x2A4;
 const PLL1CLKSEL: u32 = 0x294;
 const USB0CLKSEL: u32 = 0x2A8;
@@ -162,6 +165,10 @@ pub(crate) const XO32M_CTRL_RESET: u32 = 0x0021_428A;
 pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "MAINCLKSELA", offset: MAINCLKSELA, reset: Some(0) },
     Modelled { name: "MAINCLKSELB", offset: MAINCLKSELB, reset: Some(0) },
+    Modelled { name: "SYSTICKCLKSEL0", offset: SYSTICKCLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "SYSTICKCLKSEL1", offset: SYSTICKCLKSEL + 0x04, reset: Some(NO_CLOCK) },
+    Modelled { name: "SYSTICKCLKDIV0", offset: SYSTICKCLKDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "SYSTICKCLKDIV1", offset: SYSTICKCLKDIV + 0x04, reset: Some(DIV_HALT) },
     Modelled { name: "PLL0CLKSEL", offset: PLL0CLKSEL, reset: Some(7) },
     Modelled { name: "PLL1CLKSEL", offset: PLL1CLKSEL, reset: Some(7) },
     Modelled { name: "CTIMERCLKSEL0", offset: CTIMERCLKSEL, reset: Some(NO_CLOCK) },
@@ -275,10 +282,16 @@ pub(crate) enum Function {
     Usb0,
     /// The high-speed port, clocked by its PHY.
     Usb1,
+    /// The SysTick of a CPU, by its number, with CLKSOURCE clear. It is in the
+    /// core, not on the bus.
+    Systick(usize),
 }
 
+/// How many of them are on the bus, which are the first.
+pub(crate) const PERIPHERALS: usize = INTERFACES + TIMERS + 7;
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 7;
+pub(crate) const FUNCTIONS: usize = PERIPHERALS + CPUS;
+const CPUS: usize = 2;
 /// Those that a reset does not stop.
 pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
@@ -297,6 +310,7 @@ impl Function {
             Function::Adc => INTERFACES + TIMERS + 4,
             Function::Usb0 => INTERFACES + TIMERS + 5,
             Function::Usb1 => INTERFACES + TIMERS + 6,
+            Function::Systick(cpu) => PERIPHERALS + cpu,
         }
     }
 
@@ -308,6 +322,7 @@ impl Function {
             .chain([Function::Utick])
             .chain(ALWAYS_ON)
             .chain([Function::Wwdt, Function::Adc, Function::Usb0, Function::Usb1])
+            .chain((0..CPUS).map(Function::Systick))
     }
 }
 
@@ -329,6 +344,9 @@ pub(crate) struct Tree {
     /// That of the trace port, which has no model, so that this does nothing.
     /// NXP's start-up code writes to it.
     trace_div: u32,
+    /// SYSTICKCLKSEL0 and 1, and SYSTICKCLKDIV0 and 1.
+    systick_select: [u32; CPUS],
+    systick_div: [u32; CPUS],
     ahb_div: u32,
     fro_hf_div: u32,
     watchdog_div: u32,
@@ -375,6 +393,8 @@ impl Tree {
             main_a: 0,
             main_b: 0,
             trace_div: DIV_HALT,
+            systick_select: [NO_CLOCK; CPUS],
+            systick_div: [DIV_HALT; CPUS],
             ahb_div: 0,
             fro_hf_div: DIV_HALT,
             watchdog_div: DIV_HALT,
@@ -425,7 +445,9 @@ impl Tree {
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
             _ => {
-                let registers: [(u32, &[u32]); 3] = [
+                let registers: [(u32, &[u32]); 5] = [
+                    (SYSTICKCLKSEL, &self.systick_select),
+                    (SYSTICKCLKDIV, &self.systick_div),
                     (CTIMERCLKSEL, &self.timers),
                     (FCCLKSEL, &self.flexcomm),
                     (FLEXFRGCTRL, &self.fractions),
@@ -448,6 +470,13 @@ impl Tree {
         let (register, bits) = match offset {
             MAINCLKSELA => (&mut self.main_a, SEL),
             MAINCLKSELB => (&mut self.main_b, SEL),
+            SYSTICKCLKSEL | 0x264 => {
+                (&mut self.systick_select[(offset - SYSTICKCLKSEL) as usize / 4], SEL)
+            }
+            SYSTICKCLKDIV | 0x304 => {
+                let divider = &mut self.systick_div[(offset - SYSTICKCLKDIV) as usize / 4];
+                (divider, DIV | DIV_RESET | DIV_HALT)
+            }
             TRACECLKDIV => (&mut self.trace_div, DIV | DIV_RESET | DIV_HALT),
             AHBCLKDIV => (&mut self.ahb_div, DIV | DIV_RESET | DIV_HALT),
             FROHFDIV => (&mut self.fro_hf_div, DIV | DIV_RESET | DIV_HALT),
@@ -711,6 +740,12 @@ impl Tree {
                 _ => return None,
             },
             Function::Usb1 => return None,
+            Function::Systick(cpu) => match self.systick_select[cpu] {
+                0 => (self.main_source().ok()?, self.systick_div[cpu]),
+                1 => (Fro1m, 0),
+                2 => (Osc32k, 0),
+                _ => return None,
+            },
         })
     }
 
@@ -779,6 +814,15 @@ impl Tree {
     pub fn usb_deviation(&self, function: Function, now: Time) -> Option<u64> {
         self.domain(function, now).filter(|&(_, from)| from <= now)?;
         Some(self.function(function, now)?.0.hz.abs_diff(USB_HZ))
+    }
+
+    /// Whether the SysTick of `cpu` has a divided main clock that is too fast
+    /// for it: "the CPU clock must be at least 2.5 times faster than the
+    /// divider output" (table 576).
+    fn systick_too_fast(&self, cpu: usize, now: Time) -> bool {
+        let clock = self.function(Function::Systick(cpu), now);
+        let Some((rate, _)) = clock.filter(|_| self.systick_select[cpu] == 0) else { return false };
+        self.system(now).is_ok_and(|system| 2 * system.nominal_hz < 5 * rate.nominal_hz)
     }
 
     /// Have the function clocks, which were those of `old`, run as this says.
@@ -864,6 +908,9 @@ impl Tree {
         let lower = self.dcdc_mv < old.dcdc_mv;
         if self.dcdc_mv < dcdc_mv_needed(system.nominal_hz) && (faster || lower) {
             speed_report(cx, "a system clock too fast for the voltage of the DC-DC converter");
+        }
+        if (0..CPUS).any(|cpu| self.systick_too_fast(cpu, now) && !old.systick_too_fast(cpu, now)) {
+            speed_report(cx, "a divided SysTick clock above the CPU clock / 2.5");
         }
         self.functions_set(&old, cx);
         cx.shared_mut::<Shared>().clocks = self;

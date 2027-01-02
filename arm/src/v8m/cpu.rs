@@ -129,7 +129,10 @@ pub struct Config {
     /// SysTick's reference clock, as a divider of the core clock. `None`
     /// if the chip has none, so SysTick always counts the core clock, or if
     /// [`Config::systick_calib`] has NOREF clear and so says that there is one,
-    /// which has no model then: counting it stops the run.
+    /// which has no model then: counting it stops the run. One that is not such
+    /// a fraction is a clock domain that the chip gives the core with
+    /// [`Chip::core_count`](microsim_core::chip::Chip::core_count), and
+    /// counts in its place.
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
@@ -520,7 +523,7 @@ impl Cpu {
     /// vector table at [`Config::init_vtor`] (DDI 0553B.z, TakeReset()).
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
         let (now, id, fp_output) = (self.now, self.id, self.fp_output);
-        let dwt = self.scs.dwt;
+        let (dwt, reference) = (self.scs.dwt, self.scs.reference.take());
         let mut coprocessors = std::mem::take(&mut self.coprocessors);
         for port in &mut coprocessors {
             port.coprocessor.reset();
@@ -529,6 +532,9 @@ impl Cpu {
         *self = Cpu { now, id, fp_output, ..new };
         // The debug logic has its reset at power-on alone.
         self.scs.dwt = dwt;
+        if let Some(reference) = reference {
+            self.scs.reference_set(reference);
+        }
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
         let read =
@@ -1651,6 +1657,7 @@ impl Thumb2 for Cpu {
             };
             self.event |= requests.event;
             self.reset_requested |= requests.reset;
+            self.finding = self.finding.or(requests.finding);
             return Ok(Answer::Now(()));
         }
         Ok(bus.write(addr, size, value, &rights, cycle)?)

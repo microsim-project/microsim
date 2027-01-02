@@ -121,6 +121,8 @@ What changes for users of `microsim-core`.
   revision and where its vendor has it.
 - `BusCx::shared_mut_unpolled` changes what the peripherals share without the
   chip polling any of them, for what no poll depends on.
+- `Chip::core_count` has a core count a clock domain besides its own clock, for a
+  core that takes `Core::count_set`. It gets the edges as a `DomainCount`.
 
 ## 0.2.0
 

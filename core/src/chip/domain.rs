@@ -94,6 +94,43 @@ struct Domain {
     own_edges: bool,
 }
 
+/// A clock domain's edges, counted by the cycles of the chip's clock: what a
+/// core counts that has a timer on a clock other than its own. See
+/// [`Chip::core_count`](super::Chip::core_count).
+#[derive(Clone, Debug)]
+pub struct DomainCount {
+    chip: Clock,
+    domain: Clock,
+}
+
+impl DomainCount {
+    /// The edges of `domain`, by the cycles of `chip`.
+    pub fn new(chip: Clock, domain: Clock) -> DomainCount {
+        DomainCount { chip, domain }
+    }
+
+    /// How many edges the domain has had by the chip's edge `cycle`, with one
+    /// that falls on it.
+    pub fn at(&self, cycle: u64) -> u64 {
+        self.domain.edge_at_or_after(self.chip.time_of_edge(cycle) + Time::from_ps(1))
+    }
+
+    /// The chip's first edge by which the domain has had `count` edges. `None`
+    /// if the domain has stopped before.
+    pub fn cycle_of(&self, count: u64) -> Option<u64> {
+        let Some(edge) = count.checked_sub(1) else { return Some(0) };
+        if self.domain.stopped().is_some_and(|last| edge > last) {
+            return None;
+        }
+        Some(self.chip.edge_at_or_after(self.domain.time_of_edge(edge)))
+    }
+
+    /// Whether the domain runs.
+    pub fn runs(&self) -> bool {
+        self.domain.stopped().is_none()
+    }
+}
+
 /// What an oscillator domain runs from at power-on and after a reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PowerOn {
@@ -624,6 +661,21 @@ mod tests {
     fn chip_set(domains: &mut Domains, from_edge: u64, hz: u64) {
         let change = ClockChange { from_edge, rate: hz.into(), phase: None, at: None };
         domains.chip_change(Time::ZERO, change);
+    }
+
+    /// An edge counts from the chip's edge that it falls on or before.
+    #[test]
+    fn a_domain_is_counted_by_the_chips_cycles() {
+        let chip = Clock::new(10_000_000);
+        let mut domain = Clock::starting(3_000_000, Time::from_us(1));
+        let count = DomainCount::new(chip.clone(), domain.clone());
+        assert_eq!([0, 9, 10, 13, 14, 20].map(|cycle| count.at(cycle)), [0, 0, 1, 1, 2, 4]);
+        assert_eq!([0, 1, 2, 4].map(|edges| count.cycle_of(edges)), [0, 10, 14, 20].map(Some));
+        assert!(count.runs());
+        domain.stop(1);
+        let count = DomainCount::new(chip, domain);
+        assert_eq!((count.at(1000), count.runs()), (2, false));
+        assert_eq!((count.cycle_of(2), count.cycle_of(3)), (Some(14), None));
     }
 
     #[test]

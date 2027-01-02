@@ -64,7 +64,7 @@ pub mod wait_states;
 use crossbar::Crossbar;
 pub use die::Die;
 use domain::Oscillate;
-pub use domain::{DomainId, Domains, OscillatorSource};
+pub use domain::{DomainCount, DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, SecondCore, Wiring};
@@ -247,6 +247,11 @@ pub struct Chip {
     /// What a peripheral has each core's accesses carry. See
     /// [`BusCx::core_rights_set`].
     core_rights: [Option<Rights>; CORES],
+    /// The domain that each core counts besides its own clock. See
+    /// [`Chip::core_count`].
+    counted: [Option<DomainId>; CORES],
+    /// A clock has changed since the machine last told the cores.
+    clocks_changed: bool,
     /// The interrupt lines that a peripheral hides from each core. See
     /// [`BusCx::core_lines_hide`].
     hidden: [Lines; CORES],
@@ -315,6 +320,8 @@ impl Chip {
             speeds: Vec::new(),
             for_cores: Default::default(),
             core_rights: [None; CORES],
+            counted: [None; CORES],
+            clocks_changed: true,
             hidden: [Lines::NONE; CORES],
             core: 0,
             alone_until: u64::MAX,
@@ -412,6 +419,7 @@ impl Chip {
                     }
                 }
                 self.clocks_found = true;
+                self.clocks_changed = true;
                 self.fault = None;
             }
             Err(fault) => {
@@ -584,8 +592,23 @@ impl Chip {
         self.io.place(peripheral, domain);
     }
 
+    /// Have the core numbered `core` count the edges of `domain` besides its
+    /// own clock, such as for a timer in the core with a reference clock of its
+    /// own. Only a core that takes [`Core::count_set`] can.
+    pub fn core_count(&mut self, core: usize, domain: DomainId) {
+        assert!(domain.index() < self.domains.len(), "the chip has the domain");
+        self.counted[core] = Some(domain);
+    }
+
+    /// What the core numbered `core` counts besides its own clock.
+    fn count_of(&self, core: usize) -> Option<DomainCount> {
+        let domain = self.domains.clock(self.counted[core]?);
+        Some(DomainCount::new(self.domains.chip().clone(), domain.clone()))
+    }
+
     /// Start the clock at `time`, before anything has counted it.
     fn start_at(&mut self, time: Time) {
+        self.clocks_changed = true;
         self.domains.start_at(time);
     }
 
@@ -791,6 +814,7 @@ impl Chip {
     /// Change the chip's clock as `change` says, at `cycle`, or at the time
     /// `polled` of a poll before that edge, which the change may bring forward.
     fn clock_change(&mut self, change: ClockChange, cycle: u64, polled: Option<Time>) {
+        self.clocks_changed = true;
         let (edge, from) = (self.clock().time_of_edge(cycle), change.from_edge);
         let had = self.clock().time_of_edge(from);
         self.domains.chip_change(polled.map_or(edge, |time| time.min(edge)), change);
@@ -802,6 +826,7 @@ impl Chip {
 
     /// Open and close `gates` in order, from the edge after `cycle`.
     fn gates_set(&mut self, gates: &[(DomainId, bool)], cycle: u64) {
+        self.clocks_changed |= !gates.is_empty();
         for &(domain, open) in gates {
             let changed = self.domains.set(domain, open, cycle);
             self.io.domains_changed(&changed, cycle);
@@ -810,6 +835,7 @@ impl Chip {
 
     /// Start and stop oscillators as `oscillators` says, in order.
     fn oscillate(&mut self, oscillators: &[(DomainId, Oscillate)]) {
+        self.clocks_changed |= !oscillators.is_empty();
         for &(domain, oscillate) in oscillators {
             if !self.domains.oscillate(domain, oscillate) {
                 continue;
@@ -936,6 +962,7 @@ impl Chip {
         }
         self.clock_stopped = false;
         self.start_from = None;
+        self.clocks_changed = true;
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
         let rate = self.rate;
@@ -1194,6 +1221,14 @@ pub trait Core: Sized + Send + 'static {
     /// a core that takes signals takes it.
     fn signal(&mut self, signal: Signal) {
         panic!("a peripheral gave signal {} to a core that takes none", signal.number);
+    }
+
+    /// The edges that the core counts besides its own clock are `count`: as it
+    /// starts, and whenever a clock of the chip has changed since. The edges up
+    /// to the cycle that the core has reached stay as they were. Only a core
+    /// that counts such a clock takes it: see [`Chip::core_count`].
+    fn count_set(&mut self, _count: DomainCount) {
+        panic!("a chip has a core count a clock that it cannot");
     }
 
     /// Whether the core has sent an event to the chip's other core since this

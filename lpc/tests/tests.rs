@@ -35,6 +35,7 @@ mod secure_pins;
 mod security;
 mod solo2;
 mod spi;
+mod systick;
 mod usart;
 mod usb;
 mod utick;
