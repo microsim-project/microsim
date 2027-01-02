@@ -3,15 +3,14 @@
 Firmware that uses something that is not modelled stops the run with a fault
 that names it. The documentation of each crate has the detail. Some chips and
 parts have a page of their own, with their pins, their parameters and what is
-not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr) and the
-[STM32s](#stmicroelectronics-stm32-in-microsim-stm32), and the
+not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr), the
+[STM32s](#stmicroelectronics-stm32-in-microsim-stm32) and the
+[PY32s](#puya-py32-in-microsim-py32), and the
 [74HC595](../parts/docs/74hc595.md).
 
 ## Chips
 
-Where a table says "some peripherals", the documentation of the chip's module in
-its crate lists those that have a model. An empty cell means that no gap is
-known.
+An empty cell in a table means that no gap is known.
 
 ### Microchip AVR, in `microsim-avr`
 
@@ -61,16 +60,21 @@ The [STM8S003, STM8S103, STM8S105 and STM8S207][stm8].
 
 ### Puya PY32, in `microsim-py32`
 
-All of [these][py32f0] have a Cortex-M0+.
+All of [these][py32f0] have a Cortex-M0+. The page of each chip has all that is
+not modelled. These are the main gaps.
 
 | Chip | Not modelled |
 |---|---|
-| PY32F030, PY32F003, PY32F002A | TIM1's channel 4 as the ADC's hardware trigger |
-| PY32F002B, PY32F002B-C | TIM1's channel 4 as the ADC's hardware trigger |
-| PY32L020 | TIM1's channel 4 as the ADC's hardware trigger, Deep_stop mode while the LSI clocks something or a comparator is on |
-| PY32F021, PY32F031, PY32F032, PY32L090 | see the crate's documentation |
-| PY32F040, PY32F040-E | some peripherals, such as the CTC |
-| PY32F071, PY32F071-E, PY32F072, PY32F072-E | some peripherals, such as the CTC |
+| [PY32F030][py32f030], [PY32F003][py32f003], [PY32F002A][py32f002a] | TIM1's channel 4 as the ADC's trigger, encoder modes 1 and 2 |
+| [PY32F002B][py32f002b] | TIM1's channel 4 as the ADC's trigger, I2C Fast-mode Plus, encoder modes 1 and 2 |
+| [PY32F002B-C][py32f002b-c] | TIM1's channel 4 as the ADC's trigger, encoder modes 1 and 2 |
+| [PY32L020][py32l020] | TIM1's channel 4 as the ADC's trigger, encoder modes 1 and 2, Deep_stop mode with a comparator or the LPTIM on the LSI |
+| [PY32F021][py32f021], [PY32F031][py32f031] | 10-bit addresses and SMBus of the I2Cs, the comparators' hysteresis, encoder modes 1 and 2 |
+| [PY32F032][py32f032] | the timers' channels as the ADC's trigger, the operational amplifiers' differential mode, TI mode, the I2C's wake-up from Stop mode, encoder modes 1 and 2 |
+| [PY32F040][py32f040], [PY32F040-E][py32f040-e] | the CTC, the ADC's injected conversions and its results of less than 12 bits, encoder modes 1 and 2 |
+| [PY32F071][py32f071], [PY32F071-E][py32f071-e] | the ADC's injected conversions and its results of less than 12 bits, encoder modes 1 and 2 |
+| [PY32F072][py32f072], [PY32F072-E][py32f072-e] | the ADC's injected conversions and its results of less than 12 bits, encoder modes 1 and 2, CAN FD |
+| [PY32L090][py32l090] | the timers' channels as the ADC's trigger, TI mode, the I2Cs' arbitration and wake-up from Stop mode, encoder modes 1 and 2, booting from bank 1 |
 
 The PY32F002B-C is the wafer version C of the PY32F002B. The PY32F040-E,
 PY32F071-E and PY32F072-E are later versions of the chips they are named after.
@@ -269,6 +273,22 @@ These come with `microsim-board`, and other board files can use them by name:
 [stm32u585]: ../stm32/docs/stm32u585.md
 [stm32u595]: ../stm32/docs/stm32u595.md
 [stm32u5a5]: ../stm32/docs/stm32u5a5.md
+[py32f002a]: ../py32/docs/py32f002a.md
+[py32f002b]: ../py32/docs/py32f002b.md
+[py32f002b-c]: ../py32/docs/py32f002b-c.md
+[py32f003]: ../py32/docs/py32f003.md
+[py32f021]: ../py32/docs/py32f021.md
+[py32f030]: ../py32/docs/py32f030.md
+[py32f031]: ../py32/docs/py32f031.md
+[py32f032]: ../py32/docs/py32f032.md
+[py32f040]: ../py32/docs/py32f040.md
+[py32f040-e]: ../py32/docs/py32f040-e.md
+[py32f071]: ../py32/docs/py32f071.md
+[py32f071-e]: ../py32/docs/py32f071-e.md
+[py32f072]: ../py32/docs/py32f072.md
+[py32f072-e]: ../py32/docs/py32f072-e.md
+[py32l020]: ../py32/docs/py32l020.md
+[py32l090]: ../py32/docs/py32l090.md
 [py32f0]: https://www.puyasemi.com/en/py32_series.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html

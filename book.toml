@@ -13,7 +13,7 @@ build-dir = "target/book"
 create-missing = false
 # The hand-written halves of the pages of the chips and parts. `just book-serve`
 # rebuilds the book when they change too.
-extra-watch-dirs = ["avr/docs", "parts/docs", "stm32/docs"]
+extra-watch-dirs = ["avr/docs", "parts/docs", "py32/docs", "stm32/docs"]
 
 # Adds the pages of the chips and parts, from those folders and the descriptions.
 [preprocessor.hardware]
