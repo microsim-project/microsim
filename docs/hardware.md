@@ -3,8 +3,7 @@
 Firmware that uses something that is not modelled stops the run with a fault
 that names it. The documentation of each crate has the detail. Some chips and
 parts have a page of their own, with their pins, their parameters and what is
-not modelled: the [ATmega328P](../avr/docs/atmega328p.md), the chips of the
-tinyAVR 2-series, such as the [ATtiny1624](../avr/docs/attiny1624.md), the
+not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr), the
 [STM32C031](../stm32/docs/stm32c031.md) and the
 [74HC595](../parts/docs/74hc595.md).
 
@@ -16,29 +15,31 @@ known.
 
 ### Microchip AVR, in `microsim-avr`
 
+The page of each chip has all that is not modelled. These are the main gaps.
+
 | Chip | Not modelled |
 |---|---|
 | [ATmega328P][atmega328p], [ATmega168P][atmega168p] | the input capture's noise canceler, the TWI's arbitration and bus errors |
 | [ATmega32U4][atmega32u4] | the ADC's temperature sensor, the TWI's arbitration and bus errors |
 | [ATmega2560][atmega2560] | the input capture's noise canceler, the TWI's arbitration and bus errors |
-| [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
-| ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
+| [ATmega16U2][atmega16u2] | the watchdog's clock dividers above 7, direct drive and reading of D+ and D- |
+| [ATtiny4][attiny4], [ATtiny5][attiny5], [ATtiny9][attiny9], [ATtiny10][attiny10] | |
 | [ATtiny20][attiny20] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
 | [ATtiny40][attiny40] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
 | [ATtiny102][attiny102], [ATtiny104][attiny104] | self-programming |
 | [ATtiny13A][attiny13a] | |
-| ATtiny2313A, [ATtiny4313][attiny4313] | |
-| ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |
-| ATtiny25, ATtiny45, [ATtiny85][attiny85] | the ATtiny15's clock |
-| ATtiny48, [ATtiny88][attiny88] | the TWI's arbitration and bus errors |
-| ATtiny261A, ATtiny461A, [ATtiny861A][attiny861a] | the comparator's hysteresis |
-| ATtiny441, [ATtiny841][attiny841] | the TWI's collisions, the comparators' hysteresis and output pins, the sampled brown-out detector, the pins' high drive |
+| [ATtiny2313A][attiny2313a], [ATtiny4313][attiny4313] | |
+| [ATtiny24A][attiny24a], [ATtiny44A][attiny44a], [ATtiny84A][attiny84a] | |
+| [ATtiny25][attiny25], [ATtiny45][attiny45], [ATtiny85][attiny85] | the ATtiny15's clock |
+| [ATtiny48][attiny48], [ATtiny88][attiny88] | the TWI's arbitration and bus errors |
+| [ATtiny261A][attiny261a], [ATtiny461A][attiny461a], [ATtiny861A][attiny861a] | the comparator's hysteresis |
+| [ATtiny441][attiny441], [ATtiny841][attiny841] | the TWI's collisions, the comparators' hysteresis and output pins, the sampled brown-out detector, the pins' high drive |
 | [ATtiny828][attiny828] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the high drive of port C |
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
-| [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
+| [ATtiny87][attiny87], [ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
-| [ATtiny202][attiny202], [ATtiny204][attiny204], [ATtiny402][attiny402], [ATtiny404][attiny404], [ATtiny406][attiny406], [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
-| [ATtiny424][attiny424], [ATtiny426][attiny426], [ATtiny427][attiny427], [ATtiny824][attiny824], [ATtiny826][attiny826], [ATtiny827][attiny827], [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627], [ATtiny3224][attiny3224], [ATtiny3226][attiny3226], [ATtiny3227][attiny3227] | the temperature sensor, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error, and some functions of other peripherals: see [the ATtiny1624's page](../avr/docs/attiny1624.md) |
+| [ATtiny202][attiny202], [ATtiny204][attiny204], [ATtiny402][attiny402], [ATtiny404][attiny404], [ATtiny406][attiny406], [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller of those that have one, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
+| [ATtiny424][attiny424], [ATtiny426][attiny426], [ATtiny427][attiny427], [ATtiny824][attiny824], [ATtiny826][attiny826], [ATtiny827][attiny827], [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627], [ATtiny3224][attiny3224], [ATtiny3226][attiny3226], [ATtiny3227][attiny3227] | the temperature sensor, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
@@ -185,64 +186,77 @@ These come with `microsim-board`, and other board files can use them by name:
 | `raspberry-pi-pico-w` | the Raspberry Pi Pico W without its wireless chip |
 | `xiao-nrf52840` | the Seeed Studio XIAO nRF52840 |
 
-[atmega328p]: https://www.microchip.com/en-us/product/atmega328p
-[atmega168p]: https://www.microchip.com/en-us/product/atmega168p
-[atmega32u4]: https://www.microchip.com/en-us/product/atmega32u4
-[atmega2560]: https://www.microchip.com/en-us/product/atmega2560
-[atmega16u2]: https://www.microchip.com/en-us/product/atmega16u2
-[attiny10]: https://www.microchip.com/en-us/product/attiny10
-[attiny20]: https://www.microchip.com/en-us/product/attiny20
-[attiny40]: https://www.microchip.com/en-us/product/attiny40
-[attiny102]: https://www.microchip.com/en-us/product/attiny102
-[attiny104]: https://www.microchip.com/en-us/product/attiny104
-[attiny13a]: https://www.microchip.com/en-us/product/attiny13a
-[attiny4313]: https://www.microchip.com/en-us/product/attiny4313
-[attiny84a]: https://www.microchip.com/en-us/product/attiny84a
-[attiny85]: https://www.microchip.com/en-us/product/attiny85
-[attiny88]: https://www.microchip.com/en-us/product/attiny88
-[attiny861a]: https://www.microchip.com/en-us/product/attiny861a
-[attiny841]: https://www.microchip.com/en-us/product/attiny841
-[attiny828]: https://www.microchip.com/en-us/product/attiny828
-[attiny1634]: https://www.microchip.com/en-us/product/attiny1634
-[attiny167]: https://www.microchip.com/en-us/product/attiny167
-[attiny202]: https://www.microchip.com/en-us/product/attiny202
-[attiny204]: https://www.microchip.com/en-us/product/attiny204
-[attiny402]: https://www.microchip.com/en-us/product/attiny402
-[attiny404]: https://www.microchip.com/en-us/product/attiny404
-[attiny406]: https://www.microchip.com/en-us/product/attiny406
-[attiny804]: https://www.microchip.com/en-us/product/attiny804
-[attiny806]: https://www.microchip.com/en-us/product/attiny806
-[attiny807]: https://www.microchip.com/en-us/product/attiny807
-[attiny1604]: https://www.microchip.com/en-us/product/attiny1604
-[attiny1606]: https://www.microchip.com/en-us/product/attiny1606
-[attiny1607]: https://www.microchip.com/en-us/product/attiny1607
-[attiny212]: https://www.microchip.com/en-us/product/attiny212
-[attiny214]: https://www.microchip.com/en-us/product/attiny214
-[attiny412]: https://www.microchip.com/en-us/product/attiny412
-[attiny414]: https://www.microchip.com/en-us/product/attiny414
-[attiny416]: https://www.microchip.com/en-us/product/attiny416
-[attiny417]: https://www.microchip.com/en-us/product/attiny417
-[attiny814]: https://www.microchip.com/en-us/product/attiny814
-[attiny816]: https://www.microchip.com/en-us/product/attiny816
-[attiny817]: https://www.microchip.com/en-us/product/attiny817
-[attiny1614]: https://www.microchip.com/en-us/product/attiny1614
-[attiny1616]: https://www.microchip.com/en-us/product/attiny1616
-[attiny1617]: https://www.microchip.com/en-us/product/attiny1617
-[attiny3216]: https://www.microchip.com/en-us/product/attiny3216
-[attiny3217]: https://www.microchip.com/en-us/product/attiny3217
-[attiny424]: https://www.microchip.com/en-us/product/attiny424
-[attiny426]: https://www.microchip.com/en-us/product/attiny426
-[attiny427]: https://www.microchip.com/en-us/product/attiny427
-[attiny824]: https://www.microchip.com/en-us/product/attiny824
-[attiny826]: https://www.microchip.com/en-us/product/attiny826
-[attiny827]: https://www.microchip.com/en-us/product/attiny827
-[attiny1624]: https://www.microchip.com/en-us/product/attiny1624
-[attiny1626]: https://www.microchip.com/en-us/product/attiny1626
-[attiny1627]: https://www.microchip.com/en-us/product/attiny1627
-[attiny3224]: https://www.microchip.com/en-us/product/attiny3224
-[attiny3226]: https://www.microchip.com/en-us/product/attiny3226
-[attiny3227]: https://www.microchip.com/en-us/product/attiny3227
-[attiny43u]: https://www.microchip.com/en-us/product/attiny43u
+[atmega328p]: ../avr/docs/atmega328p.md
+[atmega168p]: ../avr/docs/atmega168p.md
+[atmega32u4]: ../avr/docs/atmega32u4.md
+[atmega2560]: ../avr/docs/atmega2560.md
+[atmega16u2]: ../avr/docs/atmega16u2.md
+[attiny10]: ../avr/docs/attiny10.md
+[attiny20]: ../avr/docs/attiny20.md
+[attiny40]: ../avr/docs/attiny40.md
+[attiny102]: ../avr/docs/attiny102.md
+[attiny104]: ../avr/docs/attiny104.md
+[attiny13a]: ../avr/docs/attiny13a.md
+[attiny4313]: ../avr/docs/attiny4313.md
+[attiny84a]: ../avr/docs/attiny84a.md
+[attiny85]: ../avr/docs/attiny85.md
+[attiny88]: ../avr/docs/attiny88.md
+[attiny861a]: ../avr/docs/attiny861a.md
+[attiny841]: ../avr/docs/attiny841.md
+[attiny828]: ../avr/docs/attiny828.md
+[attiny1634]: ../avr/docs/attiny1634.md
+[attiny167]: ../avr/docs/attiny167.md
+[attiny202]: ../avr/docs/attiny202.md
+[attiny204]: ../avr/docs/attiny204.md
+[attiny402]: ../avr/docs/attiny402.md
+[attiny404]: ../avr/docs/attiny404.md
+[attiny406]: ../avr/docs/attiny406.md
+[attiny804]: ../avr/docs/attiny804.md
+[attiny806]: ../avr/docs/attiny806.md
+[attiny807]: ../avr/docs/attiny807.md
+[attiny1604]: ../avr/docs/attiny1604.md
+[attiny1606]: ../avr/docs/attiny1606.md
+[attiny1607]: ../avr/docs/attiny1607.md
+[attiny212]: ../avr/docs/attiny212.md
+[attiny214]: ../avr/docs/attiny214.md
+[attiny412]: ../avr/docs/attiny412.md
+[attiny414]: ../avr/docs/attiny414.md
+[attiny416]: ../avr/docs/attiny416.md
+[attiny417]: ../avr/docs/attiny417.md
+[attiny814]: ../avr/docs/attiny814.md
+[attiny816]: ../avr/docs/attiny816.md
+[attiny817]: ../avr/docs/attiny817.md
+[attiny1614]: ../avr/docs/attiny1614.md
+[attiny1616]: ../avr/docs/attiny1616.md
+[attiny1617]: ../avr/docs/attiny1617.md
+[attiny3216]: ../avr/docs/attiny3216.md
+[attiny3217]: ../avr/docs/attiny3217.md
+[attiny424]: ../avr/docs/attiny424.md
+[attiny426]: ../avr/docs/attiny426.md
+[attiny427]: ../avr/docs/attiny427.md
+[attiny824]: ../avr/docs/attiny824.md
+[attiny826]: ../avr/docs/attiny826.md
+[attiny827]: ../avr/docs/attiny827.md
+[attiny1624]: ../avr/docs/attiny1624.md
+[attiny1626]: ../avr/docs/attiny1626.md
+[attiny1627]: ../avr/docs/attiny1627.md
+[attiny3224]: ../avr/docs/attiny3224.md
+[attiny3226]: ../avr/docs/attiny3226.md
+[attiny3227]: ../avr/docs/attiny3227.md
+[attiny43u]: ../avr/docs/attiny43u.md
+[attiny4]: ../avr/docs/attiny4.md
+[attiny5]: ../avr/docs/attiny5.md
+[attiny9]: ../avr/docs/attiny9.md
+[attiny2313a]: ../avr/docs/attiny2313a.md
+[attiny24a]: ../avr/docs/attiny24a.md
+[attiny44a]: ../avr/docs/attiny44a.md
+[attiny25]: ../avr/docs/attiny25.md
+[attiny45]: ../avr/docs/attiny45.md
+[attiny48]: ../avr/docs/attiny48.md
+[attiny261a]: ../avr/docs/attiny261a.md
+[attiny461a]: ../avr/docs/attiny461a.md
+[attiny441]: ../avr/docs/attiny441.md
+[attiny87]: ../avr/docs/attiny87.md
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [py32f0]: https://www.puyasemi.com/en/py32_series.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
