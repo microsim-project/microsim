@@ -74,6 +74,10 @@ pub const WATERMARKS: &[ModelledRegister] = &[
     register("MPCWM5AR", MPCWM1 + 0x44),
     register("MPCWM5BCFGR", MPCWM1 + 0x48),
     register("MPCWM5BR", MPCWM1 + 0x4C),
+    register("MPCWM6ACFGR", MPCWM1 + 0x50),
+    register("MPCWM6AR", MPCWM1 + 0x54),
+    register("MPCWM6BCFGR", MPCWM1 + 0x58),
+    register("MPCWM6BR", MPCWM1 + 0x5C),
 ];
 
 pub const REGISTERS_2: &[ModelledRegister] =

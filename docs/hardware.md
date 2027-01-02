@@ -54,6 +54,7 @@ The page of each chip has all that is not modelled. These are the main gaps.
 | [STM32U535][stm32u535], [STM32U545][stm32u545] | Cortex-M33 | the TSC |
 | [STM32U575][stm32u575], [STM32U585][stm32u585] | Cortex-M33 | the TSC, UCPD1 |
 | [STM32U595][stm32u595], [STM32U5A5][stm32u5a5] | Cortex-M33 | the TSC, UCPD1 |
+| [STM32U599][stm32u599], [STM32U5A9][stm32u5a9] | Cortex-M33 | the TSC, UCPD1, the LTDC, the DSI, the GPU2D, the GFXMMU, the HSPI |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 
@@ -277,7 +278,9 @@ These come with `microsim-board`, and other board files can use them by name:
 [stm32u575]: ../stm32/docs/stm32u575.md
 [stm32u585]: ../stm32/docs/stm32u585.md
 [stm32u595]: ../stm32/docs/stm32u595.md
+[stm32u599]: ../stm32/docs/stm32u599.md
 [stm32u5a5]: ../stm32/docs/stm32u5a5.md
+[stm32u5a9]: ../stm32/docs/stm32u5a9.md
 [py32f002a]: ../py32/docs/py32f002a.md
 [py32f002b]: ../py32/docs/py32f002b.md
 [py32f002b-c]: ../py32/docs/py32f002b-c.md

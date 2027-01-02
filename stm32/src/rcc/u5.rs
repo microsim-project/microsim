@@ -873,7 +873,9 @@ fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
                     (reg::AHB2ENR1, SRAM3EN) => chip.sram3.is_some(),
                     (reg::AHB2ENR1, OTGHSPHYEN) => chip.peripheral("OTG_HS").is_some(),
                     (reg::AHB2ENR2, SRAM5EN) => chip.sram5.is_some(),
-                    (reg::AHB1ENR, DCACHE2EN) => Line::of(chip) == Line::U595,
+                    (reg::AHB1ENR, DCACHE2EN) => {
+                        Line::of(chip) == Line::U595 && chip.peripheral("DCACHE2").is_none()
+                    }
                     _ => true,
                 });
                 let memories = memories.fold(0, |bits, clock| bits | clock.bit);

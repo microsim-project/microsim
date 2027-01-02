@@ -82,10 +82,13 @@ const fn source(register: usize, bit: u32) -> Source {
 
 pub(crate) const FLASH_REGISTERS: Source = source(3, 1);
 pub(crate) const FLASH_MEMORY: Source = source(3, 2);
+/// The virtual buffers.
+const GFXMMU_MEMORY: Source = source(2, 24);
 const OCTOSPI1_MEMORY: Source = source(3, 16);
 /// For MPCWM2 and MPCWM3.
 const FSMC_MEMORY: Source = source(3, 17);
 const OCTOSPI2_MEMORY: Source = source(3, 19);
+const HSPI1_MEMORY: Source = source(3, 20);
 const BACKUP_SRAM: Source = source(3, 18);
 pub(crate) const SRAM1: Source = source(3, 24);
 pub(crate) const SRAM2: Source = source(3, 26);
@@ -145,6 +148,8 @@ const SOURCES: &[(&str, Source)] = &[
     ("SAI1", source(1, 7)),
     ("SAI2", source(1, 8)),
     ("USB", source(1, 9)),
+    ("LTDC", source(1, 9)),
+    ("DSI", source(1, 10)),
     ("MDF1", source(2, 0)),
     ("CORDIC", source(2, 1)),
     ("FMAC", source(2, 2)),
@@ -175,6 +180,12 @@ const SOURCES: &[(&str, Source)] = &[
     ("OCTOSPI2", source(2, 21)),
     ("OCTOSPI2", OCTOSPI2_MEMORY),
     ("RAMCFG", source(2, 22)),
+    ("GPU2D", source(2, 23)),
+    ("GFXMMU", source(2, 25)),
+    ("GFXMMU", GFXMMU_MEMORY),
+    ("HSPI1", source(2, 26)),
+    ("HSPI1", HSPI1_MEMORY),
+    ("DCACHE2", source(2, 27)),
     ("GPDMA1", GPDMA1),
     ("FLASH", FLASH_REGISTERS),
     ("FLASH", FLASH_MEMORY),
@@ -342,8 +353,8 @@ pub struct State {
     srams: [Sram; SRAMS.len()],
     /// Where the C-bus has SRAM1, and SRAM2, SRAM3 and SRAM5 behind it.
     on_c_bus: Range<u32>,
-    /// The memories of MPCWM1 to MPCWM5.
-    watermarked: [Watermarked; 5],
+    /// The memories of MPCWM1 to MPCWM6.
+    watermarked: [Watermarked; 6],
     /// The addresses of the two TZICs.
     tzics: [u32; 2],
 }
@@ -375,6 +386,7 @@ impl State {
             (FSMC_MEMORY, 0x8000_0000, size_of("FMC"), 0x2_0000, 1),
             (BACKUP_SRAM, backup, backup_size, 32, 1),
             (OCTOSPI2_MEMORY, WINDOWS[1], size_of("OCTOSPI2"), 0x2_0000, 2),
+            (HSPI1_MEMORY, 0xA000_0000, size_of("HSPI1"), 0x2_0000, 2),
         ];
         let watermarked = watermarked.map(|(source, base, size, unit, count)| Watermarked {
             source,

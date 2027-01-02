@@ -19,8 +19,8 @@
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
 //! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5), DS14216
 //! (STM32U545xx, revision 5), DS13737 (STM32U575xx, revision 10), DS13086
-//! (STM32U585xx, revision 10), DS13633 (STM32U595xx, revision 3) and DS13543
-//! (STM32U5A5xx, revision 3).
+//! (STM32U585xx, revision 10), DS13633 (STM32U59xxx, revision 3) and DS13543
+//! (STM32U5Axxx, revision 3).
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -91,7 +91,11 @@ pub mod stm32u585;
 #[cfg(feature = "stm32u5")]
 pub mod stm32u595;
 #[cfg(feature = "stm32u5")]
+pub mod stm32u599;
+#[cfg(feature = "stm32u5")]
 pub mod stm32u5a5;
+#[cfg(feature = "stm32u5")]
+pub mod stm32u5a9;
 
 #[cfg(feature = "stm32u5")]
 mod backup_sram;
@@ -323,7 +327,11 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     #[cfg(feature = "stm32u5")]
     u5::stm32u595,
     #[cfg(feature = "stm32u5")]
+    u5::stm32u599,
+    #[cfg(feature = "stm32u5")]
     u5::stm32u5a5,
+    #[cfg(feature = "stm32u5")]
+    u5::stm32u5a9,
 ];
 
 use bypass::ClockPin;

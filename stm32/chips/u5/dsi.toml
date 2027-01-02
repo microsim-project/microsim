@@ -1,0 +1,92 @@
+# The DSI Host of the STM32U5 series, with its wrapper. RM0456 rev 7 sections
+# 44.15 to 44.18.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+# DS13543 rev 3 tables 28 and 29.
+[signals]
+TE = "in"
+
+[register]
+VR = { offset = 0x00, reset = 0x3134_312A }
+CR = { offset = 0x04, reset = 0x0000_0000 }
+CCR = { offset = 0x08, reset = 0x0000_0000 }
+LVCIDR = { offset = 0x0C, reset = 0x0000_0000 }
+LCOLCR = { offset = 0x10, reset = 0x0000_0000 }
+LPCR = { offset = 0x14, reset = 0x0000_0000 }
+LPMCR = { offset = 0x18, reset = 0x0000_0000 }
+PCR = { offset = 0x2C, reset = 0x0000_0000 }
+GVCIDR = { offset = 0x30, reset = 0x0000_0000 }
+MCR = { offset = 0x34, reset = 0x0000_0001 }
+VMCR = { offset = 0x38, reset = 0x0000_0000 }
+VPCR = { offset = 0x3C, reset = 0x0000_0000 }
+VCCR = { offset = 0x40, reset = 0x0000_0000 }
+VNPCR = { offset = 0x44, reset = 0x0000_0000 }
+VHSACR = { offset = 0x48, reset = 0x0000_0000 }
+VHBPCR = { offset = 0x4C, reset = 0x0000_0000 }
+VLCR = { offset = 0x50, reset = 0x0000_0000 }
+VVSACR = { offset = 0x54, reset = 0x0000_0000 }
+VVBPCR = { offset = 0x58, reset = 0x0000_0000 }
+VVFPCR = { offset = 0x5C, reset = 0x0000_0000 }
+VVACR = { offset = 0x60, reset = 0x0000_0000 }
+LCCR = { offset = 0x64, reset = 0x0000_0000 }
+CMCR = { offset = 0x68, reset = 0x0000_0000 }
+GHCR = { offset = 0x6C, reset = 0x0000_0000 }
+GPDR = { offset = 0x70, reset = 0x0000_0000 }
+GPSR = { offset = 0x74, reset = 0x0005_0015 }
+TCCR0 = { offset = 0x78, reset = 0x0000_0000 }
+TCCR1 = { offset = 0x7C, reset = 0x0000_0000 }
+TCCR2 = { offset = 0x80, reset = 0x0000_0000 }
+TCCR3 = { offset = 0x84, reset = 0x0000_0000 }
+TCCR4 = { offset = 0x88, reset = 0x0000_0000 }
+TCCR5 = { offset = 0x8C, reset = 0x0000_0000 }
+CLCR = { offset = 0x94, reset = 0x0000_0000 }
+CLTCR = { offset = 0x98, reset = 0x0000_0000 }
+DLTCR = { offset = 0x9C, reset = 0x0000_0000 }
+PCTLR = { offset = 0xA0, reset = 0x0000_0000 }
+PCONFR = { offset = 0xA4, reset = 0x0000_0001 }
+PUCR = { offset = 0xA8, reset = 0x0000_0000 }
+PTTCR = { offset = 0xAC, reset = 0x0000_0000 }
+PSR = { offset = 0xB0, reset = 0x0000_1528 }
+ISR0 = { offset = 0xBC, reset = 0x0000_0000 }
+ISR1 = { offset = 0xC0, reset = 0x0000_0000 }
+IER0 = { offset = 0xC4, reset = 0x0000_0000 }
+IER1 = { offset = 0xC8, reset = 0x0000_0000 }
+FIR0 = { offset = 0xD8, reset = 0x0000_0000 }
+FIR1 = { offset = 0xDC, reset = 0x0000_0000 }
+DLTRCR = { offset = 0xF4, reset = 0x0000_0000 }
+VSCR = { offset = 0x100, reset = 0x0000_0000 }
+LCVCIDR = { offset = 0x10C, reset = 0x0000_0000 }
+LCCCR = { offset = 0x110, reset = 0x0000_0000 }
+LPMCCR = { offset = 0x118, reset = 0x0000_0000 }
+VMCCR = { offset = 0x138, reset = 0x0000_0000 }
+VPCCR = { offset = 0x13C, reset = 0x0000_0000 }
+VCCCR = { offset = 0x140, reset = 0x0000_0000 }
+VNPCCR = { offset = 0x144, reset = 0x0000_0000 }
+VHSACCR = { offset = 0x148, reset = 0x0000_0000 }
+VHBPCCR = { offset = 0x14C, reset = 0x0000_0000 }
+VLCCR = { offset = 0x150, reset = 0x0000_0000 }
+VVSACCR = { offset = 0x154, reset = 0x0000_0000 }
+VVBPCCR = { offset = 0x158, reset = 0x0000_0000 }
+VVFPCCR = { offset = 0x15C, reset = 0x0000_0000 }
+VVACCR = { offset = 0x160, reset = 0x0000_0000 }
+FBSR = { offset = 0x168, reset = 0x0005_0015 }
+WCFGR = { offset = 0x400, reset = 0x0000_0000 }
+WCR = { offset = 0x404, reset = 0x0000_0000 }
+WIER = { offset = 0x408, reset = 0x0000_0000 }
+WISR = { offset = 0x40C, reset = 0x0000_0000 }
+WIFCR = { offset = 0x410, reset = 0x0000_0000 }
+WPCR0 = { offset = 0x418, reset = 0x0000_0000 }
+WRPCR = { offset = 0x430, reset = 0x0000_0000 }
+BCFGR = { offset = 0x808, reset = 0x0000_0000 }
+DPCBCR = { offset = 0xC04, reset = 0x0000_0000 }
+DPCSRCR = { offset = 0xC34, reset = 0x0000_0000 }
+DPDL0BCR = { offset = 0xC70, reset = 0x0000_0000 }
+DPDL0SRCR = { offset = 0xCA0, reset = 0x0000_0000 }
+DPDL1BCR = { offset = 0xD08, reset = 0x0000_0000 }
+DPDL1SRCR = { offset = 0xD38, reset = 0x0000_0000 }

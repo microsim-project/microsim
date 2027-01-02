@@ -366,7 +366,8 @@ fn an_msp430fr2433_built_by_name_measures_the_temperature_of_its_die() {
 fn only_a_chip_whose_temperature_sensor_is_modelled_has_a_die() {
     let py32 =
         ["PY32F002AW15S6", "PY32F002BF15P6", "PY32F002BW15S7-C", "PY32F003W16S6", "PY32F030F18P6"];
-    let stm32 = ["STM32F411RET", "STM32U535RETQ", "STM32U585AIIQ", "STM32U5A5ZJTQ"];
+    let stm32 =
+        ["STM32F411RET", "STM32U535RETQ", "STM32U585AIIQ", "STM32U5A5ZJTQ", "STM32U5A9NJHQ"];
     let without = ["STM32C031C6T", "STM32G071RBT", "STM32F303RET"];
     for (names, has) in [(&py32[..], true), (&stm32[..], true), (&without[..], false)] {
         for name in names {

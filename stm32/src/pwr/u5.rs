@@ -68,11 +68,12 @@
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! the monitor of VDDIO2, the ICACHE's SRAM
-//! switched off in Stop mode (ICRAMPDS), the monitoring of the backup domain
-//! (MONEN) and charging VBAT (PWR_BDCR2), reserved bits, accesses with the
-//! clock disabled in RCC, byte and half-word accesses, of which section 10.10
-//! says nothing, and the other registers.
+//! the monitor of VDDIO2, the SRAMs of the ICACHE and of the graphic
+//! peripherals switched off in Stop mode (ICRAMPDS, DC2RAMPDS, GPRAMPDS and
+//! DSIRAMPDS), the monitoring of the backup domain (MONEN) and charging VBAT
+//! (PWR_BDCR2), reserved bits, accesses with the clock disabled in RCC, byte
+//! and half-word accesses, of which section 10.10 says nothing, and the other
+//! registers.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_BDCR1,
 // PWR_BDCR2, PWR_WUSR, PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB
 // cycles more (sections 10.10.1, 10.10.3, 10.10.6 to 10.10.10 and 10.10.18 to
@@ -152,6 +153,8 @@ const SRAM_PDS: u32 = 0b111_0111;
 /// SRAM3PDS1 to SRAM3PDS8, on a chip with SRAM3.
 const SRAM3_PDS: u32 = 0xFF << 16;
 const ICRAMPDS: u32 = 1 << 8;
+/// DC2RAMPDS, GPRAMPDS and DSIRAMPDS.
+const GRAPHICS_PDS: u32 = 1 << 7 | 1 << 24 | 1 << 25;
 /// For the SRAMs of the FMAC, the USB and the FDCAN.
 const PRAMPDS: u32 = 1 << 11;
 const DC1RAMPDS: u32 = 1 << 9;
@@ -476,6 +479,8 @@ pub struct Pwr {
     may_lock_up: bool,
     has_pka: bool,
     has_dma2d: bool,
+    /// The chip is an STM32U599 or STM32U5A9.
+    has_graphics: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
     /// Whether the package has the SMPS, and a pin for VDDIO2.
@@ -545,6 +550,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         usb_pads: chip.peripheral("OTG_HS").map(|_| usb::pads_add(cx)),
         has_pka: chip.peripheral("PKA").is_some(),
         has_dma2d: chip.peripheral("DMA2D").is_some(),
+        has_graphics: chip.peripheral("GFXMMU").is_some(),
         pins_off,
         has_smps: has_pin("VDDSMPS"),
         has_vddio2: has_pin("VDDIO2"),
@@ -718,6 +724,12 @@ impl Pwr {
         }
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
+        }
+        if value & GRAPHICS_PDS != 0 && self.has_graphics {
+            return refused(
+                "an SRAM of the graphic peripherals switched off in Stop mode (PWR_CR2 DC2RAMPDS, \
+                 GPRAMPDS or DSIRAMPDS)",
+            );
         }
         let dma2d = if self.has_dma2d { DMA2DRAMPDS } else { 0 };
         let others = PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN | dma2d;

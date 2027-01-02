@@ -1,0 +1,6 @@
+# The Neo-Chrom GPU of the STM32U5 series. RM0456 rev 7 chapter 45.
+#
+# No document has its registers.
+
+# RM0456 rev 7 table 186: GPU2D_IRQ and GPU2D_IRQSYS.
+interrupts = ["global", "system"]

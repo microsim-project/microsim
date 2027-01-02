@@ -65,9 +65,8 @@ fn family(chip: &Chip) -> Result<(Family, Place), Error> {
         #[cfg(feature = "stm32g0")]
         "STM32G071" => Ok((Family::G0, microsim_core::part::place::<Cpu>)),
         #[cfg(feature = "stm32u5")]
-        "STM32U535" | "STM32U545" | "STM32U575" | "STM32U585" | "STM32U595" | "STM32U5A5" => {
-            Ok((Family::U5, microsim_core::part::place::<v8m::Cpu>))
-        }
+        "STM32U535" | "STM32U545" | "STM32U575" | "STM32U585" | "STM32U595" | "STM32U599"
+        | "STM32U5A5" | "STM32U5A9" => Ok((Family::U5, microsim_core::part::place::<v8m::Cpu>)),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }
 }

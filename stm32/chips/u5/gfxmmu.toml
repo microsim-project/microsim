@@ -1,0 +1,23 @@
+# The graphic MMU, or Chrom-GRC, of the STM32U5 series. RM0456 rev 7 section
+# 21.6.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
+# them.
+#
+# Not described: the look-up table from 0x1000 on, GFXMMU_LUTxL and GFXMMU_LUTxH
+# for 1024 lines.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+SR = { offset = 0x04, reset = 0x0000_0000 }
+FCR = { offset = 0x08, reset = 0x0000_0000 }
+CCR = { offset = 0x0C, reset = 0x0000_0000 }
+DVR = { offset = 0x10, reset = 0x0000_0000 }
+B0CR = { offset = 0x20, reset = 0x0000_0000 }
+B1CR = { offset = 0x24, reset = 0x0000_0000 }
+B2CR = { offset = 0x28, reset = 0x0000_0000 }
+B3CR = { offset = 0x2C, reset = 0x0000_0000 }

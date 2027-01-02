@@ -16,6 +16,7 @@ use crate::trustzone::tests::{Bench, with_trustzone};
 
 mod u585;
 mod u595;
+mod u599;
 
 /// RM table 6.
 const TZSC1: u32 = 0x4003_2400;

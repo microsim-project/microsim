@@ -3,7 +3,8 @@
 //! The files cite their sources: the reference manual RM0456 and the
 //! datasheet of each chip: DS14217 for the STM32U535xx, DS14216 for the
 //! STM32U545xx, DS13737 for the STM32U575xx, DS13086 for the STM32U585xx,
-//! DS13633 for the STM32U595xx and DS13543 for the STM32U5A5xx.
+//! DS13633 for the STM32U595xx and STM32U599xx, and DS13543 for the
+//! STM32U5A5xx and STM32U5A9xx.
 //!
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
@@ -42,15 +43,19 @@ const KINDS: &[(&str, &str)] = &[
     ("dac", include_str!("../chips/u5/dac.toml")),
     ("dbgmcu", include_str!("../chips/u5/dbgmcu.toml")),
     ("dcache", include_str!("../chips/u5/dcache.toml")),
+    ("dcache2", include_str!("../chips/u5/dcache2.toml")),
     ("dcmi", include_str!("../chips/u5/dcmi.toml")),
     ("dma2d", include_str!("../chips/u5/dma2d.toml")),
     ("dlyb", include_str!("../chips/u5/dlyb.toml")),
+    ("dsi", include_str!("../chips/u5/dsi.toml")),
     ("exti", include_str!("../chips/u5/exti.toml")),
     ("fdcan", include_str!("../chips/u5/fdcan.toml")),
     ("flash", include_str!("../chips/u5/flash.toml")),
     ("fmac", include_str!("../chips/u5/fmac.toml")),
+    ("gfxmmu", include_str!("../chips/u5/gfxmmu.toml")),
     ("gpdma", include_str!("../chips/u5/gpdma.toml")),
     ("gpio", include_str!("../chips/u5/gpio.toml")),
+    ("gpu2d", include_str!("../chips/u5/gpu2d.toml")),
     ("gtzc1_mpcbb", include_str!("../chips/u5/gtzc1_mpcbb.toml")),
     ("gtzc1_tzic", include_str!("../chips/u5/gtzc1_tzic.toml")),
     ("gtzc1_tzsc", include_str!("../chips/u5/gtzc1_tzsc.toml")),
@@ -58,6 +63,7 @@ const KINDS: &[(&str, &str)] = &[
     ("gtzc2_tzic", include_str!("../chips/u5/gtzc2_tzic.toml")),
     ("gtzc2_tzsc", include_str!("../chips/u5/gtzc2_tzsc.toml")),
     ("hash", include_str!("../chips/u5/hash.toml")),
+    ("hspi", include_str!("../chips/u5/hspi.toml")),
     ("i2c", include_str!("../chips/u5/i2c.toml")),
     ("icache", include_str!("../chips/u5/icache.toml")),
     ("iwdg", include_str!("../chips/u5/iwdg.toml")),
@@ -65,6 +71,7 @@ const KINDS: &[(&str, &str)] = &[
     ("lpgpio", include_str!("../chips/u5/lpgpio.toml")),
     ("lptim", include_str!("../chips/u5/lptim.toml")),
     ("lpuart", include_str!("../chips/u5/lpuart.toml")),
+    ("ltdc", include_str!("../chips/u5/ltdc.toml")),
     ("fsmc", include_str!("../chips/u5/fsmc.toml")),
     ("mdf", include_str!("../chips/u5/mdf.toml")),
     ("octospim", include_str!("../chips/u5/octospim.toml")),
@@ -104,7 +111,9 @@ const STM32U545_FILE: &str = include_str!("../chips/u5/stm32u545.toml");
 const STM32U575_FILE: &str = include_str!("../chips/u5/stm32u575.toml");
 const STM32U585_FILE: &str = include_str!("../chips/u5/stm32u585.toml");
 const STM32U595_FILE: &str = include_str!("../chips/u5/stm32u595.toml");
+const STM32U599_FILE: &str = include_str!("../chips/u5/stm32u599.toml");
 const STM32U5A5_FILE: &str = include_str!("../chips/u5/stm32u5a5.toml");
+const STM32U5A9_FILE: &str = include_str!("../chips/u5/stm32u5a9.toml");
 
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
@@ -137,9 +146,19 @@ pub fn stm32u595() -> Result<Chip, Error> {
     load(STM32U595_FILE)
 }
 
+/// The STM32U599xx, as its description files give it.
+pub fn stm32u599() -> Result<Chip, Error> {
+    load(STM32U599_FILE)
+}
+
 /// The STM32U5A5xx, as its description files give it.
 pub fn stm32u5a5() -> Result<Chip, Error> {
     load(STM32U5A5_FILE)
+}
+
+/// The STM32U5A9xx, as its description files give it.
+pub fn stm32u5a9() -> Result<Chip, Error> {
+    load(STM32U5A9_FILE)
 }
 
 /// What [`extras`] gives.

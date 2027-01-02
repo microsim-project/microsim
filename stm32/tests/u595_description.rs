@@ -97,7 +97,7 @@ const ONLY_U5A5: &[&str] = &[
     "OTFDEC2.R3NONCER0: not in the SVD",
 ];
 
-fn expected(is_u5a5: bool) -> BTreeSet<String> {
+pub fn expected(is_u5a5: bool) -> BTreeSet<String> {
     let shared = U545.iter().filter(|line| !ONLY_U545.contains(line));
     let of_chip = |line: &&&str| is_u5a5 || !is_crypto(line.split(['.', ':']).next().unwrap());
     let own = if is_u5a5 { ONLY_U5A5 } else { &[] };

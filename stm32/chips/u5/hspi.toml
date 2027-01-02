@@ -1,0 +1,65 @@
+# The HSPI of the STM32U5 series. RM0456 rev 7 section 30.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+# DS13543 rev 3 tables 28 and 29.
+[signals]
+CLK = "out"
+NCLK = "out"
+NCS = "out"
+DQS0 = "inout"
+DQS1 = "inout"
+IO0 = "inout"
+IO1 = "inout"
+IO2 = "inout"
+IO3 = "inout"
+IO4 = "inout"
+IO5 = "inout"
+IO6 = "inout"
+IO7 = "inout"
+IO8 = "inout"
+IO9 = "inout"
+IO10 = "inout"
+IO11 = "inout"
+IO12 = "inout"
+IO13 = "inout"
+IO14 = "inout"
+IO15 = "inout"
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+DCR1 = { offset = 0x08, reset = 0x0000_0000 }
+DCR2 = { offset = 0x0C, reset = 0x0000_0000 }
+DCR3 = { offset = 0x10, reset = 0x0000_0000 }
+DCR4 = { offset = 0x14, reset = 0x0000_0000 }
+SR = { offset = 0x20, reset = 0x0000_0000 }
+FCR = { offset = 0x24, reset = 0x0000_0000 }
+DLR = { offset = 0x40, reset = 0x0000_0000 }
+AR = { offset = 0x48, reset = 0x0000_0000 }
+DR = { offset = 0x50, reset = 0x0000_0000 }
+PSMKR = { offset = 0x80, reset = 0x0000_0000 }
+PSMAR = { offset = 0x88, reset = 0x0000_0000 }
+PIR = { offset = 0x90, reset = 0x0000_0000 }
+CCR = { offset = 0x100, reset = 0x0000_0000 }
+TCR = { offset = 0x108, reset = 0x0000_0000 }
+IR = { offset = 0x110, reset = 0x0000_0000 }
+ABR = { offset = 0x120, reset = 0x0000_0000 }
+LPTR = { offset = 0x130, reset = 0x0000_0000 }
+WPCCR = { offset = 0x140, reset = 0x0000_0000 }
+WPTCR = { offset = 0x148, reset = 0x0000_0000 }
+WPIR = { offset = 0x150, reset = 0x0000_0000 }
+WPABR = { offset = 0x160, reset = 0x0000_0000 }
+WCCR = { offset = 0x180, reset = 0x0000_0000 }
+WTCR = { offset = 0x188, reset = 0x0000_0000 }
+WIR = { offset = 0x190, reset = 0x0000_0000 }
+WABR = { offset = 0x1A0, reset = 0x0000_0000 }
+HLCR = { offset = 0x200, reset = 0x0000_0000 }
+CALFCR = { offset = 0x210, reset = 0x0000_0000 }
+CALMR = { offset = 0x218, reset = 0x0000_0000 }
+CALSOR = { offset = 0x220, reset = 0x0000_0000 }
+CALSIR = { offset = 0x228, reset = 0x0000_0000 }

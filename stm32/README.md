@@ -1,7 +1,8 @@
 # microsim-stm32
 
 ST's STM32 microcontrollers for Microsim: the STM32C031, STM32G071, STM32F303,
-STM32F411, STM32U535, STM32U545, STM32U575, STM32U585, STM32U595 and STM32U5A5.
+STM32F411, STM32U535, STM32U545, STM32U575, STM32U585, STM32U595, STM32U599,
+STM32U5A5 and STM32U5A9.
 
 The [page of each chip][hardware] has what is not modelled. That stops the run
 with a fault that names it when the firmware touches it.
@@ -16,7 +17,7 @@ Each series needs its feature, and none is on by default:
 | `stm32f3` | STM32F303                                                            |
 | `stm32f4` | STM32F411                                                            |
 | `stm32g0` | STM32G071                                                            |
-| `stm32u5` | STM32U535, STM32U545, STM32U575, STM32U585, STM32U595 and STM32U5A5 |
+| `stm32u5` | STM32U535, STM32U545, STM32U575, STM32U585, STM32U595, STM32U599, STM32U5A5 and STM32U5A9 |
 | `full`    | All of them                                                          |
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).

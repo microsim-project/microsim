@@ -1,0 +1,79 @@
+# The LCD-TFT display controller of the STM32U5 series. RM0456 rev 7 section
+# 43.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global", "error"]
+
+# DS13543 rev 3 tables 28 and 29.
+[signals]
+CLK = "out"
+HSYNC = "out"
+VSYNC = "out"
+DE = "out"
+R0 = "out"
+R1 = "out"
+R2 = "out"
+R3 = "out"
+R4 = "out"
+R5 = "out"
+R6 = "out"
+R7 = "out"
+G0 = "out"
+G1 = "out"
+G2 = "out"
+G3 = "out"
+G4 = "out"
+G5 = "out"
+G6 = "out"
+G7 = "out"
+B0 = "out"
+B1 = "out"
+B2 = "out"
+B3 = "out"
+B4 = "out"
+B5 = "out"
+B6 = "out"
+B7 = "out"
+
+[register]
+SSCR = { offset = 0x08, reset = 0x0000_0000 }
+BPCR = { offset = 0x0C, reset = 0x0000_0000 }
+AWCR = { offset = 0x10, reset = 0x0000_0000 }
+TWCR = { offset = 0x14, reset = 0x0000_0000 }
+GCR = { offset = 0x18, reset = 0x0000_2220 }
+SRCR = { offset = 0x24, reset = 0x0000_0000 }
+BCCR = { offset = 0x2C, reset = 0x0000_0000 }
+IER = { offset = 0x34, reset = 0x0000_0000 }
+ISR = { offset = 0x38, reset = 0x0000_0000 }
+ICR = { offset = 0x3C, reset = 0x0000_0000 }
+LIPCR = { offset = 0x40, reset = 0x0000_0000 }
+CPSR = { offset = 0x44, reset = 0x0000_0000 }
+CDSR = { offset = 0x48, reset = 0x0000_000F }
+L1CR = { offset = 0x84, reset = 0x0000_0000 }
+L1WHPCR = { offset = 0x88, reset = 0x0000_0000 }
+L1WVPCR = { offset = 0x8C, reset = 0x0000_0000 }
+L1CKCR = { offset = 0x90, reset = 0x0000_0000 }
+L1PFCR = { offset = 0x94, reset = 0x0000_0000 }
+L1CACR = { offset = 0x98, reset = 0x0000_00FF }
+L1DCCR = { offset = 0x9C, reset = 0x0000_0000 }
+L1BFCR = { offset = 0xA0, reset = 0x0000_0607 }
+L1CFBAR = { offset = 0xAC, reset = 0x0000_0000 }
+L1CFBLR = { offset = 0xB0, reset = 0x0000_0000 }
+L1CFBLNR = { offset = 0xB4, reset = 0x0000_0000 }
+L1CLUTWR = { offset = 0xC4, reset = 0x0000_0000 }
+L2CR = { offset = 0x104, reset = 0x0000_0000 }
+L2WHPCR = { offset = 0x108, reset = 0x0000_0000 }
+L2WVPCR = { offset = 0x10C, reset = 0x0000_0000 }
+L2CKCR = { offset = 0x110, reset = 0x0000_0000 }
+L2PFCR = { offset = 0x114, reset = 0x0000_0000 }
+L2CACR = { offset = 0x118, reset = 0x0000_00FF }
+L2DCCR = { offset = 0x11C, reset = 0x0000_0000 }
+L2BFCR = { offset = 0x120, reset = 0x0000_0607 }
+L2CFBAR = { offset = 0x12C, reset = 0x0000_0000 }
+L2CFBLR = { offset = 0x130, reset = 0x0000_0000 }
+L2CFBLNR = { offset = 0x134, reset = 0x0000_0000 }
+L2CLUTWR = { offset = 0x144, reset = 0x0000_0000 }

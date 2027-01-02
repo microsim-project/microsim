@@ -1,0 +1,5063 @@
+# The STM32U599xx. DS13633 rev 3 and RM0456 rev 7.
+#
+# Every peripheral's base address and size are the non-secure ones of RM0456
+# table 6, its interrupts from table 186, and its gate from sections 11.8.29 to
+# 11.8.36. The secure aliases, each 0x1000_0000 above, are not described: the
+# module `trustzone` adds them while TZEN is set.
+#
+# It is the STM32U5A9 without AES, SAES, PKA, OTFDEC1 and OTFDEC2, which DS13633
+# table 2 does not have. ST's SVD and RM0456 table 6 have PKA and the OTFDECs for
+# it, without a note.
+#
+# DS13633 has no SHSI, the oscillator of the SAES. RM0456 section 11.8.1 has it
+# for all chips of the series, without a note.
+#
+# Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds, and
+# the look-up table of the GFXMMU.
+
+name = "STM32U599"
+documents = [
+  "DS13633",
+  "RM0456",
+  "ES0553",
+  "AN5593",
+  "PM0264",
+  "100230",
+  "SDEN-756493",
+]
+
+# Signals of no peripheral with registers. DS13633 rev 3 table 26: OSC_IN and
+# OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.
+# BOOT0 selects the boot address, DS13633 table 6. Table 28 gives the pins of
+# the debug port and the trace, the IRTIM's IR_OUT, and CSLEEP, CDSTOP and
+# SRDSTOP, which tell of the low-power modes. Table 28 gives the core's
+# EVENTOUT. NRST is the reset pin, RM0456 section 11.3.2. LSCO is the low-speed
+# clock output of RCC, on the pin of table 26, which also gives RTC_TS,
+# RTC_OUT1, RTC_OUT2 and TAMP_IN1 to TAMP_IN8. WKUP1_0 is what WUSEL1 of
+# PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456 table 97. DS13633 table 26
+# has WKUP1 to WKUP8 on the same pads.
+signals = [
+  "OSC_IN",
+  "OSC_OUT",
+  "OSC32_IN",
+  "OSC32_OUT",
+  "BOOT0",
+  "NRST",
+  "EVENTOUT",
+  "SWDIO",
+  "SWCLK",
+  "SWO",
+  "JTDI",
+  "JTRST",
+  "TRACECLK",
+  "TRACED0",
+  "TRACED1",
+  "TRACED2",
+  "TRACED3",
+  "IR_OUT",
+  "CSLEEP",
+  "CDSTOP",
+  "SRDSTOP",
+  "LSCO",
+  "ADC1_IN1",
+  "ADC1_IN2",
+  "ADC1_IN3",
+  "ADC1_IN4",
+  "ADC1_IN5",
+  "ADC1_IN6",
+  "ADC1_IN7",
+  "ADC1_IN8",
+  "ADC1_IN9",
+  "ADC1_IN10",
+  "ADC1_IN11",
+  "ADC1_IN12",
+  "ADC1_IN13",
+  "ADC1_IN14",
+  "ADC1_IN15",
+  "ADC1_IN16",
+  "ADC1_IN17",
+  "ADC2_IN1",
+  "ADC2_IN2",
+  "ADC2_IN3",
+  "ADC2_IN4",
+  "ADC2_IN5",
+  "ADC2_IN6",
+  "ADC2_IN7",
+  "ADC2_IN8",
+  "ADC2_IN9",
+  "ADC2_IN10",
+  "ADC2_IN11",
+  "ADC2_IN12",
+  "ADC2_IN13",
+  "ADC2_IN14",
+  "ADC2_IN15",
+  "ADC2_IN16",
+  "ADC2_IN17",
+  "ADC4_IN1",
+  "ADC4_IN2",
+  "ADC4_IN3",
+  "ADC4_IN4",
+  "ADC4_IN5",
+  "ADC4_IN6",
+  "ADC4_IN7",
+  "ADC4_IN8",
+  "ADC4_IN9",
+  "ADC4_IN10",
+  "ADC4_IN11",
+  "ADC4_IN15",
+  "ADC4_IN16",
+  "ADC4_IN17",
+  "ADC4_IN18",
+  "ADC4_IN19",
+  "ADC4_IN20",
+  "ADC4_IN22",
+  "ADC4_IN23",
+  "DAC1_OUT1",
+  "DAC1_OUT2",
+  "COMP1_INP1",
+  "COMP1_INP2",
+  "COMP1_INP3",
+  "COMP1_INM1",
+  "COMP1_INM2",
+  "COMP2_INM1",
+  "COMP2_INM2",
+  "COMP2_INP1",
+  "COMP2_INP2",
+  "PVD_IN",
+  "OPAMP1_VINP",
+  "OPAMP1_VINM",
+  "OPAMP1_VINM1",
+  "OPAMP1_VOUT",
+  "OPAMP2_VINM",
+  "OPAMP2_VINM1",
+  "OPAMP2_VINP",
+  "OPAMP2_VOUT",
+  "WKUP1_0",
+  "WKUP1_1",
+  "WKUP1_2",
+  "WKUP2_0",
+  "WKUP2_1",
+  "RTC_TS",
+  "RTC_OUT1",
+  "RTC_OUT2",
+  "WKUP2_2",
+  "WKUP3_0",
+  "WKUP3_1",
+  "WKUP3_2",
+  "WKUP4_0",
+  "WKUP4_1",
+  "WKUP4_2",
+  "WKUP5_0",
+  "WKUP5_1",
+  "WKUP5_2",
+  "WKUP6_0",
+  "WKUP6_1",
+  "WKUP6_2",
+  "WKUP7_0",
+  "WKUP7_1",
+  "WKUP7_2",
+  "WKUP8_0",
+  "WKUP8_1",
+  "WKUP8_2",
+  "TAMP_IN1",
+  "TAMP_IN2",
+  "TAMP_IN3",
+  "TAMP_IN4",
+  "TAMP_IN5",
+  "TAMP_IN6",
+  "TAMP_IN7",
+  "TAMP_IN8",
+  "OTG_HS_DM",
+  "OTG_HS_DP",
+  "OTG_HS_VBUS",
+  "UCPD1_CC1",
+  "UCPD1_CC2",
+  "UCPD1_DBCC1",
+  "UCPD1_DBCC2",
+  "DSI_D0P",
+  "DSI_D0N",
+  "DSI_D1P",
+  "DSI_D1N",
+  "DSI_CKP",
+  "DSI_CKN",
+]
+
+# ES0553 rev 6 table 2 and RM0456 section 75.12.4: the REV_ID of DBGMCU_IDCODE.
+[revisions]
+X = 0x3001
+W = 0x3003
+
+# ES0553 rev 6 gives the core as a Cortex-M33 r0p4, whose CPUID is 0x410F_D214.
+# RM0456 section 22.1: "4 bits of interrupt priority used". DS13633 section
+# 3.22.1 counts 138 maskable interrupt channels, where table 186 numbers
+# DCACHE2's, the chip's last, 138, which makes 139.
+# PM0264 rev 8 table 17: 8 regions in each MPU and in the SAU. RM0456 section
+# 11.4: SysTick's external clock is HCLK "divided by eight", and section 22.2:
+# its calibration value is 0x3E8. Section 11.8.1: the core starts on the MSIS,
+# which section 11.8.2 resets to range 4, 4 MHz.
+[core.armv8m]
+cpuid = 0x410F_D214
+priority_bits = 4
+interrupts = 139
+dsp = true
+fpu = true
+mpu_regions = 8
+security = { sau_regions = 8, mpu_regions = 8 }
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 4_000_000
+checked = true
+
+# RM0456 table 45 and section 2.3.3: the flash from 0x0800_0000, SRAM1 of 768
+# Kbytes from 0x2000_0000 with SRAM2 of 64 Kbytes and SRAM3 and SRAM5 of 832
+# Kbytes each right after it, and SRAM4 of 16 Kbytes from 0x2800_0000. DS13633
+# table 2: 2 or 4 Mbytes of flash.
+#
+# Not described: the system memory at 0x0BF9_0000 and the OTP area at
+# 0x0BFA_0000, which stop the run when touched.
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { start = 0x2000_0000, size = 0xC_0000, checked = true }
+sram2 = { start = 0x200C_0000, size = 0x1_0000, checked = true }
+sram3 = { start = 0x200D_0000, size = 0xD_0000, checked = true }
+sram4 = { start = 0x2800_0000, size = 0x4000, checked = true }
+sram5 = { start = 0x201A_0000, size = 0xD_0000, checked = true }
+bkpsram = { start = 0x4003_6400, size = 0x800, checked = true }
+
+# DS13633 table 2 and section 7: the parts. A Q at the end is the pinout with the
+# SMPS, which all but the LQFP100 come with only. I and J are 2 and 4 Mbytes of
+# flash. A part name leaves out the temperature range.
+[part]
+STM32U599VIT = { package = "LQFP100", memory = { flash = 0x20_0000 }, checked = true }
+STM32U599VJT = { package = "LQFP100", memory = { flash = 0x40_0000 }, checked = true }
+STM32U599VITQ = { package = "LQFP100_SMPS", memory = { flash = 0x20_0000 }, checked = true }
+STM32U599VJTQ = { package = "LQFP100_SMPS", memory = { flash = 0x40_0000 }, checked = true }
+STM32U599ZITQ = { package = "LQFP144_SMPS", memory = { flash = 0x20_0000 }, checked = true }
+STM32U599ZJTQ = { package = "LQFP144_SMPS", memory = { flash = 0x40_0000 }, checked = true }
+STM32U599ZIYQ = { package = "WLCSP150_DSI_SMPS", memory = { flash = 0x20_0000 }, checked = true }
+STM32U599ZJYQ = { package = "WLCSP150_DSI_SMPS", memory = { flash = 0x40_0000 }, checked = true }
+STM32U599BJYQ = { package = "WLCSP208_DSI_SMPS", memory = { flash = 0x40_0000 }, checked = true }
+STM32U599NIHQ = { package = "TFBGA216_DSI_SMPS", memory = { flash = 0x20_0000 }, checked = true }
+STM32U599NJHQ = { package = "TFBGA216_DSI_SMPS", memory = { flash = 0x40_0000 }, checked = true }
+
+# DS13633 table 26: what the pads carry besides their alternate functions: the
+# oscillators' pins, BOOT0, the wake-up pins, and NRST, a pin of its own and no
+# port's. The pins of the DSI are no port's either.
+[pad]
+NRST = { functions = ["NRST"], port = false, checked = true }
+OPAMP1_VINM = { functions = ["OPAMP1_VINM1"], port = false, checked = true }
+OPAMP2_VINM = { functions = ["OPAMP2_VINM1"], port = false, checked = true }
+DSI_D0P = { functions = ["DSI_D0P"], port = false, checked = true }
+DSI_D0N = { functions = ["DSI_D0N"], port = false, checked = true }
+DSI_D1P = { functions = ["DSI_D1P"], port = false, checked = true }
+DSI_D1N = { functions = ["DSI_D1N"], port = false, checked = true }
+DSI_CKP = { functions = ["DSI_CKP"], port = false, checked = true }
+DSI_CKN = { functions = ["DSI_CKN"], port = false, checked = true }
+
+# DS13633 tables 27 and 28: the alternate functions. A function that the tables
+# give two names, such as DCMI_D0/PSSI_D0, has both.
+[pad.PA0]
+af.1 = "TIM2.CH1"
+af.2 = "TIM5.CH1"
+af.3 = "TIM8.ETR"
+af.6 = "SPI3.RDY"
+af.7 = "USART2.CTS"
+af.8 = "UART4.TX"
+af.10 = "OCTOSPIM.P2_NCS"
+af.12 = "SDMMC2.CMD"
+af.13 = "RCC.AUDIOCLK"
+af.14 = "TIM2.ETR"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN5", "ADC2_IN5", "OPAMP1_VINP", "WKUP1_0", "TAMP_IN2"]
+checked = true
+
+[pad.PA1]
+af.0 = "LPTIM1.CH2"
+af.1 = "TIM2.CH2"
+af.2 = "TIM5.CH2"
+af.4 = "I2C1.SMBA"
+af.5 = "SPI1.SCK"
+af.7 = "USART2.RTS_DE"
+af.8 = "UART4.RX"
+af.10 = "OCTOSPIM.P1_DQS"
+af.11 = "LPGPIO1.P0"
+af.14 = "TIM15.CH1N"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN6", "ADC2_IN6", "OPAMP1_VINM", "WKUP3_1", "TAMP_IN5"]
+checked = true
+
+[pad.PA2]
+af.1 = "TIM2.CH3"
+af.2 = "TIM5.CH3"
+af.5 = "SPI1.RDY"
+af.7 = "USART2.TX"
+af.8 = "LPUART1.TX"
+af.10 = "OCTOSPIM.P1_NCS"
+af.11 = "UCPD1.FRSTX1"
+af.14 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN7", "ADC2_IN7", "COMP1_INP3", "WKUP4_0", "LSCO"]
+checked = true
+
+[pad.PA3]
+af.1 = "TIM2.CH4"
+af.2 = "TIM5.CH4"
+af.3 = "SAI1.CK1"
+af.7 = "USART2.RX"
+af.8 = "LPUART1.RX"
+af.10 = "OCTOSPIM.P1_CLK"
+af.11 = "LPGPIO1.P1"
+af.13 = "SAI1.MCLK_A"
+af.14 = "TIM15.CH2"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN8", "ADC2_IN8", "OPAMP1_VOUT", "WKUP5_1"]
+checked = true
+
+[pad.PA4]
+af.3 = "OCTOSPIM.P1_NCS"
+af.5 = "SPI1.NSS"
+af.6 = "SPI3.NSS"
+af.7 = "USART2.CK"
+af.10 = ["DCMI.HSYNC", "PSSI.DE"]
+af.13 = "SAI1.FS_B"
+af.14 = "LPTIM2.CH1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN9", "ADC2_IN9", "ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
+checked = true
+
+[pad.PA5]
+af.0 = "CSLEEP"
+af.1 = "TIM2.CH1"
+af.2 = "TIM2.ETR"
+af.3 = "TIM8.CH1N"
+af.4 = "PSSI.D14"
+af.5 = "SPI1.SCK"
+af.7 = "USART3.RX"
+af.14 = "LPTIM2.ETR"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN10", "ADC2_IN10", "ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
+checked = true
+
+[pad.PA6]
+af.0 = "CDSTOP"
+af.1 = "TIM1.BKIN"
+af.2 = "TIM3.CH1"
+af.3 = "TIM8.BKIN"
+af.4 = ["DCMI.PIXCLK", "PSSI.PDCK"]
+af.5 = "SPI1.MISO"
+af.7 = "USART3.CTS"
+af.8 = "LPUART1.CTS"
+af.10 = "OCTOSPIM.P1_IO3"
+af.11 = "LPGPIO1.P2"
+af.14 = "TIM16.CH1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN11", "ADC2_IN11", "ADC4_IN11", "OPAMP2_VINP", "WKUP7_1"]
+checked = true
+
+[pad.PA7]
+af.0 = "SRDSTOP"
+af.1 = "TIM1.CH1N"
+af.2 = "TIM3.CH2"
+af.3 = "TIM8.CH1N"
+af.4 = "I2C3.SCL"
+af.5 = "SPI1.MOSI"
+af.7 = "USART3.TX"
+af.10 = "OCTOSPIM.P1_IO2"
+af.13 = "LPTIM2.CH2"
+af.14 = "TIM17.CH1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN12", "ADC2_IN12", "ADC4_IN20", "OPAMP2_VINM", "WKUP8_1"]
+checked = true
+
+[pad.PA8]
+af.0 = "RCC.MCO"
+af.1 = "TIM1.CH1"
+af.3 = "SAI1.CK2"
+af.5 = "SPI1.RDY"
+af.7 = "USART1.CK"
+af.10 = "OTG_HS.SOF"
+af.12 = "TRACECLK"
+af.13 = "SAI1.SCK_A"
+af.14 = "LPTIM2.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA9]
+af.1 = "TIM1.CH2"
+af.3 = "SPI2.SCK"
+af.5 = ["DCMI.D0", "PSSI.D0"]
+af.7 = "USART1.TX"
+af.13 = "SAI1.FS_A"
+af.14 = "TIM15.BKIN"
+af.15 = "EVENTOUT"
+functions = ["OTG_HS_VBUS"]
+checked = true
+
+[pad.PA10]
+af.0 = "CRS.SYNC"
+af.1 = "TIM1.CH3"
+af.2 = "LPTIM2.IN2"
+af.3 = "SAI1.D1"
+af.5 = ["DCMI.D1", "PSSI.D1"]
+af.7 = "USART1.RX"
+af.10 = "OTG_HS.ID"
+af.13 = "SAI1.SD_A"
+af.14 = "TIM17.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA11]
+af.1 = "TIM1.CH4"
+af.2 = "TIM1.BKIN2"
+af.5 = "SPI1.MISO"
+af.7 = "USART1.CTS"
+af.9 = "FDCAN1.RX"
+af.15 = "EVENTOUT"
+functions = ["OTG_HS_DM"]
+checked = true
+
+[pad.PA12]
+af.1 = "TIM1.ETR"
+af.5 = "SPI1.MOSI"
+af.6 = "OCTOSPIM.P2_NCS"
+af.7 = "USART1.RTS_DE"
+af.9 = "FDCAN1.TX"
+af.15 = "EVENTOUT"
+functions = ["OTG_HS_DP"]
+checked = true
+
+[pad.PA13]
+af.0 = "SWDIO"
+af.1 = "IR_OUT"
+af.13 = "SAI1.SD_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA14]
+af.0 = "SWCLK"
+af.1 = "LPTIM1.CH1"
+af.4 = "I2C1.SMBA"
+af.5 = "I2C4.SMBA"
+af.10 = "OTG_HS.SOF"
+af.13 = "SAI1.FS_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA15]
+af.0 = "JTDI"
+af.1 = "TIM2.CH1"
+af.2 = "TIM2.ETR"
+af.3 = "USART2.RX"
+af.5 = "SPI1.NSS"
+af.6 = "SPI3.NSS"
+af.7 = "USART3.RTS_DE"
+af.8 = "UART4.RTS_DE"
+af.13 = "SAI2.FS_B"
+af.15 = "EVENTOUT"
+functions = ["UCPD1_CC1"]
+checked = true
+
+[pad.PB0]
+af.1 = "TIM1.CH2N"
+af.2 = "TIM3.CH3"
+af.3 = "TIM8.CH2N"
+af.4 = "LPTIM3.CH1"
+af.5 = "SPI1.NSS"
+af.7 = "USART3.CK"
+af.10 = "OCTOSPIM.P1_IO1"
+af.11 = "LPGPIO1.P9"
+af.12 = "COMP.COMP1_OUT"
+af.13 = "RCC.AUDIOCLK"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN15", "ADC2_IN15", "ADC4_IN18", "OPAMP2_VOUT"]
+checked = true
+
+[pad.PB1]
+af.1 = "TIM1.CH3N"
+af.2 = "TIM3.CH4"
+af.3 = "TIM8.CH3N"
+af.4 = "LPTIM3.CH2"
+af.6 = "MDF1.SDI0"
+af.7 = "USART3.RTS_DE"
+af.8 = "LPUART1.RTS_DE"
+af.10 = "OCTOSPIM.P1_IO0"
+af.11 = "LPGPIO1.P3"
+af.14 = "LPTIM2.IN1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN16", "ADC2_IN16", "ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
+checked = true
+
+[pad.PB2]
+af.1 = "LPTIM1.CH1"
+af.3 = "TIM8.CH4N"
+af.4 = "I2C3.SMBA"
+af.5 = "SPI1.RDY"
+af.6 = "MDF1.CKI0"
+af.8 = "LTDC.B1"
+af.10 = "OCTOSPIM.P1_DQS"
+af.11 = "UCPD1.FRSTX1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN17", "ADC2_IN17", "COMP1_INP2", "WKUP1_1", "RTC_OUT2"]
+checked = true
+
+[pad.PB3]
+af.0 = "SWO"
+af.1 = "TIM2.CH2"
+af.2 = "LPTIM1.CH1"
+af.3 = "ADF1.CCK0"
+af.4 = "I2C1.SDA"
+af.5 = "SPI1.SCK"
+af.6 = "SPI3.SCK"
+af.7 = "USART1.RTS_DE"
+af.10 = "CRS.SYNC"
+af.11 = "LPGPIO1.P11"
+af.12 = "SDMMC2.D2"
+af.13 = "SAI1.SCK_B"
+af.15 = "EVENTOUT"
+functions = ["COMP2_INM2"]
+checked = true
+
+[pad.PB4]
+af.0 = "JTRST"
+af.1 = "LPTIM1.CH2"
+af.2 = "TIM3.CH1"
+af.3 = "ADF1.SDI0"
+af.4 = "I2C3.SDA"
+af.5 = "SPI1.MISO"
+af.6 = "SPI3.MISO"
+af.7 = "USART1.CTS"
+af.8 = "UART5.RTS_DE"
+af.9 = "TSC.G2_IO1"
+af.10 = ["DCMI.D12", "PSSI.D12"]
+af.11 = "LPGPIO1.P12"
+af.12 = "SDMMC2.D3"
+af.13 = "SAI1.MCLK_B"
+af.14 = "TIM17.BKIN"
+af.15 = "EVENTOUT"
+functions = ["COMP2_INP1"]
+checked = true
+
+[pad.PB5]
+af.1 = "LPTIM1.IN1"
+af.2 = "TIM3.CH2"
+af.3 = "OCTOSPIM.P1_NCLK"
+af.4 = "I2C1.SMBA"
+af.5 = "SPI1.MOSI"
+af.6 = "SPI3.MOSI"
+af.7 = "USART1.CK"
+af.8 = "UART5.CTS"
+af.9 = "TSC.G2_IO2"
+af.10 = ["DCMI.D10", "PSSI.D10"]
+af.12 = "COMP.COMP2_OUT"
+af.13 = "SAI1.SD_B"
+af.14 = "TIM16.BKIN"
+af.15 = "EVENTOUT"
+functions = ["UCPD1_DBCC1", "WKUP6_0"]
+checked = true
+
+[pad.PB6]
+af.1 = "LPTIM1.ETR"
+af.2 = "TIM4.CH1"
+af.3 = "TIM8.BKIN2"
+af.4 = "I2C1.SCL"
+af.5 = "I2C4.SCL"
+af.6 = "MDF1.SDI5"
+af.7 = "USART1.TX"
+af.9 = "TSC.G2_IO3"
+af.10 = ["DCMI.D5", "PSSI.D5"]
+af.13 = "SAI1.FS_B"
+af.14 = "TIM16.CH1N"
+af.15 = "EVENTOUT"
+functions = ["COMP2_INP2", "WKUP3_2"]
+checked = true
+
+[pad.PB7]
+af.1 = "LPTIM1.IN2"
+af.2 = "TIM4.CH2"
+af.3 = "TIM8.BKIN"
+af.4 = "I2C1.SDA"
+af.5 = "I2C4.SDA"
+af.6 = "MDF1.CKI5"
+af.7 = "USART1.RX"
+af.8 = "UART4.CTS"
+af.9 = "TSC.G2_IO4"
+af.10 = ["DCMI.VSYNC", "PSSI.RDY"]
+af.12 = "FMC.NL"
+af.14 = "TIM17.CH1N"
+af.15 = "EVENTOUT"
+functions = ["COMP2_INM1", "PVD_IN", "WKUP4_2"]
+checked = true
+
+[pad.PB8]
+af.2 = "TIM4.CH3"
+af.3 = "SAI1.CK1"
+af.4 = "I2C1.SCL"
+af.5 = "MDF1.CCK0"
+af.6 = "SPI3.RDY"
+af.7 = "LTDC.B1"
+af.8 = "SDMMC1.CKIN"
+af.9 = "FDCAN1.RX"
+af.10 = ["DCMI.D6", "PSSI.D6"]
+af.11 = "SDMMC2.D4"
+af.12 = "SDMMC1.D4"
+af.13 = "SAI1.MCLK_A"
+af.14 = "TIM16.CH1"
+af.15 = "EVENTOUT"
+functions = ["WKUP5_2"]
+checked = true
+
+[pad.PB9]
+af.1 = "IR_OUT"
+af.2 = "TIM4.CH4"
+af.3 = "SAI1.D2"
+af.4 = "I2C1.SDA"
+af.5 = "SPI2.NSS"
+af.8 = "SDMMC1.CDIR"
+af.9 = "FDCAN1.TX"
+af.10 = ["DCMI.D7", "PSSI.D7"]
+af.11 = "SDMMC2.D5"
+af.12 = "SDMMC1.D5"
+af.13 = "SAI1.FS_A"
+af.14 = "TIM17.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB10]
+af.1 = "TIM2.CH3"
+af.2 = "LPTIM3.CH1"
+af.3 = "I2C4.SCL"
+af.4 = "I2C2.SCL"
+af.5 = "SPI2.SCK"
+af.7 = "USART3.TX"
+af.8 = "LPUART1.RX"
+af.9 = "TSC.SYNC"
+af.10 = "OCTOSPIM.P1_CLK"
+af.11 = "LPGPIO1.P4"
+af.12 = "COMP.COMP1_OUT"
+af.13 = "SAI1.SCK_A"
+af.15 = "EVENTOUT"
+functions = ["WKUP8_2"]
+checked = true
+
+[pad.PB11]
+af.1 = "TIM2.CH4"
+af.3 = "I2C4.SDA"
+af.4 = "I2C2.SDA"
+af.5 = "SPI2.RDY"
+af.7 = "USART3.RX"
+af.8 = "LPUART1.TX"
+af.10 = "OCTOSPIM.P1_NCS"
+af.12 = "COMP.COMP2_OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB12]
+af.1 = "TIM1.BKIN"
+af.2 = "I2C6.SMBA"
+af.4 = "I2C2.SMBA"
+af.5 = "SPI2.NSS"
+af.6 = "MDF1.SDI1"
+af.7 = "USART3.CK"
+af.8 = "LPUART1.RTS_DE"
+af.9 = "TSC.G1_IO1"
+af.10 = "OCTOSPIM.P1_NCLK"
+af.13 = "SAI2.FS_A"
+af.14 = "TIM15.BKIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB13]
+af.1 = "TIM1.CH1N"
+af.2 = "LPTIM3.IN1"
+af.4 = "I2C2.SCL"
+af.5 = "SPI2.SCK"
+af.6 = "MDF1.CKI1"
+af.7 = "USART3.CTS"
+af.8 = "LPUART1.CTS"
+af.9 = "TSC.G1_IO2"
+af.13 = "SAI2.SCK_A"
+af.14 = "TIM15.CH1N"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB14]
+af.1 = "TIM1.CH2N"
+af.2 = "LPTIM3.ETR"
+af.3 = "TIM8.CH2N"
+af.4 = "I2C2.SDA"
+af.5 = "SPI2.MISO"
+af.6 = "MDF1.SDI2"
+af.7 = "USART3.RTS_DE"
+af.9 = "TSC.G1_IO3"
+af.12 = "SDMMC2.D0"
+af.13 = "SAI2.MCLK_A"
+af.14 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+functions = ["UCPD1_DBCC2"]
+checked = true
+
+[pad.PB15]
+af.0 = "RTC.REFIN"
+af.1 = "TIM1.CH3N"
+af.2 = "LPTIM2.IN2"
+af.3 = "TIM8.CH3N"
+af.5 = "SPI2.MOSI"
+af.6 = "MDF1.CKI2"
+af.11 = "FMC.NBL1"
+af.12 = "SDMMC2.D1"
+af.13 = "SAI2.SD_A"
+af.14 = "TIM15.CH2"
+af.15 = "EVENTOUT"
+functions = ["UCPD1_CC2", "WKUP7_0"]
+checked = true
+
+[pad.PC0]
+af.1 = "LPTIM1.IN1"
+af.3 = "OCTOSPIM.P1_IO7"
+af.4 = "I2C3.SCL"
+af.5 = "SPI2.RDY"
+af.6 = "MDF1.SDI4"
+af.7 = "USART6.CTS"
+af.8 = "LPUART1.RX"
+af.12 = "SDMMC1.D5"
+af.13 = "SAI2.FS_A"
+af.14 = "LPTIM2.IN1"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN1", "ADC2_IN1", "ADC4_IN1"]
+checked = true
+
+[pad.PC1]
+af.0 = "TRACED0"
+af.1 = "LPTIM1.CH1"
+af.3 = "SPI2.MOSI"
+af.4 = "I2C3.SDA"
+af.6 = "MDF1.CKI4"
+af.7 = "USART6.CK"
+af.8 = "LPUART1.TX"
+af.10 = "OCTOSPIM.P1_IO4"
+af.12 = "SDMMC2.CK"
+af.13 = "SAI1.SD_A"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN2", "ADC2_IN2", "ADC4_IN2"]
+checked = true
+
+[pad.PC2]
+af.1 = "LPTIM1.IN2"
+af.5 = "SPI2.MISO"
+af.6 = "MDF1.CCK1"
+af.7 = "USART6.RX"
+af.10 = "OCTOSPIM.P1_IO5"
+af.11 = "LPGPIO1.P5"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN3", "ADC2_IN3", "ADC4_IN3"]
+checked = true
+
+[pad.PC3]
+af.1 = "LPTIM1.ETR"
+af.2 = "LPTIM3.CH1"
+af.3 = "SAI1.D1"
+af.5 = "SPI2.MOSI"
+af.7 = "USART6.TX"
+af.10 = "OCTOSPIM.P1_IO6"
+af.13 = "SAI1.SD_A"
+af.14 = "LPTIM2.ETR"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN4", "ADC2_IN4", "ADC4_IN4"]
+checked = true
+
+[pad.PC4]
+af.2 = "I2C6.SMBA"
+af.7 = "USART3.TX"
+af.10 = "OCTOSPIM.P1_IO7"
+af.15 = "EVENTOUT"
+functions = ["ADC1_IN13", "ADC2_IN13", "ADC4_IN22", "COMP1_INM2"]
+checked = true
+
+[pad.PC5]
+af.1 = "TIM1.CH4N"
+af.3 = "SAI1.D3"
+af.4 = "PSSI.D15"
+af.7 = "USART3.RX"
+af.15 = "EVENTOUT"
+functions = [
+  "ADC1_IN14",
+  "ADC2_IN14",
+  "ADC4_IN23",
+  "COMP1_INP1",
+  "WKUP5_0",
+  "TAMP_IN4",
+]
+checked = true
+
+[pad.PC6]
+af.0 = "CSLEEP"
+af.2 = "TIM3.CH1"
+af.3 = "TIM8.CH1"
+af.6 = "MDF1.CKI3"
+af.7 = "LTDC.R0"
+af.8 = "SDMMC1.D0DIR"
+af.9 = "TSC.G4_IO1"
+af.10 = ["DCMI.D0", "PSSI.D0"]
+af.11 = "SDMMC2.D6"
+af.12 = "SDMMC1.D6"
+af.13 = "SAI2.MCLK_A"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC7]
+af.0 = "CDSTOP"
+af.2 = "TIM3.CH2"
+af.3 = "TIM8.CH2"
+af.6 = "MDF1.SDI3"
+af.7 = "LTDC.R1"
+af.8 = "SDMMC1.D123DIR"
+af.9 = "TSC.G4_IO2"
+af.10 = ["DCMI.D1", "PSSI.D1"]
+af.11 = "SDMMC2.D7"
+af.12 = "SDMMC1.D7"
+af.13 = "SAI2.MCLK_B"
+af.14 = "LPTIM2.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC8]
+af.0 = "SRDSTOP"
+af.2 = "TIM3.CH3"
+af.3 = "TIM8.CH3"
+af.7 = "USART6.RX"
+af.9 = "TSC.G4_IO3"
+af.10 = ["DCMI.D2", "PSSI.D2"]
+af.12 = "SDMMC1.D0"
+af.14 = "LPTIM3.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC9]
+af.0 = "TRACED0"
+af.1 = "TIM8.BKIN2"
+af.2 = "TIM3.CH4"
+af.3 = "TIM8.CH4"
+af.4 = ["DCMI.D3", "PSSI.D3"]
+af.7 = "USART6.TX"
+af.9 = "TSC.G4_IO4"
+af.12 = "SDMMC1.D1"
+af.14 = "LPTIM3.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC10]
+af.0 = "TRACED1"
+af.2 = "LPTIM3.ETR"
+af.3 = "ADF1.CCK1"
+af.6 = "SPI3.SCK"
+af.7 = "USART3.TX"
+af.8 = "UART4.TX"
+af.9 = "TSC.G3_IO2"
+af.10 = ["DCMI.D8", "PSSI.D8"]
+af.11 = "LPGPIO1.P8"
+af.12 = "SDMMC1.D2"
+af.13 = "SAI2.SCK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC11]
+af.2 = "LPTIM3.IN1"
+af.3 = "ADF1.SDI0"
+af.4 = ["DCMI.D2", "PSSI.D2"]
+af.5 = "OCTOSPIM.P1_NCS"
+af.6 = "SPI3.MISO"
+af.7 = "USART3.RX"
+af.8 = "UART4.RX"
+af.9 = "TSC.G3_IO3"
+af.10 = ["DCMI.D4", "PSSI.D4"]
+af.11 = "UCPD1.FRSTX2"
+af.12 = "SDMMC1.D3"
+af.13 = "SAI2.MCLK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC12]
+af.0 = "TRACED3"
+af.6 = "SPI3.MOSI"
+af.7 = "USART3.CK"
+af.8 = "UART5.TX"
+af.9 = "TSC.G3_IO4"
+af.10 = ["DCMI.D9", "PSSI.D9"]
+af.11 = "LPGPIO1.P10"
+af.12 = "SDMMC1.CK"
+af.13 = "SAI2.SD_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC13]
+af.15 = "EVENTOUT"
+functions = ["WKUP2_1", "RTC_TS", "RTC_OUT1", "TAMP_IN1"]
+output = "power_switch"
+checked = true
+
+[pad.PC14]
+af.15 = "EVENTOUT"
+functions = ["OSC32_IN"]
+output = "FT_o"
+checked = true
+
+[pad.PC15]
+af.15 = "EVENTOUT"
+functions = ["OSC32_OUT"]
+output = "FT_o"
+checked = true
+
+[pad.PD0]
+af.2 = "I2C6.SDA"
+af.3 = "TIM8.CH4N"
+af.4 = "I2C5.SDA"
+af.5 = "SPI2.NSS"
+af.8 = "LTDC.B4"
+af.9 = "FDCAN1.RX"
+af.12 = ["FMC.D2", "FMC.AD2"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD1]
+af.2 = "I2C6.SCL"
+af.4 = "I2C5.SCL"
+af.5 = "SPI2.SCK"
+af.8 = "LTDC.B5"
+af.9 = "FDCAN1.TX"
+af.12 = ["FMC.D3", "FMC.AD3"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD2]
+af.0 = "TRACED2"
+af.2 = "TIM3.ETR"
+af.4 = "I2C5.SMBA"
+af.7 = "USART3.RTS_DE"
+af.8 = "UART5.RX"
+af.9 = "TSC.SYNC"
+af.10 = ["DCMI.D11", "PSSI.D11"]
+af.11 = "LPGPIO1.P7"
+af.12 = "SDMMC1.CMD"
+af.13 = "LPTIM4.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD3]
+af.2 = "I2C6.SMBA"
+af.3 = "SPI2.SCK"
+af.4 = ["DCMI.D5", "PSSI.D5"]
+af.5 = "SPI2.MISO"
+af.6 = "MDF1.SDI0"
+af.7 = "USART2.CTS"
+af.8 = "LTDC.CLK"
+af.10 = "OCTOSPIM.P2_NCS"
+af.12 = "FMC.CLK"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD4]
+af.5 = "SPI2.MOSI"
+af.6 = "MDF1.CKI0"
+af.7 = "USART2.RTS_DE"
+af.10 = "OCTOSPIM.P1_IO4"
+af.12 = "FMC.NOE"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD5]
+af.5 = "SPI2.RDY"
+af.7 = "USART2.TX"
+af.10 = "OCTOSPIM.P1_IO5"
+af.12 = "FMC.NWE"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD6]
+af.3 = "SAI1.D1"
+af.4 = ["DCMI.D10", "PSSI.D10"]
+af.5 = "SPI3.MOSI"
+af.6 = "MDF1.SDI1"
+af.7 = "USART2.RX"
+af.8 = "LTDC.DE"
+af.10 = "OCTOSPIM.P1_IO6"
+af.11 = "SDMMC2.CK"
+af.12 = "FMC.NWAIT"
+af.13 = "SAI1.SD_A"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD7]
+af.6 = "MDF1.CKI1"
+af.7 = "USART2.CK"
+af.10 = "OCTOSPIM.P1_IO7"
+af.11 = "SDMMC2.CMD"
+af.12 = ["FMC.NCE", "FMC.NE1"]
+af.13 = "LPTIM4.OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD8]
+af.7 = "USART3.TX"
+af.8 = "LTDC.R3"
+af.10 = ["DCMI.HSYNC", "PSSI.DE"]
+af.12 = ["FMC.D13", "FMC.AD13"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD9]
+af.2 = "LPTIM2.IN2"
+af.7 = "USART3.RX"
+af.8 = "LTDC.R4"
+af.10 = ["DCMI.PIXCLK", "PSSI.PDCK"]
+af.12 = ["FMC.D14", "FMC.AD14"]
+af.13 = "SAI2.MCLK_A"
+af.14 = "LPTIM3.IN1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD10]
+af.2 = "LPTIM2.CH2"
+af.4 = "I2C5.SMBA"
+af.7 = "USART3.CK"
+af.8 = "LTDC.R5"
+af.9 = "TSC.G6_IO1"
+af.12 = ["FMC.D15", "FMC.AD15"]
+af.13 = "SAI2.SCK_A"
+af.14 = "LPTIM3.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD11]
+af.4 = "I2C4.SMBA"
+af.7 = "USART3.CTS"
+af.8 = "LTDC.R6"
+af.9 = "TSC.G6_IO2"
+af.12 = ["FMC.CLE", "FMC.A16"]
+af.13 = "SAI2.SD_A"
+af.14 = "LPTIM2.ETR"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN15"]
+checked = true
+
+[pad.PD12]
+af.2 = "TIM4.CH1"
+af.4 = "I2C4.SCL"
+af.7 = "USART3.RTS_DE"
+af.8 = "LTDC.R7"
+af.9 = "TSC.G6_IO3"
+af.12 = ["FMC.ALE", "FMC.A17"]
+af.13 = "SAI2.FS_A"
+af.14 = "LPTIM2.IN1"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN16"]
+checked = true
+
+[pad.PD13]
+af.2 = "TIM4.CH2"
+af.4 = "I2C4.SDA"
+af.7 = "USART6.CTS"
+af.8 = "LTDC.VSYNC"
+af.9 = "TSC.G6_IO4"
+af.11 = "LPGPIO1.P6"
+af.12 = "FMC.A18"
+af.13 = "LPTIM4.IN1"
+af.14 = "LPTIM2.CH1"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN17"]
+checked = true
+
+[pad.PD14]
+af.2 = "TIM4.CH3"
+af.7 = "USART6.CK"
+af.8 = "LTDC.B2"
+af.12 = ["FMC.D0", "FMC.AD0"]
+af.14 = "LPTIM3.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD15]
+af.2 = "TIM4.CH4"
+af.7 = "USART6.RTS_DE"
+af.8 = "LTDC.B3"
+af.12 = ["FMC.D1", "FMC.AD1"]
+af.14 = "LPTIM3.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE0]
+af.2 = "TIM4.ETR"
+af.7 = "USART6.RX"
+af.8 = "LTDC.HSYNC"
+af.10 = ["DCMI.D2", "PSSI.D2"]
+af.11 = "LPGPIO1.P13"
+af.12 = "FMC.NBL0"
+af.14 = "TIM16.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE1]
+af.7 = "USART6.TX"
+af.8 = "LTDC.VSYNC"
+af.10 = ["DCMI.D3", "PSSI.D3"]
+af.12 = "FMC.NBL1"
+af.14 = "TIM17.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE2]
+af.0 = "TRACECLK"
+af.2 = "TIM3.ETR"
+af.3 = "SAI1.CK1"
+af.7 = "USART6.CK"
+af.8 = "LTDC.R0"
+af.9 = "TSC.G7_IO1"
+af.11 = "LPGPIO1.P14"
+af.12 = "FMC.A23"
+af.13 = "SAI1.MCLK_A"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE3]
+af.0 = "TRACED0"
+af.2 = "TIM3.CH1"
+af.3 = "OCTOSPIM.P1_DQS"
+af.7 = "USART6.CTS"
+af.8 = "LTDC.R1"
+af.9 = "TSC.G7_IO2"
+af.11 = "LPGPIO1.P15"
+af.12 = "FMC.A19"
+af.13 = "SAI1.SD_B"
+af.15 = "EVENTOUT"
+functions = ["TAMP_IN6"]
+checked = true
+
+[pad.PE4]
+af.0 = "TRACED1"
+af.2 = "TIM3.CH2"
+af.3 = "SAI1.D2"
+af.6 = "MDF1.SDI3"
+af.7 = "USART6.RTS_DE"
+af.8 = "LTDC.B0"
+af.9 = "TSC.G7_IO3"
+af.10 = ["DCMI.D4", "PSSI.D4"]
+af.12 = "FMC.A20"
+af.13 = "SAI1.FS_A"
+af.15 = "EVENTOUT"
+functions = ["WKUP1_2", "TAMP_IN7"]
+checked = true
+
+[pad.PE5]
+af.0 = "TRACED2"
+af.2 = "TIM3.CH3"
+af.3 = "SAI1.CK2"
+af.6 = "MDF1.CKI3"
+af.8 = "LTDC.G0"
+af.9 = "TSC.G7_IO4"
+af.10 = ["DCMI.D6", "PSSI.D6"]
+af.12 = "FMC.A21"
+af.13 = "SAI1.SCK_A"
+af.15 = "EVENTOUT"
+functions = ["WKUP2_2", "TAMP_IN8"]
+checked = true
+
+[pad.PE6]
+af.0 = "TRACED3"
+af.2 = "TIM3.CH4"
+af.3 = "SAI1.D1"
+af.8 = "LTDC.G1"
+af.10 = ["DCMI.D7", "PSSI.D7"]
+af.12 = "FMC.A22"
+af.13 = "SAI1.SD_A"
+af.15 = "EVENTOUT"
+functions = ["WKUP3_0", "TAMP_IN3"]
+checked = true
+
+[pad.PE7]
+af.1 = "TIM1.ETR"
+af.6 = "MDF1.SDI2"
+af.8 = "LTDC.B6"
+af.12 = ["FMC.D4", "FMC.AD4"]
+af.13 = "SAI1.SD_B"
+af.15 = "EVENTOUT"
+functions = ["WKUP6_2"]
+checked = true
+
+[pad.PE8]
+af.1 = "TIM1.CH1N"
+af.6 = "MDF1.CKI2"
+af.8 = "LTDC.B7"
+af.12 = ["FMC.D5", "FMC.AD5"]
+af.13 = "SAI1.SCK_B"
+af.15 = "EVENTOUT"
+functions = ["WKUP7_2"]
+checked = true
+
+[pad.PE9]
+af.1 = "TIM1.CH1"
+af.3 = "ADF1.CCK0"
+af.6 = "MDF1.CCK0"
+af.8 = "LTDC.G2"
+af.10 = "OCTOSPIM.P1_NCLK"
+af.12 = ["FMC.D6", "FMC.AD6"]
+af.13 = "SAI1.FS_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE10]
+af.1 = "TIM1.CH2N"
+af.3 = "ADF1.SDI0"
+af.6 = "MDF1.SDI4"
+af.8 = "LTDC.G3"
+af.9 = "TSC.G5_IO1"
+af.10 = "OCTOSPIM.P1_CLK"
+af.12 = ["FMC.D7", "FMC.AD7"]
+af.13 = "SAI1.MCLK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE11]
+af.1 = "TIM1.CH2"
+af.5 = "SPI1.RDY"
+af.6 = "MDF1.CKI4"
+af.8 = "LTDC.G4"
+af.9 = "TSC.G5_IO2"
+af.10 = "OCTOSPIM.P1_NCS"
+af.12 = ["FMC.D8", "FMC.AD8"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE12]
+af.1 = "TIM1.CH3N"
+af.5 = "SPI1.NSS"
+af.6 = "MDF1.SDI5"
+af.8 = "LTDC.G5"
+af.9 = "TSC.G5_IO3"
+af.10 = "OCTOSPIM.P1_IO0"
+af.12 = ["FMC.D9", "FMC.AD9"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE13]
+af.1 = "TIM1.CH3"
+af.5 = "SPI1.SCK"
+af.6 = "MDF1.CKI5"
+af.8 = "LTDC.G6"
+af.9 = "TSC.G5_IO4"
+af.10 = "OCTOSPIM.P1_IO1"
+af.12 = ["FMC.D10", "FMC.AD10"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE14]
+af.1 = "TIM1.CH4"
+af.2 = "TIM1.BKIN2"
+af.5 = "SPI1.MISO"
+af.8 = "LTDC.G7"
+af.10 = "OCTOSPIM.P1_IO2"
+af.12 = ["FMC.D11", "FMC.AD11"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PE15]
+af.1 = "TIM1.BKIN"
+af.3 = "TIM1.CH4N"
+af.5 = "SPI1.MOSI"
+af.8 = "LTDC.R2"
+af.10 = "OCTOSPIM.P1_IO3"
+af.12 = ["FMC.D12", "FMC.AD12"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF0]
+af.2 = "I2C6.SDA"
+af.4 = "I2C2.SDA"
+af.5 = "OCTOSPIM.P2_IO0"
+af.7 = "USART6.TX"
+af.12 = "FMC.A0"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF1]
+af.2 = "I2C6.SCL"
+af.4 = "I2C2.SCL"
+af.5 = "OCTOSPIM.P2_IO1"
+af.7 = "USART6.RX"
+af.12 = "FMC.A1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF2]
+af.2 = "LPTIM3.CH2"
+af.4 = "I2C2.SMBA"
+af.5 = "OCTOSPIM.P2_IO2"
+af.7 = "USART6.CK"
+af.12 = "FMC.A2"
+af.15 = "EVENTOUT"
+functions = ["WKUP8_0"]
+checked = true
+
+[pad.PF3]
+af.2 = "LPTIM3.IN1"
+af.3 = "ADF1.CCK0"
+af.5 = "OCTOSPIM.P2_IO3"
+af.6 = "MDF1.CCK0"
+af.7 = "USART6.CTS"
+af.8 = "UART5.TX"
+af.12 = "FMC.A3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF4]
+af.2 = "LPTIM3.ETR"
+af.3 = "ADF1.SDI0"
+af.5 = "OCTOSPIM.P2_CLK"
+af.6 = "MDF1.SDI0"
+af.7 = "USART6.RTS_DE"
+af.8 = "UART5.RX"
+af.12 = "FMC.A4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF5]
+af.2 = "LPTIM3.CH1"
+af.5 = "OCTOSPIM.P2_NCLK"
+af.6 = "MDF1.CKI0"
+af.12 = "FMC.A5"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF6]
+af.1 = "TIM5.ETR"
+af.2 = "TIM5.CH1"
+af.4 = ["DCMI.D12", "PSSI.D12"]
+af.5 = "OCTOSPIM.P2_NCS"
+af.10 = "OCTOSPIM.P1_IO3"
+af.13 = "SAI1.SD_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF7]
+af.2 = "TIM5.CH2"
+af.9 = "FDCAN1.RX"
+af.10 = "OCTOSPIM.P1_IO2"
+af.13 = "SAI1.MCLK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF8]
+af.2 = "TIM5.CH3"
+af.4 = "PSSI.D14"
+af.9 = "FDCAN1.TX"
+af.10 = "OCTOSPIM.P1_IO0"
+af.13 = "SAI1.SCK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF9]
+af.2 = "TIM5.CH4"
+af.4 = "PSSI.D15"
+af.10 = "OCTOSPIM.P1_IO1"
+af.13 = "SAI1.FS_B"
+af.14 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF10]
+af.3 = "OCTOSPIM.P1_CLK"
+af.4 = "PSSI.D15"
+af.6 = "MDF1.CCK1"
+af.10 = ["DCMI.D11", "PSSI.D11"]
+af.11 = "DSI.TE"
+af.13 = "SAI1.D3"
+af.14 = "TIM15.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF11]
+af.3 = "OCTOSPIM.P1_NCLK"
+af.8 = "LTDC.DE"
+af.10 = ["DCMI.D12", "PSSI.D12"]
+af.11 = "DSI.TE"
+af.13 = "LPTIM4.IN1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF12]
+af.5 = "OCTOSPIM.P2_DQS"
+af.8 = "LTDC.B0"
+af.12 = "FMC.A6"
+af.13 = "LPTIM4.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF13]
+af.4 = "I2C4.SMBA"
+af.8 = "LTDC.B1"
+af.11 = "UCPD1.FRSTX2"
+af.12 = "FMC.A7"
+af.13 = "LPTIM4.OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PF14]
+af.4 = "I2C4.SCL"
+af.8 = "LTDC.G0"
+af.9 = "TSC.G8_IO1"
+af.12 = "FMC.A8"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN5"]
+checked = true
+
+[pad.PF15]
+af.4 = "I2C4.SDA"
+af.8 = "LTDC.G1"
+af.9 = "TSC.G8_IO2"
+af.12 = "FMC.A9"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN6"]
+checked = true
+
+[pad.PG0]
+af.5 = "OCTOSPIM.P2_IO4"
+af.9 = "TSC.G8_IO3"
+af.12 = "FMC.A10"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN7"]
+checked = true
+
+[pad.PG1]
+af.5 = "OCTOSPIM.P2_IO5"
+af.9 = "TSC.G8_IO4"
+af.12 = "FMC.A11"
+af.15 = "EVENTOUT"
+functions = ["ADC4_IN8"]
+checked = true
+
+[pad.PG2]
+af.5 = "SPI1.SCK"
+af.12 = "FMC.A12"
+af.13 = "SAI2.SCK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG3]
+af.5 = "SPI1.MISO"
+af.12 = "FMC.A13"
+af.13 = "SAI2.FS_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG4]
+af.5 = "SPI1.MOSI"
+af.12 = "FMC.A14"
+af.13 = "SAI2.MCLK_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG5]
+af.5 = "SPI1.NSS"
+af.8 = "LPUART1.CTS"
+af.11 = "DSI.TE"
+af.12 = "FMC.A15"
+af.13 = "SAI2.SD_B"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG6]
+af.3 = "OCTOSPIM.P1_DQS"
+af.4 = "I2C3.SMBA"
+af.5 = "SPI1.RDY"
+af.7 = "LTDC.R1"
+af.8 = "LPUART1.RTS_DE"
+af.11 = "UCPD1.FRSTX1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG7]
+af.3 = "SAI1.CK1"
+af.4 = "I2C3.SCL"
+af.5 = "OCTOSPIM.P2_DQS"
+af.6 = "MDF1.CCK0"
+af.8 = "LPUART1.TX"
+af.11 = "UCPD1.FRSTX2"
+af.12 = "FMC.INT"
+af.13 = "SAI1.MCLK_A"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG8]
+af.4 = "I2C3.SDA"
+af.8 = "LPUART1.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG9]
+af.5 = "OCTOSPIM.P2_IO6"
+af.6 = "SPI3.SCK"
+af.7 = "USART1.TX"
+af.12 = ["FMC.NCE", "FMC.NE2"]
+af.13 = "SAI2.SCK_A"
+af.14 = "TIM15.CH1N"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG10]
+af.1 = "LPTIM1.IN1"
+af.5 = "OCTOSPIM.P2_IO7"
+af.6 = "SPI3.MISO"
+af.7 = "USART1.RX"
+af.12 = "FMC.NE3"
+af.13 = "SAI2.FS_A"
+af.14 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG11]
+af.1 = "LPTIM1.IN2"
+af.3 = "OCTOSPIM.P1_IO5"
+af.6 = "SPI3.MOSI"
+af.7 = "USART1.CTS"
+af.13 = "SAI2.MCLK_A"
+af.14 = "TIM15.CH2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG12]
+af.1 = "LPTIM1.ETR"
+af.5 = "OCTOSPIM.P2_NCS"
+af.6 = "SPI3.NSS"
+af.7 = "USART1.RTS_DE"
+af.12 = "FMC.NE4"
+af.13 = "SAI2.SD_A"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG13]
+af.4 = "I2C1.SDA"
+af.6 = "SPI3.RDY"
+af.7 = "USART1.CK"
+af.8 = "LTDC.R0"
+af.12 = "FMC.A24"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG14]
+af.1 = "LPTIM1.CH2"
+af.4 = "I2C1.SCL"
+af.8 = "LTDC.R1"
+af.12 = "FMC.A25"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PG15]
+af.1 = "LPTIM1.CH1"
+af.4 = "I2C1.SMBA"
+af.5 = "OCTOSPIM.P2_DQS"
+af.10 = ["DCMI.D13", "PSSI.D13"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH0]
+af.15 = "EVENTOUT"
+functions = ["OSC_IN"]
+checked = true
+
+[pad.PH1]
+af.15 = "EVENTOUT"
+functions = ["OSC_OUT"]
+checked = true
+
+[pad.PH2]
+af.3 = "OCTOSPIM.P1_IO4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH3]
+af.15 = "EVENTOUT"
+functions = ["BOOT0"]
+checked = true
+
+[pad.PH4]
+af.2 = "I2C5.SDA"
+af.4 = "I2C2.SCL"
+af.5 = "OCTOSPIM.P2_DQS"
+af.10 = "PSSI.D14"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH5]
+af.2 = "I2C5.SCL"
+af.4 = "I2C2.SDA"
+af.10 = ["DCMI.PIXCLK", "PSSI.PDCK"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH6]
+af.2 = "I2C5.SMBA"
+af.4 = "I2C2.SMBA"
+af.5 = "OCTOSPIM.P2_CLK"
+af.10 = ["DCMI.D8", "PSSI.D8"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH7]
+af.4 = "I2C3.SCL"
+af.5 = "OCTOSPIM.P2_NCLK"
+af.10 = ["DCMI.D9", "PSSI.D9"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH8]
+af.4 = "I2C3.SDA"
+af.5 = "OCTOSPIM.P2_IO3"
+af.10 = ["DCMI.HSYNC", "PSSI.DE"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH9]
+af.4 = "I2C3.SMBA"
+af.5 = "OCTOSPIM.P2_IO4"
+af.8 = "HSPI1.NCS"
+af.10 = ["DCMI.D0", "PSSI.D0"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH10]
+af.2 = "TIM5.CH1"
+af.5 = "OCTOSPIM.P2_IO5"
+af.8 = "HSPI1.IO0"
+af.10 = ["DCMI.D1", "PSSI.D1"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH11]
+af.2 = "TIM5.CH2"
+af.5 = "OCTOSPIM.P2_IO6"
+af.8 = "HSPI1.IO1"
+af.10 = ["DCMI.D2", "PSSI.D2"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH12]
+af.2 = "TIM5.CH3"
+af.3 = "TIM8.CH4N"
+af.5 = "OCTOSPIM.P2_IO7"
+af.8 = "HSPI1.IO2"
+af.10 = ["DCMI.D3", "PSSI.D3"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH13]
+af.3 = "TIM8.CH1N"
+af.8 = "HSPI1.IO3"
+af.9 = "FDCAN1.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH14]
+af.3 = "TIM8.CH2N"
+af.8 = "HSPI1.IO4"
+af.9 = "FDCAN1.RX"
+af.10 = ["DCMI.D4", "PSSI.D4"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PH15]
+af.3 = "TIM8.CH3N"
+af.5 = "OCTOSPIM.P2_IO6"
+af.8 = "HSPI1.IO5"
+af.10 = ["DCMI.D11", "PSSI.D11"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI0]
+af.2 = "TIM5.CH4"
+af.3 = "OCTOSPIM.P1_IO5"
+af.5 = "SPI2.NSS"
+af.8 = "HSPI1.IO6"
+af.10 = ["DCMI.D13", "PSSI.D13"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI1]
+af.5 = "SPI2.SCK"
+af.6 = "OCTOSPIM.P2_IO2"
+af.8 = "HSPI1.IO7"
+af.10 = ["DCMI.D8", "PSSI.D8"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI2]
+af.3 = "TIM8.CH4"
+af.5 = "SPI2.MISO"
+af.6 = "OCTOSPIM.P2_IO1"
+af.8 = "HSPI1.DQS0"
+af.10 = ["DCMI.D9", "PSSI.D9"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI3]
+af.3 = "TIM8.ETR"
+af.5 = "SPI2.MOSI"
+af.6 = "OCTOSPIM.P2_IO0"
+af.8 = "HSPI1.CLK"
+af.10 = ["DCMI.D10", "PSSI.D10"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI4]
+af.3 = "TIM8.BKIN"
+af.5 = "SPI2.RDY"
+af.8 = "HSPI1.NCLK"
+af.10 = ["DCMI.D5", "PSSI.D5"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI5]
+af.3 = "TIM8.CH1"
+af.5 = "OCTOSPIM.P2_NCS"
+af.10 = ["DCMI.VSYNC", "PSSI.RDY"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI6]
+af.3 = "TIM8.CH2"
+af.5 = "OCTOSPIM.P2_CLK"
+af.10 = ["DCMI.D6", "PSSI.D6"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI7]
+af.3 = "TIM8.CH3"
+af.5 = "OCTOSPIM.P2_NCLK"
+af.10 = ["DCMI.D7", "PSSI.D7"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI8]
+af.8 = "HSPI1.DQS1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI9]
+af.8 = "HSPI1.IO8"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI10]
+af.8 = "HSPI1.IO9"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI11]
+af.8 = "HSPI1.IO10"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI12]
+af.8 = "HSPI1.IO11"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI13]
+af.8 = "HSPI1.IO12"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI14]
+af.8 = "HSPI1.IO13"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PI15]
+af.8 = "HSPI1.IO14"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ0]
+af.4 = "I2C5.SMBA"
+af.8 = "HSPI1.IO15"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ1]
+af.4 = "I2C5.SDA"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ2]
+af.4 = "I2C5.SCL"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ3]
+af.7 = "USART6.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ4]
+af.7 = "USART6.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ5]
+af.7 = "USART6.RTS_DE"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ6]
+af.7 = "USART6.CK"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ7]
+af.7 = "USART6.CTS"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ8]
+af.2 = "I2C6.SMBA"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ9]
+af.2 = "I2C6.SDA"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ10]
+af.2 = "I2C6.SCL"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PJ11]
+af.15 = "EVENTOUT"
+checked = true
+
+# The supplies. DS13633 table 32 and figure 2.
+#
+# The I/Os are on VDD, but for PA11 and PA12, which VDDUSB supplies. VDDA powers
+# the analog peripherals, and VBAT the backup domain when VDD is not present.
+# The chip is not modelled without VDD. Table 32 allows VDDA and VDDUSB from 0 V
+# while what they supply is not used, and asks VDDSMPS and VDDDSI to be VDD.
+#
+# VDD11 takes the regulator's capacitors, and VLXSMPS its coil. VDD11USB and
+# VDD11DSI "must be connected to VDD11". The package without the SMPS has VCAP
+# for the capacitor (section 3.9). VDDIO2, for PG2 to
+# PG15, is on the packages with 132 pins and more. It has to be on VDD's net
+# here (ENG-1931).
+#
+# VREF+ and VREF- have pins of their own on some packages. The
+# others have them on VDDA's and VSSA's. "VREF- must always be equal to VSSA"
+# (section 3.9.1).
+[supply]
+VDD = { role = "positive", minimum = "1.71 V", maximum = "3.6 V", checked = true }
+VDDSMPS = { role = "positive", minimum = "1.71 V", maximum = "3.6 V", checked = true }
+VDDDSI = { role = "positive", minimum = "1.71 V", maximum = "3.6 V", checked = true }
+VDDUSB = { role = "positive", minimum = "0 V", maximum = "3.6 V", checked = true }
+VDDA = { role = "analog", apart = true, minimum = "0 V", maximum = "3.6 V", checked = true }
+VBAT = { role = "backup", apart = true, minimum = "1.65 V", maximum = "3.6 V", checked = true }
+VSS = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+VSSSMPS = { role = "ground", checked = true }
+VSSDSI = { role = "ground", checked = true }
+VDD11 = { role = "capacitor", checked = true }
+VDD11USB = { role = "capacitor", checked = true }
+VDD11DSI = { role = "capacitor", checked = true }
+VLXSMPS = { role = "capacitor", checked = true }
+VCAP = { role = "capacitor", checked = true }
+VDDIO2 = { role = "positive", minimum = "0 V", maximum = "3.6 V", checked = true }
+"VREF+" = { role = "reference", checked = true }
+VREF- = { role = "ground", checked = true }
+
+# DS13633 table 26 and figures 7 to 18: the pins of each package. The name of a
+# package with the SMPS ends in _SMPS, and of one with the DSI too in _DSI_SMPS.
+# The WLCSPs and the BGA name their pins by ball.
+[package.LQFP100]
+count = 100
+checked = true
+
+[package.LQFP100.pins]
+1 = "PE2"
+2 = "PE3"
+3 = "PE4"
+4 = "PE5"
+5 = "PE6"
+6 = "VBAT"
+7 = "PC13"
+8 = "PC14"
+9 = "PC15"
+10 = "VSS"
+11 = "VDD"
+12 = "PH0"
+13 = "PH1"
+14 = "NRST"
+15 = "PC0"
+16 = "PC1"
+17 = "PC2"
+18 = "PC3"
+19 = "VSSA"
+20 = "VREF-"
+21 = "VREF+"
+22 = "VDDA"
+23 = "PA0"
+24 = "PA1"
+25 = "PA2"
+26 = "PA3"
+27 = "VSS"
+28 = "VDD"
+29 = "PA4"
+30 = "PA5"
+31 = "PA6"
+32 = "PA7"
+33 = "PC4"
+34 = "PC5"
+35 = "PB0"
+36 = "PB1"
+37 = "PB2"
+38 = "PE7"
+39 = "PE8"
+40 = "PE9"
+41 = "PE10"
+42 = "PE11"
+43 = "PE12"
+44 = "PE13"
+45 = "PE14"
+46 = "PE15"
+47 = "PB10"
+48 = "VCAP"
+49 = "VSS"
+50 = "VDD"
+51 = "PB12"
+52 = "PB13"
+53 = "PB14"
+54 = "PB15"
+55 = "PD8"
+56 = "PD9"
+57 = "PD10"
+58 = "PD11"
+59 = "PD12"
+60 = "PD13"
+61 = "PD14"
+62 = "PD15"
+63 = "PC6"
+64 = "PC7"
+65 = "PC8"
+66 = "PC9"
+67 = "PA8"
+68 = "PA9"
+69 = "PA10"
+70 = "PA11"
+71 = "PA12"
+72 = "PA13"
+73 = "VDDUSB"
+74 = "VSS"
+75 = "VDD"
+76 = "PA14"
+77 = "PA15"
+78 = "PC10"
+79 = "PC11"
+80 = "PC12"
+81 = "PD0"
+82 = "PD1"
+83 = "PD2"
+84 = "PD3"
+85 = "PD4"
+86 = "PD5"
+87 = "PD6"
+88 = "PD7"
+89 = "PB3"
+90 = "PB4"
+91 = "PB5"
+92 = "PB6"
+93 = "PB7"
+94 = "PH3"
+95 = "PB8"
+96 = "PB9"
+97 = "PE0"
+98 = "PE1"
+99 = "VSS"
+100 = "VDD"
+
+[package.LQFP100_SMPS]
+count = 100
+checked = true
+
+[package.LQFP100_SMPS.pins]
+1 = "PE2"
+2 = "PE3"
+3 = "PE4"
+4 = "PE5"
+5 = "PE6"
+6 = "VBAT"
+7 = "PC13"
+8 = "PC14"
+9 = "PC15"
+10 = "VSS"
+11 = "VDD"
+12 = "PH0"
+13 = "PH1"
+14 = "NRST"
+15 = "PC0"
+16 = "PC1"
+17 = "PC2"
+18 = "PC3"
+19 = "VSSA"
+20 = "VREF+"
+21 = "VDDA"
+22 = "PA0"
+23 = "PA1"
+24 = "PA2"
+25 = "PA3"
+26 = "VSS"
+27 = "VDD"
+28 = "PA4"
+29 = "PA5"
+30 = "PA6"
+31 = "PA7"
+32 = "PB0"
+33 = "PB1"
+34 = "PB2"
+35 = "PE7"
+36 = "PE8"
+37 = "PE9"
+38 = "PE10"
+39 = "PE11"
+40 = "PE12"
+41 = "PE13"
+42 = "PE14"
+43 = "PE15"
+44 = "PB10"
+45 = "PB11"
+46 = "VLXSMPS"
+47 = "VDDSMPS"
+48 = "VSSSMPS"
+49 = "VDD11"
+50 = "VSS"
+51 = "VDD"
+52 = "PB13"
+53 = "PB14"
+54 = "PB15"
+55 = "PD8"
+56 = "PD9"
+57 = "PD10"
+58 = "PD11"
+59 = "PD12"
+60 = "PD13"
+61 = "PD14"
+62 = "PD15"
+63 = "PC6"
+64 = "PC7"
+65 = "PC8"
+66 = "PC9"
+67 = "PA8"
+68 = "PA9"
+69 = "PA10"
+70 = "PA11"
+71 = "PA12"
+72 = "PA13"
+73 = "VDDUSB"
+74 = "VSS"
+75 = "VDD"
+76 = "PA14"
+77 = "PA15"
+78 = "PC10"
+79 = "PC11"
+80 = "PC12"
+81 = "PD0"
+82 = "PD1"
+83 = "PD2"
+84 = "PD3"
+85 = "PD4"
+86 = "PD5"
+87 = "PD6"
+88 = "PD7"
+89 = "PB3"
+90 = "PB4"
+91 = "PB5"
+92 = "PB6"
+93 = "PB7"
+94 = "PH3"
+95 = "PB8"
+96 = "PB9"
+97 = "PE0"
+98 = "VDD11"
+99 = "VSS"
+100 = "VDD"
+
+[package.LQFP144_SMPS]
+count = 144
+checked = true
+
+[package.LQFP144_SMPS.pins]
+1 = "PE2"
+2 = "PE3"
+3 = "PE4"
+4 = "PE5"
+5 = "PE6"
+6 = "VBAT"
+7 = "PC13"
+8 = "PC14"
+9 = "PC15"
+10 = "PF0"
+11 = "PF1"
+12 = "PF2"
+13 = "PF3"
+14 = "PF4"
+15 = "PF5"
+16 = "VSS"
+17 = "VDD"
+18 = "PF6"
+19 = "PF7"
+20 = "PF8"
+21 = "PF9"
+22 = "PF10"
+23 = "PH0"
+24 = "PH1"
+25 = "NRST"
+26 = "PC0"
+27 = "PC1"
+28 = "PC2"
+29 = "PC3"
+30 = "VSSA"
+31 = "VREF+"
+32 = "VDDA"
+33 = "PA0"
+34 = "PA1"
+35 = "PA2"
+36 = "PA3"
+37 = "VSS"
+38 = "VDD"
+39 = "PA4"
+40 = "PA5"
+41 = "PA6"
+42 = "PA7"
+43 = "PB0"
+44 = "PB1"
+45 = "PB2"
+46 = "PF11"
+47 = "PF12"
+48 = "VSS"
+49 = "VDD"
+50 = "PF13"
+51 = "PF14"
+52 = "PF15"
+53 = "PG0"
+54 = "PG1"
+55 = "PE7"
+56 = "PE8"
+57 = "PE9"
+58 = "VSS"
+59 = "VDD"
+60 = "PE10"
+61 = "PE11"
+62 = "PE12"
+63 = "PE13"
+64 = "PE14"
+65 = "PE15"
+66 = "PB10"
+67 = "PB11"
+68 = "VLXSMPS"
+69 = "VDDSMPS"
+70 = "VSSSMPS"
+71 = "VDD11"
+72 = "VSS"
+73 = "VDD"
+74 = "PB13"
+75 = "PB14"
+76 = "PB15"
+77 = "PD8"
+78 = "PD9"
+79 = "PD10"
+80 = "PD11"
+81 = "PD12"
+82 = "PD13"
+83 = "VSS"
+84 = "VDD"
+85 = "PD14"
+86 = "PD15"
+87 = "PG2"
+88 = "PG3"
+89 = "PG4"
+90 = "PG5"
+91 = "PG6"
+92 = "PG7"
+93 = "PG8"
+94 = "VSS"
+95 = "VDDIO2"
+96 = "PC6"
+97 = "PC7"
+98 = "PC8"
+99 = "PC9"
+100 = "PA8"
+101 = "PA9"
+102 = "PA10"
+103 = "PA11"
+104 = "PA12"
+105 = "PA13"
+106 = "VDDUSB"
+107 = "VSS"
+108 = "VDD"
+109 = "PA14"
+110 = "PA15"
+111 = "PC10"
+112 = "PC11"
+113 = "PC12"
+114 = "PD0"
+115 = "PD1"
+116 = "PD2"
+117 = "PD3"
+118 = "PD4"
+119 = "PD5"
+120 = "VSS"
+121 = "VDD"
+122 = "PD6"
+123 = "PD7"
+124 = "PG9"
+125 = "PG10"
+126 = "PG12"
+127 = "PG13"
+128 = "PG14"
+129 = "VSS"
+130 = "VDDIO2"
+131 = "PG15"
+132 = "PB3"
+133 = "PB4"
+134 = "PB5"
+135 = "PB6"
+136 = "PB7"
+137 = "PH3"
+138 = "PB8"
+139 = "PB9"
+140 = "PE0"
+141 = "PE1"
+142 = "VDD11"
+143 = "VSS"
+144 = "VDD"
+
+[package.WLCSP150_DSI_SMPS]
+count = 150
+checked = true
+
+[package.WLCSP150_DSI_SMPS.pins]
+A1 = "VDDUSB"
+A3 = "VDD"
+A5 = "PC12"
+A7 = "VDD"
+A9 = "PB5"
+A11 = "VDD"
+A13 = "PC14"
+B2 = "VDD11"
+B4 = "PA15"
+B6 = "PD4"
+B8 = "PB3"
+B10 = "VDD11"
+B12 = "PC15"
+C1 = "PA12"
+C3 = "VSS"
+C5 = "PD0"
+C7 = "VSS"
+C9 = "PB8"
+C11 = "VSS"
+C13 = "VBAT"
+D2 = "VSS"
+D4 = "PC10"
+D6 = "PD5"
+D8 = "PB6"
+D10 = "PE2"
+D12 = "PE6"
+E1 = "PA11"
+E3 = "PA13"
+E5 = "PD1"
+E7 = "PB4"
+E9 = "PE1"
+E11 = "PC13"
+E13 = "DSI_D0P"
+F2 = "PA9"
+F4 = "PA14"
+F6 = "PD6"
+F8 = "PB9"
+F10 = "PE5"
+F12 = "PF2"
+G1 = "VDDIO2"
+G3 = "PA10"
+G5 = "PD2"
+G7 = "PB7"
+G9 = "PE3"
+G11 = "PF0"
+G13 = "DSI_D0N"
+H2 = "VSS"
+H4 = "PA8"
+H6 = "PD7"
+H8 = "PE0"
+H10 = "PF1"
+H12 = "VDDDSI"
+J1 = "PG7"
+J3 = "PC7"
+J5 = "PC11"
+J7 = "PH3"
+J9 = "PE4"
+J11 = "PF6"
+J13 = "DSI_CKP"
+K2 = "PG8"
+K4 = "PC8"
+K6 = "PD3"
+K8 = "PF10"
+K10 = "PF7"
+K12 = "VSSDSI"
+L1 = "PG3"
+L3 = "PG5"
+L5 = "PC9"
+L7 = "PC1"
+L9 = "PF9"
+L11 = "PF3"
+L13 = "DSI_CKN"
+M2 = "PG4"
+M4 = "PG6"
+M6 = "PB2"
+M8 = "PA4"
+M10 = "PF8"
+M12 = "VDD11DSI"
+N1 = "PG2"
+N3 = "PD13"
+N5 = "PC6"
+N7 = "PC5"
+N9 = "PA3"
+N11 = "PF4"
+N13 = "DSI_D1P"
+P2 = "PD14"
+P4 = "PE14"
+P6 = "PG0"
+P8 = "PA7"
+P10 = "PC0"
+P12 = "VSSDSI"
+R1 = "PD15"
+R3 = "PD11"
+R5 = "PE10"
+R7 = "PF11"
+R9 = "PA2"
+R11 = "PF5"
+R13 = "DSI_D1N"
+T2 = "PD12"
+T4 = "PE15"
+T6 = "PE7"
+T8 = "PC4"
+T10 = "PC3"
+T12 = "VSS"
+U1 = "VDD"
+U3 = "PD9"
+U5 = "PE11"
+U7 = "PF15"
+U9 = "PA6"
+U11 = "NRST"
+U13 = "VDD"
+V2 = "VSS"
+V4 = "PB14"
+V6 = "PE9"
+V8 = "PF12"
+V10 = "PA1"
+V12 = "PH1"
+W1 = "PD10"
+W3 = "PD8"
+W5 = "PB10"
+W7 = "PG1"
+W9 = "PB1"
+W11 = "PA0"
+W13 = "PH0"
+Y2 = "PB15"
+Y4 = "PB13"
+Y6 = "PE12"
+Y8 = "PF14"
+Y10 = "PB0"
+Y12 = "PC2"
+AA1 = "VSS"
+AA3 = "PB12"
+AA5 = "PB11"
+AA7 = "PE8"
+AA9 = "PF13"
+AA11 = "PA5"
+AA13 = "VSSA"
+AB2 = "VDD11"
+AB4 = "VDDSMPS"
+AB6 = "PE13"
+AB8 = "VSS"
+AB10 = "VSS"
+AB12 = "VREF+"
+AC1 = "VDD"
+AC3 = "VSSSMPS"
+AC5 = "VLXSMPS"
+AC7 = "VDD"
+AC9 = "VDD"
+AC11 = "VDD"
+AC13 = "VDDA"
+
+[package.WLCSP208_DSI_SMPS]
+count = 208
+checked = true
+
+[package.WLCSP208_DSI_SMPS.pins]
+A2 = "VDDUSB"
+A4 = "VDD11"
+A6 = "VDD"
+A8 = "PA15"
+A10 = "PD1"
+A12 = "VDD"
+A14 = "PG13"
+A16 = "VDDIO2"
+A18 = "PB6"
+A20 = "PE0"
+A22 = "VDD11"
+A24 = "VDD"
+A26 = "VDD"
+B1 = "PA12"
+B3 = "PA13"
+B5 = "VSS"
+B7 = "PH2"
+B9 = "PC10"
+B11 = "VSS"
+B13 = "PG9"
+B15 = "VSS"
+B17 = "PB3"
+B19 = "PB8"
+B21 = "PE1"
+B23 = "VSS"
+B25 = "VBAT"
+C2 = "PA11"
+C4 = "PA10"
+C6 = "PA9"
+C8 = "PA8"
+C10 = "PC11"
+C12 = "PD3"
+C14 = "PD7"
+C16 = "PG14"
+C18 = "PB5"
+C20 = "PB9"
+C22 = "PI5"
+C24 = "PE6"
+C26 = "PC14"
+D1 = "VDD11USB"
+D3 = "PC7"
+D5 = "PC6"
+D7 = "PC8"
+D9 = "PC9"
+D11 = "PA14"
+D13 = "PD2"
+D15 = "PD4"
+D17 = "PG12"
+D19 = "PB7"
+D21 = "PI6"
+D23 = "PC13"
+D25 = "PC15"
+E2 = "VDDIO2"
+E4 = "VSS"
+E6 = "PJ0"
+E8 = "PI15"
+E10 = "PH4"
+E12 = "PH7"
+E14 = "PC12"
+E16 = "PD5"
+E18 = "PG11"
+E20 = "PH3"
+E22 = "PE3"
+E24 = "VSSDSI"
+E26 = "DSI_D0P"
+F1 = "VDD"
+F3 = "VSS"
+F5 = "PI14"
+F7 = "PI13"
+F9 = "PG2"
+F11 = "PG8"
+F13 = "PH5"
+F15 = "PD0"
+F17 = "PD6"
+F19 = "PG10"
+F21 = "PE4"
+F23 = "VSSDSI"
+F25 = "DSI_D0N"
+G2 = "VDD"
+G4 = "VSS"
+G6 = "PI11"
+G8 = "PI12"
+G10 = "PG6"
+G12 = "PG5"
+G14 = "PG7"
+G16 = "PH8"
+G18 = "PB4"
+G20 = "PE2"
+G22 = "PE5"
+G24 = "VDDDSI"
+G26 = "DSI_CKP"
+H1 = "VDD"
+H3 = "VSS"
+H5 = "PI9"
+H7 = "PI10"
+H9 = "PG3"
+H11 = "PG0"
+H13 = "PB0"
+H15 = "PH6"
+H17 = "PG15"
+H19 = "PF0"
+H21 = "PF1"
+H23 = "VSSDSI"
+H25 = "DSI_CKN"
+J2 = "PI4"
+J4 = "VSS"
+J6 = "PI2"
+J8 = "PI8"
+J10 = "PG4"
+J12 = "PG1"
+J14 = "PF7"
+J16 = "PF6"
+J18 = "PI7"
+J20 = "PF2"
+J22 = "PF4"
+J24 = "VDD11DSI"
+J26 = "DSI_D1P"
+K1 = "PI3"
+K3 = "VSS"
+K5 = "PI1"
+K7 = "PI0"
+K9 = "PD15"
+K11 = "PD13"
+K13 = "PF14"
+K15 = "PC1"
+K17 = "PC0"
+K19 = "PF8"
+K21 = "PF5"
+K23 = "PF3"
+K25 = "DSI_D1N"
+L2 = "VDD"
+L4 = "VSS"
+L6 = "PH14"
+L8 = "PH15"
+L10 = "PD12"
+L12 = "PE7"
+L14 = "PB1"
+L16 = "PA1"
+L18 = "PC2"
+L20 = "PF9"
+L22 = "PF10"
+L24 = "VSS"
+L26 = "VDD"
+M1 = "VDD"
+M3 = "VSS"
+M5 = "PH12"
+M7 = "PH13"
+M9 = "PH9"
+M11 = "PD11"
+M13 = "PE10"
+M15 = "PB2"
+M17 = "PA2"
+M19 = "PC3"
+M21 = "NRST"
+M23 = "PH0"
+M25 = "PH1"
+N2 = "VDD"
+N4 = "VSS"
+N6 = "PH10"
+N8 = "PH11"
+N10 = "PD14"
+N12 = "PE13"
+N14 = "PE8"
+N16 = "PF11"
+N18 = "PA6"
+N20 = "PA4"
+N22 = "PA0"
+N24 = "VREF-"
+N26 = "VSSA"
+P1 = "VDD"
+P3 = "VSS"
+P5 = "PD10"
+P7 = "PD9"
+P9 = "PD8"
+P11 = "PB15"
+P13 = "PE14"
+P15 = "PE11"
+P17 = "PF13"
+P19 = "PC5"
+P21 = "PA5"
+P23 = "PA3"
+P25 = "VREF+"
+R2 = "VDD"
+R4 = "VSS"
+R6 = "PB14"
+R8 = "VSSSMPS"
+R10 = "PB11"
+R12 = "PE15"
+R14 = "PE12"
+R16 = "VSS"
+R18 = "PF15"
+R20 = "VSS"
+R22 = "PA7"
+R24 = "VSS"
+R26 = "VDDA"
+T1 = "VDD"
+T3 = "VDD11"
+T5 = "PB12"
+T7 = "PB13"
+T9 = "VDDSMPS"
+T11 = "VLXSMPS"
+T13 = "PB10"
+T15 = "VDD"
+T17 = "PE9"
+T19 = "VDD"
+T21 = "PF12"
+T23 = "PC4"
+T25 = "VDD"
+
+[package.TFBGA216_DSI_SMPS]
+count = 216
+checked = true
+
+[package.TFBGA216_DSI_SMPS.pins]
+A1 = "VSS"
+A2 = "PE0"
+A3 = "PB7"
+A4 = "PB6"
+A5 = "PG15"
+A6 = "PG12"
+A7 = "PG9"
+A8 = "PD4"
+A9 = "PD3"
+A10 = "PC10"
+A11 = "PA15"
+A12 = "PA14"
+A13 = "PA8"
+A14 = "PC8"
+A15 = "VSS"
+B1 = "PC14"
+B2 = "PE4"
+B3 = "PE1"
+B4 = "PH3"
+B5 = "PB5"
+B6 = "PG13"
+B7 = "PG10"
+B8 = "PD5"
+B9 = "PD2"
+B10 = "PC11"
+B11 = "PH7"
+B12 = "PH5"
+B13 = "PA12"
+B14 = "PA11"
+B15 = "PC7"
+C1 = "PC15"
+C2 = "VBAT"
+C3 = "PE3"
+C4 = "PI5"
+C5 = "PB9"
+C6 = "PB8"
+C7 = "PG11"
+C8 = "PD6"
+C9 = "PD1"
+C10 = "PC12"
+C11 = "PH6"
+C12 = "PH4"
+C13 = "PA13"
+C14 = "PC9"
+C15 = "PC6"
+D1 = "PJ3"
+D2 = "PJ2"
+D3 = "PE5"
+D4 = "PI7"
+D5 = "PI6"
+D6 = "PB4"
+D7 = "PG14"
+D8 = "PD7"
+D9 = "PD0"
+D10 = "PH8"
+D11 = "PH2"
+D12 = "PA10"
+D13 = "PG7"
+D14 = "PG6"
+D15 = "PG3"
+E1 = "PJ7"
+E2 = "PJ6"
+E3 = "PJ4"
+E4 = "PE6"
+E5 = "PE2"
+E6 = "VDD11"
+E7 = "PB3"
+E8 = "VDDIO2"
+E9 = "VDDUSB"
+E10 = "VSS"
+E11 = "VDD11"
+E12 = "PA9"
+E13 = "PG8"
+E14 = "PG5"
+E15 = "PJ0"
+F1 = "PJ10"
+F2 = "PJ8"
+F3 = "PJ5"
+F4 = "PC13"
+F5 = "VDD"
+F6 = "VSS"
+F7 = "VSS"
+F8 = "VDD"
+F9 = "VSS"
+F10 = "VSS"
+F11 = "VDD11USB"
+F12 = "PG4"
+F13 = "PI15"
+F14 = "PI14"
+F15 = "PI13"
+G1 = "DSI_D0P"
+G2 = "DSI_D0N"
+G3 = "PJ11"
+G4 = "PJ1"
+G5 = "VDDDSI"
+G6 = "VSSDSI"
+G10 = "VSS"
+G11 = "VDDIO2"
+G12 = "PG2"
+G13 = "PI12"
+G14 = "PI11"
+G15 = "PI10"
+H1 = "DSI_CKP"
+H2 = "VSSDSI"
+H3 = "PF0"
+H4 = "PJ9"
+H5 = "VDD11DSI"
+H6 = "VSSDSI"
+H10 = "VSS"
+H11 = "VDD"
+H12 = "PI9"
+H13 = "PI8"
+H14 = "PI4"
+H15 = "VSS"
+J1 = "DSI_CKN"
+J2 = "VSSDSI"
+J3 = "PF2"
+J4 = "PF1"
+J5 = "VDD"
+J6 = "VSS"
+J10 = "VSS"
+J11 = "VDD"
+J12 = "PI1"
+J13 = "PI2"
+J14 = "PI3"
+J15 = "VSS"
+K1 = "DSI_D1N"
+K2 = "DSI_D1P"
+K3 = "PF4"
+K4 = "PF3"
+K5 = "VREF-"
+K6 = "VSSA"
+K7 = "VSS"
+K8 = "VSS"
+K9 = "VSS"
+K10 = "VSS"
+K11 = "VDD"
+K12 = "PD15"
+K13 = "PH14"
+K14 = "PH15"
+K15 = "PI0"
+L1 = "PF10"
+L2 = "PF5"
+L3 = "PF7"
+L4 = "PF9"
+L5 = "VREF+"
+L6 = "VDDA"
+L7 = "VDD"
+L8 = "VDD"
+L9 = "VDD"
+L10 = "VSS"
+L11 = "VDD"
+L12 = "PD11"
+L13 = "PH10"
+L14 = "PH11"
+L15 = "PH13"
+M1 = "PC1"
+M2 = "PF6"
+M3 = "PF8"
+M4 = "PA2"
+M5 = "PA4"
+M6 = "PB1"
+M7 = "PF13"
+M8 = "PE8"
+M9 = "PE13"
+M10 = "PB11"
+M11 = "PB12"
+M12 = "PB13"
+M13 = "PD12"
+M14 = "PH9"
+M15 = "PH12"
+N1 = "PH0"
+N2 = "PH1"
+N3 = "PC3"
+N4 = "PA0"
+N5 = "OPAMP2_VINM"
+N6 = "PB0"
+N7 = "PF12"
+N8 = "PG1"
+N9 = "PE7"
+N10 = "PE15"
+N11 = "PE12"
+N12 = "PB10"
+N13 = "PD8"
+N14 = "PD13"
+N15 = "PD14"
+P1 = "PC2"
+P2 = "PC0"
+P3 = "PA1"
+P4 = "PA3"
+P5 = "PA6"
+P6 = "PC5"
+P7 = "PF11"
+P8 = "PF15"
+P9 = "PE9"
+P10 = "PE10"
+P11 = "PE11"
+P12 = "VSSSMPS"
+P13 = "PB14"
+P14 = "PD10"
+P15 = "PD9"
+R1 = "VSS"
+R2 = "NRST"
+R3 = "OPAMP1_VINM"
+R4 = "PA5"
+R5 = "PA7"
+R6 = "PC4"
+R7 = "PB2"
+R8 = "PF14"
+R9 = "PG0"
+R10 = "PE14"
+R11 = "VLXSMPS"
+R12 = "VDDSMPS"
+R13 = "VDD11"
+R14 = "PB15"
+R15 = "VSS"
+
+# Sections 13.4.1, 13.4.3, 13.4.4 and 13.4.13 give the ports their own reset
+# values.
+# Section 75.12.4: on the core's private peripheral bus. DEV_ID is 0x481, and
+# REV_ID that of the latest revision, which the other replaces.
+[peripheral.DBGMCU]
+kind = "dbgmcu"
+base = 0xE004_4000
+size = 0x1000
+reset = { IDCODE = 0x3003_6481 }
+checked = true
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x4202_0000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 0 }
+reset = { MODER = 0xABFF_FFFF, OSPEEDR = 0x0C00_0000, PUPDR = 0x6400_0000 }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio"
+base = 0x4202_0400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 1 }
+reset = { MODER = 0xFFFF_FEBF, OSPEEDR = 0x0000_00C0, PUPDR = 0x0000_0100 }
+checked = true
+
+[peripheral.GPIOC]
+kind = "gpio"
+base = 0x4202_0800
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 2 }
+checked = true
+
+[peripheral.GPIOD]
+kind = "gpio"
+base = 0x4202_0C00
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 3 }
+checked = true
+
+[peripheral.GPIOE]
+kind = "gpio"
+base = 0x4202_1000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 4 }
+checked = true
+
+[peripheral.GPIOF]
+kind = "gpio"
+base = 0x4202_1400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 5 }
+checked = true
+
+[peripheral.GPIOG]
+kind = "gpio"
+base = 0x4202_1800
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 6 }
+checked = true
+
+[peripheral.GPIOH]
+kind = "gpio"
+base = 0x4202_1C00
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 7 }
+checked = true
+
+[peripheral.GPIOI]
+kind = "gpio"
+base = 0x4202_2000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 8 }
+checked = true
+
+# It has the pads PJ0 to PJ11.
+[peripheral.GPIOJ]
+kind = "gpio"
+base = 0x4202_2400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 9 }
+reset = { MODER = 0x00FF_FFFF, SECCFGR = 0x0000_0FFF }
+checked = true
+
+[peripheral.TIM2]
+kind = "tim2"
+base = 0x4000_0000
+size = 0x400
+interrupts = { global = 45 }
+gate = { register = "RCC.APB1ENR1", bit = 0 }
+checked = true
+
+[peripheral.TIM3]
+kind = "tim2"
+base = 0x4000_0400
+size = 0x400
+interrupts = { global = 46 }
+gate = { register = "RCC.APB1ENR1", bit = 1 }
+checked = true
+
+[peripheral.TIM4]
+kind = "tim2"
+base = 0x4000_0800
+size = 0x400
+interrupts = { global = 47 }
+gate = { register = "RCC.APB1ENR1", bit = 2 }
+checked = true
+
+[peripheral.TIM5]
+kind = "tim2"
+base = 0x4000_0C00
+size = 0x400
+interrupts = { global = 48 }
+gate = { register = "RCC.APB1ENR1", bit = 3 }
+checked = true
+
+[peripheral.TIM6]
+kind = "tim6"
+base = 0x4000_1000
+size = 0x400
+interrupts = { global = 49 }
+gate = { register = "RCC.APB1ENR1", bit = 4 }
+checked = true
+
+[peripheral.TIM7]
+kind = "tim6"
+base = 0x4000_1400
+size = 0x400
+interrupts = { global = 50 }
+gate = { register = "RCC.APB1ENR1", bit = 5 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 0 }
+gate = { register = "RCC.APB1ENR1", bit = 11 }
+checked = true
+
+# It runs on the LSI, and has no gate.
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+interrupts = { global = 27 }
+checked = true
+
+[peripheral.SPI2]
+kind = "spi"
+base = 0x4000_3800
+size = 0x400
+interrupts = { global = 60 }
+gate = { register = "RCC.APB1ENR1", bit = 14 }
+checked = true
+
+[peripheral.USART2]
+kind = "usart"
+variant = "full"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 62 }
+gate = { register = "RCC.APB1ENR1", bit = 17 }
+checked = true
+
+[peripheral.USART3]
+kind = "usart"
+variant = "full"
+base = 0x4000_4800
+size = 0x400
+interrupts = { global = 63 }
+gate = { register = "RCC.APB1ENR1", bit = 18 }
+checked = true
+
+[peripheral.UART4]
+kind = "usart"
+variant = "basic"
+base = 0x4000_4C00
+size = 0x400
+interrupts = { global = 64 }
+gate = { register = "RCC.APB1ENR1", bit = 19 }
+checked = true
+
+[peripheral.UART5]
+kind = "usart"
+variant = "basic"
+base = 0x4000_5000
+size = 0x400
+interrupts = { global = 65 }
+gate = { register = "RCC.APB1ENR1", bit = 20 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4000_5400
+size = 0x400
+interrupts = { EV = 55, ER = 56 }
+gate = { register = "RCC.APB1ENR1", bit = 21 }
+checked = true
+
+[peripheral.I2C2]
+kind = "i2c"
+base = 0x4000_5800
+size = 0x400
+interrupts = { EV = 57, ER = 58 }
+gate = { register = "RCC.APB1ENR1", bit = 22 }
+checked = true
+
+[peripheral.CRS]
+kind = "crs"
+base = 0x4000_6000
+size = 0x400
+interrupts = { global = 74 }
+gate = { register = "RCC.APB1ENR1", bit = 24 }
+checked = true
+
+[peripheral.USART6]
+kind = "usart"
+variant = "full"
+base = 0x4000_6400
+size = 0x400
+interrupts = { global = 126 }
+gate = { register = "RCC.APB1ENR1", bit = 25 }
+checked = true
+
+[peripheral.I2C4]
+kind = "i2c"
+base = 0x4000_8400
+size = 0x400
+interrupts = { EV = 101, ER = 100 }
+gate = { register = "RCC.APB1ENR2", bit = 1 }
+checked = true
+
+[peripheral.LPTIM2]
+kind = "lptim"
+base = 0x4000_9400
+size = 0x400
+interrupts = { global = 68 }
+gate = { register = "RCC.APB1ENR2", bit = 5 }
+checked = true
+
+[peripheral.I2C5]
+kind = "i2c"
+base = 0x4000_9800
+size = 0x400
+interrupts = { EV = 128, ER = 127 }
+gate = { register = "RCC.APB1ENR2", bit = 6 }
+checked = true
+
+[peripheral.I2C6]
+kind = "i2c"
+base = 0x4000_9C00
+size = 0x400
+interrupts = { EV = 130, ER = 129 }
+gate = { register = "RCC.APB1ENR2", bit = 7 }
+checked = true
+
+[peripheral.FDCAN1]
+kind = "fdcan"
+base = 0x4000_A400
+size = 0x400
+interrupts = { IT0 = 39, IT1 = 40 }
+gate = { register = "RCC.APB1ENR2", bit = 9 }
+checked = true
+
+[peripheral.UCPD1]
+kind = "ucpd"
+base = 0x4000_DC00
+size = 0x400
+interrupts = { global = 106 }
+gate = { register = "RCC.APB1ENR2", bit = 23 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { TERR = 41, UP = 42, DIR = 43, CC = 44 }
+gate = { register = "RCC.APB2ENR", bit = 11 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 59 }
+gate = { register = "RCC.APB2ENR", bit = 12 }
+checked = true
+
+[peripheral.TIM8]
+kind = "tim1"
+base = 0x4001_3400
+size = 0x400
+interrupts = { TERR = 51, UP = 52, DIR = 53, CC = 54 }
+gate = { register = "RCC.APB2ENR", bit = 13 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+variant = "full"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 61 }
+gate = { register = "RCC.APB2ENR", bit = 14 }
+checked = true
+
+[peripheral.TIM15]
+kind = "tim15"
+base = 0x4001_4000
+size = 0x400
+interrupts = { global = 69 }
+gate = { register = "RCC.APB2ENR", bit = 16 }
+checked = true
+
+[peripheral.TIM16]
+kind = "tim16"
+base = 0x4001_4400
+size = 0x400
+interrupts = { global = 70 }
+gate = { register = "RCC.APB2ENR", bit = 17 }
+checked = true
+
+[peripheral.TIM17]
+kind = "tim16"
+base = 0x4001_4800
+size = 0x400
+interrupts = { global = 71 }
+gate = { register = "RCC.APB2ENR", bit = 18 }
+checked = true
+
+[peripheral.SAI1]
+kind = "sai"
+base = 0x4001_5400
+size = 0x400
+interrupts = { global = 90 }
+gate = { register = "RCC.APB2ENR", bit = 21 }
+checked = true
+
+[peripheral.SAI2]
+kind = "sai"
+base = 0x4001_5800
+size = 0x400
+interrupts = { global = 91 }
+gate = { register = "RCC.APB2ENR", bit = 22 }
+checked = true
+
+[peripheral.LTDC]
+kind = "ltdc"
+base = 0x4001_6800
+size = 0x400
+interrupts = { global = 135, error = 136 }
+gate = { register = "RCC.APB2ENR", bit = 26 }
+checked = true
+
+# Only the packages with the DSI have its pins (DS13633 table 2).
+[peripheral.DSI]
+kind = "dsi"
+base = 0x4001_6C00
+size = 0x1000
+interrupts = { global = 137 }
+gate = { register = "RCC.APB2ENR", bit = 27 }
+checked = true
+
+[peripheral.GPDMA1]
+kind = "gpdma"
+base = 0x4002_0000
+size = 0x1000
+interrupts = { CH0 = 29, CH1 = 30, CH2 = 31, CH3 = 32, CH4 = 33, CH5 = 34, CH6 = 35, CH7 = 36, CH8 = 80, CH9 = 81, CH10 = 82, CH11 = 83, CH12 = 84, CH13 = 85, CH14 = 86, CH15 = 87 }
+gate = { register = "RCC.AHB1ENR", bit = 0 }
+checked = true
+
+[peripheral.CORDIC]
+kind = "cordic"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 123 }
+gate = { register = "RCC.AHB1ENR", bit = 1 }
+checked = true
+
+[peripheral.FMAC]
+kind = "fmac"
+base = 0x4002_1400
+size = 0x400
+interrupts = { global = 124 }
+gate = { register = "RCC.AHB1ENR", bit = 2 }
+checked = true
+
+# Section 11.8.29: RCC_AHB1ENR resets with FLASHEN set.
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 6, S = 7 }
+gate = { register = "RCC.AHB1ENR", bit = 8, reset = true }
+checked = true
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x4002_3000
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 12 }
+checked = true
+
+[peripheral.TSC]
+kind = "tsc"
+base = 0x4002_4000
+size = 0x400
+interrupts = { global = 92 }
+gate = { register = "RCC.AHB1ENR", bit = 16 }
+checked = true
+
+[peripheral.MDF1]
+kind = "mdf"
+variant = "six"
+base = 0x4002_5000
+size = 0x1000
+interrupts = { FLT0 = 102, FLT1 = 103, FLT2 = 104, FLT3 = 105, FLT4 = 121, FLT5 = 122 }
+gate = { register = "RCC.AHB1ENR", bit = 3 }
+checked = true
+
+[peripheral.RAMCFG]
+kind = "ramcfg"
+base = 0x4002_6000
+size = 0x1000
+interrupts = { global = 5 }
+gate = { register = "RCC.AHB1ENR", bit = 17 }
+checked = true
+
+# Sections 11.8.29 to 11.8.32 give it no clock enable.
+[peripheral.ICACHE]
+kind = "icache"
+base = 0x4003_0400
+size = 0x400
+interrupts = { global = 107 }
+checked = true
+
+[peripheral.DCACHE1]
+kind = "dcache"
+base = 0x4003_1400
+size = 0x400
+interrupts = { global = 111 }
+gate = { register = "RCC.AHB1ENR", bit = 30, reset = true }
+checked = true
+
+[peripheral.DCACHE2]
+kind = "dcache2"
+base = 0x4003_1800
+size = 0x400
+interrupts = { global = 138 }
+gate = { register = "RCC.AHB1ENR", bit = 21, reset = true }
+checked = true
+
+[peripheral.DMA2D]
+kind = "dma2d"
+base = 0x4002_B000
+size = 0xC00
+interrupts = { global = 118 }
+gate = { register = "RCC.AHB1ENR", bit = 18 }
+checked = true
+
+[peripheral.GFXMMU]
+kind = "gfxmmu"
+base = 0x4002_C000
+size = 0x3000
+interrupts = { global = 134 }
+gate = { register = "RCC.AHB1ENR", bit = 19 }
+checked = true
+
+[peripheral.GPU2D]
+kind = "gpu2d"
+base = 0x4002_F000
+size = 0x1000
+interrupts = { global = 132, system = 133 }
+gate = { register = "RCC.AHB1ENR", bit = 20 }
+checked = true
+
+[peripheral.GTZC1_TZSC]
+kind = "gtzc1_tzsc"
+base = 0x4003_2400
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+# Table 186: the two GTZCs share a vector.
+[peripheral.GTZC1_TZIC]
+kind = "gtzc1_tzic"
+base = 0x4003_2800
+size = 0x400
+interrupts = { GTZC = 8 }
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+[peripheral.GTZC1_MPCBB1]
+kind = "gtzc1_mpcbb"
+base = 0x4003_2C00
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+[peripheral.GTZC1_MPCBB2]
+kind = "gtzc1_mpcbb"
+base = 0x4003_3000
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+[peripheral.GTZC1_MPCBB3]
+kind = "gtzc1_mpcbb"
+base = 0x4003_3400
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+# Table 29 has it 0x1400 from GTZC1, and table 6 by its secure alias. By its
+# non-secure one, table 6 has GTZC1_MPCBB6's in its place.
+[peripheral.GTZC1_MPCBB5]
+kind = "gtzc1_mpcbb"
+base = 0x4003_3800
+size = 0x400
+gate = { register = "RCC.AHB1ENR", bit = 24 }
+checked = true
+
+# Table 6 has one block for ADC12. ADC1 is at its start and the common registers
+# at 0x300 (section 33.7). ADC2 is at 0x100, and by table 186 on ADC1's vector.
+[peripheral.ADC1]
+kind = "adc"
+base = 0x4202_8000
+size = 0x100
+interrupts = { global = 37 }
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
+[peripheral.ADC2]
+kind = "adc"
+base = 0x4202_8100
+size = 0x100
+interrupts = { global = 37 }
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
+[peripheral.ADC12]
+kind = "adc_common_dual"
+base = 0x4202_8300
+size = 0x100
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
+# Section 11.8.30: DCMI and PSSI share a clock enable, and by table 186 a
+# vector.
+[peripheral.DCMI]
+kind = "dcmi"
+base = 0x4202_C000
+size = 0x400
+interrupts = { global = 119 }
+gate = { register = "RCC.AHB2ENR1", bit = 12 }
+checked = true
+
+[peripheral.PSSI]
+kind = "pssi"
+base = 0x4202_C400
+size = 0x400
+interrupts = { global = 119 }
+gate = { register = "RCC.AHB2ENR1", bit = 12 }
+checked = true
+
+[peripheral.OTG_HS]
+kind = "otg_hs"
+base = 0x4204_0000
+size = 0x2_0000
+interrupts = { global = 73 }
+gate = { register = "RCC.AHB2ENR1", bit = 14 }
+checked = true
+
+[peripheral.HASH]
+kind = "hash"
+base = 0x420C_0400
+size = 0x400
+interrupts = { global = 96 }
+gate = { register = "RCC.AHB2ENR1", bit = 17 }
+checked = true
+
+[peripheral.RNG]
+kind = "rng"
+base = 0x420C_0800
+size = 0x400
+interrupts = { global = 94 }
+gate = { register = "RCC.AHB2ENR1", bit = 18 }
+checked = true
+
+[peripheral.OCTOSPIM]
+kind = "octospim"
+base = 0x420C_4000
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 21 }
+checked = true
+
+[peripheral.SDMMC1]
+kind = "sdmmc"
+base = 0x420C_8000
+size = 0x400
+interrupts = { global = 78 }
+gate = { register = "RCC.AHB2ENR1", bit = 27 }
+checked = true
+
+# A delay block works with an SDMMC or an OCTOSPI, and is taken to share its
+# gate, which section 11.8 does not say.
+[peripheral.DLYBSD1]
+kind = "dlyb"
+base = 0x420C_8400
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 27 }
+checked = true
+
+[peripheral.DLYBSD2]
+kind = "dlyb"
+base = 0x420C_8800
+size = 0x400
+gate = { register = "RCC.AHB2ENR1", bit = 28 }
+checked = true
+
+[peripheral.SDMMC2]
+kind = "sdmmc"
+base = 0x420C_8C00
+size = 0x400
+interrupts = { global = 79 }
+gate = { register = "RCC.AHB2ENR1", bit = 28 }
+checked = true
+
+[peripheral.DLYBOS1]
+kind = "dlyb"
+base = 0x420C_F000
+size = 0x400
+gate = { register = "RCC.AHB2ENR2", bit = 4 }
+checked = true
+
+[peripheral.DLYBOS2]
+kind = "dlyb"
+base = 0x420C_F400
+size = 0x400
+gate = { register = "RCC.AHB2ENR2", bit = 8 }
+checked = true
+
+[peripheral.FMC]
+kind = "fsmc"
+base = 0x420D_0400
+size = 0x400
+interrupts = { global = 75 }
+gate = { register = "RCC.AHB2ENR2", bit = 0 }
+checked = true
+
+[peripheral.OCTOSPI1]
+kind = "octospi"
+base = 0x420D_1400
+size = 0x400
+interrupts = { global = 76 }
+gate = { register = "RCC.AHB2ENR2", bit = 4 }
+checked = true
+
+[peripheral.OCTOSPI2]
+kind = "octospi"
+base = 0x420D_2400
+size = 0x400
+interrupts = { global = 120 }
+gate = { register = "RCC.AHB2ENR2", bit = 8 }
+checked = true
+
+# Only the WLCSP208 and the TFBGA216 have its pads (DS13633 table 2).
+[peripheral.HSPI1]
+kind = "hspi"
+base = 0x420D_3400
+size = 0x400
+interrupts = { global = 131 }
+gate = { register = "RCC.AHB2ENR2", bit = 12 }
+checked = true
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4600_0400
+size = 0x400
+interrupts = { FPU = 95 }
+gate = { register = "RCC.APB3ENR", bit = 1 }
+reset = { CFGR1 = 0x1000_0000, CCCSR = 0x0000_002A, CCCR = 0x0078_7878 }
+checked = true
+
+[peripheral.SPI3]
+kind = "spi"
+base = 0x4600_2000
+size = 0x400
+interrupts = { global = 99 }
+gate = { register = "RCC.APB3ENR", bit = 5 }
+checked = true
+
+[peripheral.LPUART1]
+kind = "lpuart"
+base = 0x4600_2400
+size = 0x400
+interrupts = { global = 66 }
+gate = { register = "RCC.APB3ENR", bit = 6 }
+checked = true
+
+[peripheral.I2C3]
+kind = "i2c"
+base = 0x4600_2800
+size = 0x400
+interrupts = { EV = 88, ER = 89 }
+gate = { register = "RCC.APB3ENR", bit = 7 }
+checked = true
+
+[peripheral.LPTIM1]
+kind = "lptim"
+base = 0x4600_4400
+size = 0x400
+interrupts = { global = 67 }
+gate = { register = "RCC.APB3ENR", bit = 11 }
+checked = true
+
+[peripheral.LPTIM3]
+kind = "lptim"
+base = 0x4600_4800
+size = 0x400
+interrupts = { global = 98 }
+gate = { register = "RCC.APB3ENR", bit = 12 }
+checked = true
+
+[peripheral.LPTIM4]
+kind = "lptim"
+base = 0x4600_4C00
+size = 0x400
+interrupts = { global = 110 }
+gate = { register = "RCC.APB3ENR", bit = 13 }
+checked = true
+
+[peripheral.OPAMP]
+kind = "opamp"
+variant = "two"
+base = 0x4600_5000
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 14 }
+checked = true
+
+[peripheral.COMP]
+kind = "comp"
+variant = "two"
+base = 0x4600_5400
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 15 }
+checked = true
+
+[peripheral.VREFBUF]
+kind = "vrefbuf"
+base = 0x4600_7400
+size = 0x400
+gate = { register = "RCC.APB3ENR", bit = 20 }
+checked = true
+
+# Section 11.8.36: RTCAPBEN is the "RTC and TAMP APB clock enable".
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4600_7800
+size = 0x400
+interrupts = { global = 2, S = 3 }
+gate = { register = "RCC.APB3ENR", bit = 21 }
+checked = true
+
+[peripheral.TAMP]
+kind = "tamp"
+base = 0x4600_7C00
+size = 0x400
+interrupts = { global = 4 }
+gate = { register = "RCC.APB3ENR", bit = 21 }
+checked = true
+
+[peripheral.LPGPIO1]
+kind = "lpgpio"
+base = 0x4602_0000
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 0 }
+checked = true
+
+[peripheral.PWR]
+kind = "pwr"
+base = 0x4602_0800
+size = 0x400
+interrupts = { S3WU = 77 }
+gate = { register = "RCC.AHB3ENR", bit = 2 }
+checked = true
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4602_0C00
+size = 0x400
+interrupts = { global = 9, S = 10 }
+reset = { CFGR2 = 0x0000_6000, AHB1ENR = 0xD020_0100, AHB2ENR1 = 0xC000_0000, AHB2ENR2 = 0x8000_0000 }
+checked = true
+
+[peripheral.ADC4]
+kind = "adc4"
+base = 0x4602_1000
+size = 0x400
+interrupts = { global = 113 }
+gate = { register = "RCC.AHB3ENR", bit = 5 }
+checked = true
+
+[peripheral.DAC1]
+kind = "dac"
+base = 0x4602_1800
+size = 0x400
+interrupts = { global = 38 }
+gate = { register = "RCC.AHB3ENR", bit = 6 }
+checked = true
+
+# Table 189: the PVD and the voltage monitors are EXTI lines 16 and 19 to 22,
+# the comparator line 17, and MSI_PLL_UNLOCK and LSECSS lines 23 and 24.
+[peripheral.EXTI]
+kind = "exti"
+base = 0x4602_2000
+size = 0x400
+interrupts = { PVD_PVM = 1, EXTI0 = 11, EXTI1 = 12, EXTI2 = 13, EXTI3 = 14, EXTI4 = 15, EXTI5 = 16, EXTI6 = 17, EXTI7 = 18, EXTI8 = 19, EXTI9 = 20, EXTI10 = 21, EXTI11 = 22, EXTI12 = 23, EXTI13 = 24, EXTI14 = 25, EXTI15 = 26, COMP = 72, LSECSS = 125, IWDG = 27 }
+checked = true
+
+[peripheral.GTZC2_TZSC]
+kind = "gtzc2_tzsc"
+base = 0x4602_3000
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.GTZC2_TZIC]
+kind = "gtzc2_tzic"
+base = 0x4602_3400
+size = 0x400
+interrupts = { GTZC = 8 }
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.GTZC2_MPCBB4]
+kind = "gtzc2_mpcbb4"
+base = 0x4602_3800
+size = 0x400
+gate = { register = "RCC.AHB3ENR", bit = 12 }
+checked = true
+
+[peripheral.ADF1]
+kind = "adf"
+base = 0x4602_4000
+size = 0x1000
+interrupts = { FLT0 = 112 }
+gate = { register = "RCC.AHB3ENR", bit = 10 }
+checked = true
+
+[peripheral.LPDMA1]
+kind = "lpdma"
+base = 0x4602_5000
+size = 0x1000
+interrupts = { CH0 = 114, CH1 = 115, CH2 = 116, CH3 = 117 }
+gate = { register = "RCC.AHB3ENR", bit = 9 }
+checked = true
+
+# The option bytes, "accessible through the flash memory registers" (RM0456
+# section 7.4.1), so each is at its register's offset from FLASH_OPTR. As
+# shipped, each is the "ST production value" of its section, 7.9.13 to 7.9.24.
+# The OEM keys, 7.9.25 to 7.9.28, have none and are not described.
+#
+# Fields have names of their own, so the manual's UNLOCK of each WRP register
+# has the area's before it. DUALBANK is for the 2-Mbyte devices, which section
+# 7.9.13 calls "STM32U59x/5Ax". The pages of a WRP area have "8 bits for
+# STM32U59x/5Ax/5Fx/5Gx" (section 7.9.19).
+[fuse.OPTR]
+at = 0x00
+shipped = 0x1FEF_F8AA
+checked = true
+
+[fuse.OPTR.fields]
+TZEN = 31
+IO_VDDIO2_HSLV = 30
+IO_VDD_HSLV = 29
+PA15_PUPEN = 28
+NBOOT0 = 27
+NSWBOOT0 = 26
+SRAM2_RST = 25
+SRAM2_ECC = 24
+SRAM3_ECC = 23
+BKPRAM_ECC = 22
+DUALBANK = 21
+SWAP_BANK = 20
+WWDG_SW = 19
+IWDG_STDBY = 18
+IWDG_STOP = 17
+IWDG_SW = 16
+SRAM_RST = 15
+NRST_SHDW = 14
+NRST_STDBY = 13
+NRST_STOP = 12
+BOR_LEV = "10:8"
+RDP = "7:0"
+
+# Section 7.9.14: boot from the flash.
+[fuse.NSBOOTADD0R]
+at = 0x04
+shipped = 0x0800_007F
+checked = true
+
+[fuse.NSBOOTADD0R.fields]
+NSBOOTADD0 = "31:7"
+
+# Section 7.9.15: boot from the system memory.
+[fuse.NSBOOTADD1R]
+at = 0x08
+shipped = 0x0BF9_007F
+checked = true
+
+[fuse.NSBOOTADD1R.fields]
+NSBOOTADD1 = "31:7"
+
+# Section 7.9.16.
+[fuse.SECBOOTADD0R]
+at = 0x0C
+shipped = 0x0C00_007C
+checked = true
+
+[fuse.SECBOOTADD0R.fields]
+SECBOOTADD0 = "31:7"
+BOOT_LOCK = 0
+
+# Section 7.9.17.
+[fuse.SECWM1R1]
+at = 0x10
+shipped = 0xFFFF_FF00
+checked = true
+
+[fuse.SECWM1R1.fields]
+SECWM1_PEND = "23:16"
+SECWM1_PSTRT = "7:0"
+
+# Section 7.9.18.
+[fuse.SECWM1R2]
+at = 0x14
+shipped = 0x7F00_7F00
+checked = true
+
+[fuse.SECWM1R2.fields]
+HDP1EN = 31
+HDP1_PEND = "23:16"
+
+# Section 7.9.19.
+[fuse.WRP1AR]
+at = 0x18
+shipped = 0xFF00_FFFF
+checked = true
+
+[fuse.WRP1AR.fields]
+WRP1A_UNLOCK = 31
+WRP1A_PEND = "23:16"
+WRP1A_PSTRT = "7:0"
+
+# Section 7.9.20.
+[fuse.WRP1BR]
+at = 0x1C
+shipped = 0xFF00_FFFF
+checked = true
+
+[fuse.WRP1BR.fields]
+WRP1B_UNLOCK = 31
+WRP1B_PEND = "23:16"
+WRP1B_PSTRT = "7:0"
+
+# Section 7.9.21.
+[fuse.SECWM2R1]
+at = 0x20
+shipped = 0xFFFF_FF00
+checked = true
+
+[fuse.SECWM2R1.fields]
+SECWM2_PEND = "23:16"
+SECWM2_PSTRT = "7:0"
+
+# Section 7.9.22.
+[fuse.SECWM2R2]
+at = 0x24
+shipped = 0x7F00_7F00
+checked = true
+
+[fuse.SECWM2R2.fields]
+HDP2EN = 31
+HDP2_PEND = "23:16"
+
+# Section 7.9.23.
+[fuse.WRP2AR]
+at = 0x28
+shipped = 0xFF00_FFFF
+checked = true
+
+[fuse.WRP2AR.fields]
+WRP2A_UNLOCK = 31
+WRP2A_PEND = "23:16"
+WRP2A_PSTRT = "7:0"
+
+# Section 7.9.24.
+[fuse.WRP2BR]
+at = 0x2C
+shipped = 0xFF00_FFFF
+checked = true
+
+[fuse.WRP2BR.fields]
+WRP2B_UNLOCK = 31
+WRP2B_PEND = "23:16"
+WRP2B_PSTRT = "7:0"
+
+# DS13633 rev 3 table 34: the reset temporization, "specified by design".
+[parameter.tRSTTEMPO]
+type = "time"
+maximum = "900 us"
+conditions = "VDD rising"
+checked = true
+
+# DS13633 rev 3 table 78: the times of the flash's operations, "specified by
+# design". Those of erasing are for up to 10 000 cycles.
+[parameter.tprog]
+type = "time"
+typical = "118 us"
+maximum = "119 us"
+conditions = "128 bits, normal mode"
+checked = true
+
+[parameter."tprog(burst)"]
+type = "time"
+typical = "47 us"
+maximum = "48 us"
+conditions = "128 bits, burst mode"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "1.5 ms"
+maximum = "2.4 ms"
+conditions = "page of 8 Kbytes, 10 k endurance cycles"
+checked = true
+
+[parameter."tME(bank)"]
+type = "time"
+typical = "220 ms"
+maximum = "616 ms"
+conditions = "one bank, 10 k endurance cycles"
+checked = true
+
+[parameter.tME]
+type = "time"
+typical = "440 ms"
+maximum = "1230 ms"
+conditions = "two banks, 10 k endurance cycles"
+checked = true
+
+# DS13633 rev 3 table 92: the shortest pulse on NRST that is not filtered.
+[parameter."tNF(NRST)"]
+type = "time"
+minimum = "330 ns"
+conditions = "1.71 V <= VDD <= 3.6 V"
+checked = true
+
+# DS13633 rev 3 table 67: how long the regulator takes to raise the voltage, by
+# the ranges it rises between, until VOSRDY is set.
+[parameter."tVOST(LDO,4,3)"]
+type = "time"
+typical = "18 us"
+maximum = "21 us"
+conditions = "range 4 to range 3, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,4,3)"]
+type = "time"
+typical = "24.3 us"
+maximum = "28 us"
+conditions = "range 4 to range 3, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,3,2)"]
+type = "time"
+typical = "12.2 us"
+maximum = "15 us"
+conditions = "range 3 to range 2, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,3,2)"]
+type = "time"
+typical = "12.2 us"
+maximum = "15 us"
+conditions = "range 3 to range 2, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,2,1)"]
+type = "time"
+typical = "11.8 us"
+maximum = "14 us"
+conditions = "range 2 to range 1, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,2,1)"]
+type = "time"
+typical = "11.8 us"
+maximum = "14 us"
+conditions = "range 2 to range 1, SMPS, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(LDO,4,1)"]
+type = "time"
+typical = "40.9 us"
+maximum = "43 us"
+conditions = "range 4 to range 1, LDO, VDD = 3 V"
+checked = true
+
+[parameter."tVOST(SMPS,4,1)"]
+type = "time"
+typical = "47 us"
+maximum = "55 us"
+conditions = "range 4 to range 1, SMPS, VDD = 3 V"
+checked = true
+
+# DS13633 rev 3 table 67: how long the regulator takes to change to the LDO and
+# to the SMPS, in each range, until REGS follows.
+[parameter."tLDO(1)"]
+type = "time"
+typical = "13.9 us"
+maximum = "17 us"
+conditions = "SMPS to LDO, range 1, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(2)"]
+type = "time"
+typical = "14 us"
+maximum = "18 us"
+conditions = "SMPS to LDO, range 2, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(3)"]
+type = "time"
+typical = "14.5 us"
+maximum = "18 us"
+conditions = "SMPS to LDO, range 3, VDD = 3 V"
+checked = true
+
+[parameter."tLDO(4)"]
+type = "time"
+typical = "15.6 us"
+maximum = "19 us"
+conditions = "SMPS to LDO, range 4, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(1)"]
+type = "time"
+typical = "15.9 us"
+maximum = "19 us"
+conditions = "LDO to SMPS, range 1, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(2)"]
+type = "time"
+typical = "16.1 us"
+maximum = "19 us"
+conditions = "LDO to SMPS, range 2, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(3)"]
+type = "time"
+typical = "16.5 us"
+maximum = "19 us"
+conditions = "LDO to SMPS, range 3, VDD = 3 V"
+checked = true
+
+[parameter."tSMPS(4)"]
+type = "time"
+typical = "13.1 us"
+maximum = "16 us"
+conditions = "LDO to SMPS, range 4, VDD = 3 V"
+checked = true
+
+# DS13633 rev 3 tables 65 and 66: the wake-up times from Stop mode into the
+# flash memory, with every SRAM retained, by regulator and by the clock the chip
+# wakes on.
+
+[parameter."twu(LDO,Stop0,MSI24)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop0,MSI24,FWU1)"]
+type = "time"
+typical = "2.6 us"
+maximum = "3 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 1, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop0,HSI16)"]
+type = "time"
+typical = "10.7 us"
+maximum = "12 us"
+conditions = "LDO, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop0,MSI1)"]
+type = "time"
+typical = "38.1 us"
+maximum = "40 us"
+conditions = "LDO, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,MSI24)"]
+type = "time"
+typical = "21.9 us"
+maximum = "25 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,MSI24,FWU1)"]
+type = "time"
+typical = "13.4 us"
+maximum = "17 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 1, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,HSI16)"]
+type = "time"
+typical = "21.6 us"
+maximum = "25 us"
+conditions = "LDO, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,MSI1)"]
+type = "time"
+typical = "48.9 us"
+maximum = "53 us"
+conditions = "LDO, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,MSI24)"]
+type = "time"
+typical = "22.9 us"
+maximum = "26 us"
+conditions = "LDO, MSI at 24 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,MSI24,FWU1)"]
+type = "time"
+typical = "20.3 us"
+maximum = "24 us"
+conditions = "LDO, MSI at 24 MHz, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,HSI16)"]
+type = "time"
+typical = "22.7 us"
+maximum = "27 us"
+conditions = "LDO, HSI16, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,MSI1)"]
+type = "time"
+typical = "58 us"
+maximum = "63 us"
+conditions = "LDO, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,MSI24)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,MSI24,FWU1)"]
+type = "time"
+typical = "2.6 us"
+maximum = "3 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 1, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,HSI16)"]
+type = "time"
+typical = "10.7 us"
+maximum = "12 us"
+conditions = "SMPS, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,MSI1)"]
+type = "time"
+typical = "38.1 us"
+maximum = "40 us"
+conditions = "SMPS, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,MSI24)"]
+type = "time"
+typical = "16.2 us"
+maximum = "18 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,MSI24,FWU1)"]
+type = "time"
+typical = "7.8 us"
+maximum = "9 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 1, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,HSI16)"]
+type = "time"
+typical = "15.9 us"
+maximum = "17 us"
+conditions = "SMPS, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,MSI1)"]
+type = "time"
+typical = "43.2 us"
+maximum = "46 us"
+conditions = "SMPS, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,MSI24)"]
+type = "time"
+typical = "20.2 us"
+maximum = "22 us"
+conditions = "SMPS, MSI at 24 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,MSI24,FWU1)"]
+type = "time"
+typical = "17.6 us"
+maximum = "20 us"
+conditions = "SMPS, MSI at 24 MHz, SRAM4FWU = 1, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,HSI16)"]
+type = "time"
+typical = "20 us"
+maximum = "22 us"
+conditions = "SMPS, HSI16, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,MSI1)"]
+type = "time"
+typical = "55.1 us"
+maximum = "59 us"
+conditions = "SMPS, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,MSI24)"]
+type = "time"
+typical = "28.9 us"
+maximum = "38 us"
+conditions = "LDO, MSI at 24 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,HSI16)"]
+type = "time"
+typical = "28.7 us"
+maximum = "37 us"
+conditions = "LDO, HSI16, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,MSI1)"]
+type = "time"
+typical = "63 us"
+maximum = "98 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop3,MSI24,FSTEN0)"]
+type = "time"
+typical = "55.3 us"
+maximum = "132 us"
+conditions = "LDO, MSI at 24 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI24)"]
+type = "time"
+typical = "30.9 us"
+maximum = "36 us"
+conditions = "SMPS, MSI at 24 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,HSI16)"]
+type = "time"
+typical = "30.6 us"
+maximum = "35 us"
+conditions = "SMPS, HSI16, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI1)"]
+type = "time"
+typical = "67.3 us"
+maximum = "101 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop3,MSI24,FSTEN0)"]
+type = "time"
+typical = "131.4 us"
+maximum = "164 us"
+conditions = "SMPS, MSI at 24 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+# DS13633 rev 3 tables 65 and 66: the wake-up times from Standby mode, without
+# SRAM2 and with it, by regulator and by MSIS, and from Shutdown mode.
+
+[parameter."twu(LDO,Standby,MSI4)"]
+type = "time"
+typical = "95.5 us"
+maximum = "127 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Standby,MSI1)"]
+type = "time"
+typical = "199.5 us"
+maximum = "283 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Standby,MSI4,FSTEN0)"]
+type = "time"
+typical = "327.3 us"
+maximum = "416 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI4)"]
+type = "time"
+typical = "59.7 us"
+maximum = "89 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI1)"]
+type = "time"
+typical = "168.1 us"
+maximum = "248 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI4,FSTEN0)"]
+type = "time"
+typical = "60.5 us"
+maximum = "90 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI4)"]
+type = "time"
+typical = "94.8 us"
+maximum = "125 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI1)"]
+type = "time"
+typical = "200.5 us"
+maximum = "282 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI4,FSTEN0)"]
+type = "time"
+typical = "329.2 us"
+maximum = "417 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI4)"]
+type = "time"
+typical = "57.9 us"
+maximum = "87 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI1)"]
+type = "time"
+typical = "165.2 us"
+maximum = "246 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI4,FSTEN0)"]
+type = "time"
+typical = "57.3 us"
+maximum = "88 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(Shutdown)"]
+type = "time"
+typical = "683.3 us"
+maximum = "718 us"
+conditions = "MSI at 4 MHz, VDD = 3 V"
+checked = true
+
+# DS13633 rev 3 table 74: the MSI's frequency in range 4, which it resets to,
+# and in the first range of its other oscillators. The other ranges divide
+# these.
+[parameter.fMSI]
+type = "frequency"
+minimum = "3.98 MHz"
+typical = "4 MHz"
+maximum = "4.06 MHz"
+conditions = "range 4, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(0)"]
+type = "frequency"
+minimum = "47.74 MHz"
+typical = "48 MHz"
+maximum = "48.70 MHz"
+conditions = "range 0, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(8)"]
+type = "frequency"
+minimum = "3.05 MHz"
+typical = "3.08 MHz"
+maximum = "3.12 MHz"
+conditions = "range 8, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+[parameter."fMSI(12)"]
+type = "frequency"
+minimum = "397.68 kHz"
+typical = "400 kHz"
+maximum = "405.71 kHz"
+conditions = "range 12, MSI mode, VDD = 3 V, TJ = 30 C"
+checked = true
+
+# DS13633 rev 3 table 74: the MSI's user trimming step, which has only a typical
+# value.
+[parameter."TRIM(MSI)"]
+type = "ratio"
+typical = "0.4 %"
+checked = true
+
+# DS13633 rev 3 table 73: the HSI16's user trimming step.
+[parameter."TRIM(HSI16)"]
+type = "frequency"
+minimum = "18 kHz"
+typical = "29 kHz"
+maximum = "40 kHz"
+checked = true
+
+# DS13633 rev 3 table 73: the HSI16's frequency.
+[parameter.fHSI16]
+type = "frequency"
+minimum = "15.92 MHz"
+typical = "16 MHz"
+maximum = "16.08 MHz"
+conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 0, on a rising edge.
+[parameter."VPVD0(rising)"]
+type = "voltage"
+minimum = "2.03 V"
+typical = "2.13 V"
+maximum = "2.23 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 0, on a falling edge.
+[parameter."VPVD0(falling)"]
+type = "voltage"
+minimum = "1.93 V"
+typical = "2.03 V"
+maximum = "2.12 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 1, on a rising edge.
+[parameter."VPVD1(rising)"]
+type = "voltage"
+minimum = "2.18 V"
+typical = "2.29 V"
+maximum = "2.39 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 1, on a falling edge.
+[parameter."VPVD1(falling)"]
+type = "voltage"
+minimum = "2.08 V"
+typical = "2.18 V"
+maximum = "2.28 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 2, on a rising edge.
+[parameter."VPVD2(rising)"]
+type = "voltage"
+minimum = "2.33 V"
+typical = "2.44 V"
+maximum = "2.55 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 2, on a falling edge.
+[parameter."VPVD2(falling)"]
+type = "voltage"
+minimum = "2.23 V"
+typical = "2.34 V"
+maximum = "2.44 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 3, on a rising edge.
+[parameter."VPVD3(rising)"]
+type = "voltage"
+minimum = "2.47 V"
+typical = "2.59 V"
+maximum = "2.7 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 3, on a falling edge.
+[parameter."VPVD3(falling)"]
+type = "voltage"
+minimum = "2.39 V"
+typical = "2.5 V"
+maximum = "2.61 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 4, on a rising edge.
+[parameter."VPVD4(rising)"]
+type = "voltage"
+minimum = "2.6 V"
+typical = "2.72 V"
+maximum = "2.83 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 4, on a falling edge.
+[parameter."VPVD4(falling)"]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.62 V"
+maximum = "2.73 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 5, on a rising edge.
+[parameter."VPVD5(rising)"]
+type = "voltage"
+minimum = "2.76 V"
+typical = "2.88 V"
+maximum = "3.0 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 5, on a falling edge.
+[parameter."VPVD5(falling)"]
+type = "voltage"
+minimum = "2.66 V"
+typical = "2.78 V"
+maximum = "2.9 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 6, on a rising edge.
+[parameter."VPVD6(rising)"]
+type = "voltage"
+minimum = "2.83 V"
+typical = "2.96 V"
+maximum = "3.08 V"
+checked = true
+
+# DS13633 rev 3 table 34: PVD threshold 6, on a falling edge.
+[parameter."VPVD6(falling)"]
+type = "voltage"
+minimum = "2.76 V"
+typical = "2.88 V"
+maximum = "3.0 V"
+checked = true
+
+# DS13633 rev 3 table 34: VDDA voltage monitor 1, on a rising edge.
+[parameter."VAVM1(rising)"]
+type = "voltage"
+minimum = "1.61 V"
+typical = "1.68 V"
+maximum = "1.75 V"
+checked = true
+
+# DS13633 rev 3 table 34: VDDA voltage monitor 1, on a falling edge.
+[parameter."VAVM1(falling)"]
+type = "voltage"
+minimum = "1.58 V"
+typical = "1.65 V"
+maximum = "1.71 V"
+checked = true
+
+# DS13633 rev 3 table 34: VDDA voltage monitor 2, on a rising edge.
+[parameter."VAVM2(rising)"]
+type = "voltage"
+minimum = "1.77 V"
+typical = "1.86 V"
+maximum = "1.95 V"
+checked = true
+
+# DS13633 rev 3 table 34: VDDA voltage monitor 2, on a falling edge.
+[parameter."VAVM2(falling)"]
+type = "voltage"
+minimum = "1.73 V"
+typical = "1.82 V"
+maximum = "1.9 V"
+checked = true
+
+# DS13633 rev 3 table 34: the VDDIO2 voltage monitor.
+[parameter.VIO2VM]
+type = "voltage"
+minimum = "0.96 V"
+typical = "1.01 V"
+maximum = "1.05 V"
+checked = true
+
+# DS13633 rev 3 table 107: the output of VREFBUF in normal mode, by VRS.
+[parameter."VREFBUF_OUT(VRS=0)"]
+type = "voltage"
+minimum = "1.496 V"
+typical = "1.5 V"
+maximum = "1.504 V"
+checked = true
+
+[parameter."VREFBUF_OUT(VRS=1)"]
+type = "voltage"
+minimum = "1.795 V"
+typical = "1.8 V"
+maximum = "1.805 V"
+checked = true
+
+[parameter."VREFBUF_OUT(VRS=2)"]
+type = "voltage"
+minimum = "2.042 V"
+typical = "2.048 V"
+maximum = "2.054 V"
+checked = true
+
+[parameter."VREFBUF_OUT(VRS=3)"]
+type = "voltage"
+minimum = "2.493 V"
+typical = "2.5 V"
+maximum = "2.507 V"
+checked = true
+
+# DS13633 rev 3 table 146: the delay blocks.
+[parameter."tinit(DLYB)"]
+type = "time"
+minimum = "900 ps"
+typical = "1300 ps"
+maximum = "2100 ps"
+checked = true
+
+[parameter."tDELTA(DLYB)"]
+type = "time"
+minimum = "34 ps"
+typical = "41 ps"
+maximum = "51 ps"
+checked = true
+
+# DS13633 rev 3 table 107: the start-up time of VREFBUF, by its load capacitor.
+[parameter."tSTART(VREFBUF,0.5uF)"]
+type = "time"
+typical = "110 us"
+maximum = "200 us"
+checked = true
+
+[parameter."tSTART(VREFBUF,1.1uF)"]
+type = "time"
+typical = "240 us"
+maximum = "350 us"
+checked = true
+
+[parameter."tSTART(VREFBUF,1.5uF)"]
+type = "time"
+typical = "320 us"
+maximum = "500 us"
+checked = true
+
+# DS13633 rev 3 table 34: the VDDUSB voltage monitor.
+[parameter.VUVM]
+type = "voltage"
+minimum = "1.15 V"
+typical = "1.22 V"
+maximum = "1.28 V"
+checked = true
+
+# DS13633 rev 3 table 36: the internal reference, in voltage ranges 1 to 3. In
+# range 4 and the low-power modes it is 1.170 V to 1.260 V.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.175 V"
+typical = "1.215 V"
+maximum = "1.255 V"
+checked = true
+
+# DS13633 rev 3 table 36: the least sampling time for VREFINT.
+[parameter.tS_vrefint]
+type = "time"
+minimum = "12.65 us"
+checked = true
+
+# DS13633 rev 3 table 36: the start-up time of VREFINT's buffer.
+[parameter.tstart_vrefint]
+type = "time"
+typical = "4 us"
+maximum = "6 us"
+checked = true
+
+# DS13633 rev 3 table 95: the start-up time of ADC1's regulator.
+[parameter."tADCVREG_STUP(ADC1)"]
+type = "time"
+maximum = "17 us"
+checked = true
+
+# DS13633 rev 3 table 98: the start-up time of ADC4's regulator.
+[parameter."tADCVREG_STUP(ADC4)"]
+type = "time"
+maximum = "25 us"
+checked = true
+
+# DS13633 rev 3 table 101: the temperature sensor's voltage at 30 °C.
+[parameter.V30]
+type = "voltage"
+minimum = "700 mV"
+typical = "752 mV"
+maximum = "800 mV"
+checked = true
+
+# DS13633 rev 3 table 101: the temperature sensor's slope, for each degree.
+[parameter.Avg_Slope]
+type = "voltage"
+minimum = "2 mV"
+typical = "2.5 mV"
+maximum = "3 mV"
+checked = true
+
+# DS13633 rev 3 table 101: the start-up time of the sensor's buffer.
+[parameter."tSTART(TS_BUF)"]
+type = "time"
+typical = "1 us"
+maximum = "10 us"
+checked = true
+
+# DS13633 rev 3 table 101: the least sampling time for the sensor.
+[parameter.tS_temp]
+type = "time"
+minimum = "13 us"
+checked = true
+
+# DS13633 rev 3 table 102: the least sampling time for VCORE.
+[parameter.tS_VCORE]
+type = "time"
+minimum = "1 us"
+checked = true
+
+# DS13633 rev 3 table 103: the least sampling time for VBAT.
+[parameter.tS_VBAT]
+type = "time"
+minimum = "5 us"
+checked = true
+
+# DS13633 rev 3 table 108: the start-up time of the comparator's scaler.
+[parameter.tSTART_SCALER]
+type = "time"
+typical = "130 us"
+maximum = "220 us"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's start-up time.
+[parameter."tSTART(HS)"]
+type = "time"
+maximum = "5 us"
+conditions = "high-speed mode"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's start-up time.
+[parameter."tSTART(MS)"]
+type = "time"
+maximum = "25 us"
+conditions = "medium mode"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's start-up time.
+[parameter."tSTART(ULP)"]
+type = "time"
+maximum = "80 us"
+conditions = "ultra-low-power mode"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's propagation delay.
+[parameter."tD(HS)"]
+type = "time"
+typical = "40 ns"
+maximum = "100 ns"
+conditions = "high-speed mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's propagation delay.
+[parameter."tD(MS)"]
+type = "time"
+typical = "500 ns"
+maximum = "1 us"
+conditions = "medium mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS13633 rev 3 table 108: the comparator's propagation delay.
+[parameter."tD(ULP)"]
+type = "time"
+typical = "2 us"
+maximum = "7 us"
+conditions = "ultra-low-power mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's wake-up time from its off state.
+[parameter."tWAKEUP(N)"]
+type = "time"
+typical = "4 us"
+maximum = "10 us"
+conditions = "normal mode, CLOAD <= 50 pF, RLOAD >= 3.9 kOhm, follower"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's wake-up time from its off state.
+[parameter."tWAKEUP(LP)"]
+type = "time"
+typical = "20 us"
+maximum = "40 us"
+conditions = "low-power mode, CLOAD <= 50 pF, RLOAD >= 20 kOhm, follower"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's gain bandwidth product, GBW.
+[parameter."GBW(N)"]
+type = "frequency"
+minimum = "0.4 MHz"
+typical = "2 MHz"
+maximum = "3.1 MHz"
+conditions = "normal mode"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's gain bandwidth product, GBW.
+[parameter."GBW(LP)"]
+type = "frequency"
+minimum = "0.23 MHz"
+typical = "0.5 MHz"
+maximum = "0.76 MHz"
+conditions = "low-power mode"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(N)"]
+type = "time"
+minimum = "312 ns"
+typical = "1000 ns"
+maximum = "2000 ns"
+conditions = "normal mode, standard speed"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(LP)"]
+type = "time"
+minimum = "1333 ns"
+typical = "4000 ns"
+maximum = "7143 ns"
+conditions = "low-power mode, standard speed"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(N,HS)"]
+type = "time"
+minimum = "179 ns"
+typical = "312 ns"
+maximum = "714 ns"
+conditions = "normal mode, high speed"
+checked = true
+
+# DS13633 rev 3 table 109: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(LP,HS)"]
+type = "time"
+minimum = "667 ns"
+typical = "1220 ns"
+maximum = "2632 ns"
+conditions = "low-power mode, high speed"
+checked = true
+
+# DS13633 rev 3 table 105: the DAC's settling time, for a step of the whole
+# range to within 1 LSB.
+[parameter."tSETTLING(ON)"]
+type = "time"
+typical = "1.9 us"
+maximum = "3 us"
+conditions = "normal mode, buffer on, CL <= 50 pF, RL >= 5 kOhm"
+checked = true
+
+# DS13633 rev 3 table 105: the DAC's settling time, for a step of the whole
+# range to within 1 LSB.
+[parameter."tSETTLING(OFF)"]
+type = "time"
+typical = "1.7 us"
+maximum = "3 us"
+conditions = "normal mode, buffer off, CL = 10 pF"
+checked = true
+
+# DS13633 rev 3 table 105: the DAC's wake-up time, to within 1 LSB.
+[parameter."tWAKEUP(ON)"]
+type = "time"
+typical = "4.2 us"
+maximum = "7.5 us"
+conditions = "normal mode, buffer on, CL <= 50 pF, RL = 5 kOhm"
+checked = true
+
+# DS13633 rev 3 table 105: the DAC's wake-up time, to within 1 LSB.
+[parameter."tWAKEUP(OFF)"]
+type = "time"
+typical = "2 us"
+maximum = "5 us"
+conditions = "normal mode, buffer off, CL <= 10 pF"
+checked = true
+
+# DS13633 rev 3 table 105: the DAC's sampling time for the capacitor inside.
+[parameter.tSAMP]
+type = "time"
+typical = "2 us"
+maximum = "8 us"
+conditions = "sample and hold mode, buffer off, pin not connected"
+checked = true
+
+# DS13633 rev 3 table 105: how long the DAC takes to trim its offset.
+[parameter.tTRIM]
+type = "time"
+minimum = "50 us"
+conditions = "buffer on"
+checked = true
+
+# DS13633 rev 3 table 73: the HSI16's start-up time.
+[parameter."tsu(HSI16)"]
+type = "time"
+typical = "2.5 us"
+maximum = "3.6 us"
+checked = true
+
+# DS13633 rev 3 table 73: the HSI16's stabilisation time.
+[parameter."tstab(HSI16)"]
+type = "time"
+typical = "4 us"
+maximum = "6 us"
+conditions = "at 1% of target frequency"
+checked = true
+
+# DS13633 rev 3 table 75: the HSI48's frequency.
+[parameter.fHSI48]
+type = "frequency"
+minimum = "47.5 MHz"
+typical = "48 MHz"
+maximum = "48.5 MHz"
+conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS13633 rev 3 table 75: the HSI48's user trimming step.
+[parameter."TRIM(HSI48)"]
+type = "ratio"
+typical = "0.12 %"
+maximum = "0.18 %"
+checked = true
+
+# DS13633 rev 3 table 75: the HSI48's start-up time.
+[parameter."tsu(HSI48)"]
+type = "time"
+typical = "2.5 us"
+maximum = "6 us"
+checked = true
+
+# DS13633 rev 3 table 76: the LSI's frequency.
+[parameter.fLSI]
+type = "frequency"
+minimum = "31.4 kHz"
+maximum = "32.6 kHz"
+conditions = "VDD = 3.0 V, TJ = 30 C, LSIPREDIV = 0"
+checked = true
+
+# DS13633 rev 3 table 76: the LSI's start-up time.
+[parameter."tSU(LSI)"]
+type = "time"
+typical = "230 us"
+maximum = "260 us"
+checked = true
+
+# DS13633 rev 3 table 76: the LSI's stabilisation time.
+[parameter."tSTAB(LSI)"]
+type = "time"
+typical = "230 us"
+maximum = "260 us"
+conditions = "5% of final frequency"
+checked = true
+
+# DS13633 rev 3 table 77: how long a PLL takes to lock, until its ready flag.
+[parameter.tLOCK]
+type = "time"
+typical = "25 us"
+maximum = "50 us"
+conditions = "integer mode"
+checked = true
+
+[parameter."tLOCK(fractional)"]
+type = "time"
+typical = "40 us"
+maximum = "65 us"
+conditions = "fractional mode"
+checked = true
+
+# DS13633 rev 3 table 86: VOL and VOH of the I/Os at 0.4 V, by supply. The row
+# for 20 mA from 2.7 V, which allows 1.3 V, is left out. Table 30: 20 mA for any
+# I/O and control pin, which note 3 of table 86 applies to both directions. NRST
+# drives low as the I/Os do, as the table gives it nothing of its own.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "1 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 32: the I/Os on VSW, PC13 to PC15, source 3 mA in all.
+[output.power_switch]
+max_sink = "20 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "1 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.power_switch.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# Table 86: a FT_f I/O in Fm+ mode, which SYSCFG_CFGR1 selects for PB6 to PB9.
+# The table has no VOH for it, as an I2C only drives low, so that is the
+# standard one.
+[output.FM_plus]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 1.08
+low = { volts = 0.4, current = "2 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "1 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "10 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[[output.FM_plus.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "20 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# DS13633 rev 3 table 87: PC14 and PC15 are FT_o I/Os.
+[output.FT_o]
+max_sink = "20 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.FT_o.levels]]
+vcc = 1.58
+low = { volts = 0.4, current = "0.25 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "0.25 mA" }
+checked = true
+
+[[output.FT_o.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "0.5 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "0.5 mA" }
+checked = true
+
+# DS13633 rev 3 tables 85 and 92: VIL and VIH of the I/Os and NRST, for VDDIOx
+# from 1.08 V to 3.6 V.
+[[thresholds]]
+vcc = 1.08
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[signal_thresholds.NRST]]
+vcc = 1.08
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS13633 rev 3 table 85: the pull-up of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+checked = true
+
+# DS13633 rev 3 table 85: the pull-down of a pad.
+[parameter.RPD]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+checked = true
+
+# DS13633 rev 3 table 92: the pull-up of NRST.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "30 kohm"
+typical = "40 kohm"
+maximum = "50 kohm"
+conditions = "VIN = VSS"
+checked = true

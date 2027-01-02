@@ -134,7 +134,9 @@ pub(crate) fn u5(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
         "UFBGA132_SMPS" => Some(0b01011),
         "LQFP144_SMPS" => Some(0b01100),
         "UFBGA169_SMPS" | "TFBGA169_SMPS" => Some(0b01111),
-        "WLCSP150_SMPS" => Some(0b11111),
+        "WLCSP208_DSI_SMPS" => Some(0b11011),
+        "TFBGA216_DSI_SMPS" => Some(0b11100),
+        "WLCSP150_SMPS" | "WLCSP150_DSI_SMPS" => Some(0b11111),
         _ => None,
     };
     let package = package.map(|code| (0x0BFA_0500, code));
@@ -160,8 +162,8 @@ mod tests {
     use microsim_core::peripheral::Size;
 
     use crate::{
-        Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u5a5, stm32u545,
-        stm32u585,
+        Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u5a5, stm32u5a9,
+        stm32u545, stm32u585,
     };
 
     /// A chip of the part `part`.
@@ -326,11 +328,15 @@ mod tests {
             ("STM32U5A5ZJTQ", Some(0b01100)),
             ("STM32U5A5AJHQ", Some(0b01111)),
             ("STM32U5A5ZJYQ", Some(0b11111)),
+            ("STM32U5A9ZJYQ", Some(0b11111)),
+            ("STM32U5A9BJYQ", Some(0b11011)),
+            ("STM32U5A9NJHQ", Some(0b11100)),
         ] {
             let part_name = part;
             let part = match &part[..9] {
                 "STM32U545" => stm32u545::part(part),
                 "STM32U585" => stm32u585::part(part),
+                "STM32U5A9" => stm32u5a9::part(part),
                 _ => stm32u5a5::part(part),
             };
             let part = Box::leak(Box::new(part.unwrap()));
