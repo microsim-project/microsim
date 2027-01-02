@@ -648,7 +648,12 @@ fn pio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "PIO0");
     let interrupts =
         rules.interrupts[..].try_into().expect("a PIO block's description has two interrupts");
-    let block = Pio::new(["PIO0", "PIO1"][index], cx.pio[index], cx.dreqs[index], interrupts);
+    let block = Pio::new(
+        (["PIO0", "PIO1"][index], pio::Version::V0),
+        cx.pio[index],
+        cx.dreqs[index],
+        interrupts,
+    );
     let gate = rules.gate;
     let pio = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let id =
@@ -867,13 +872,7 @@ impl Describe for Config {
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_DRIVEN));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
         let clocks = clocks::outputs::wires(sim);
-        let dreqs = [0, 1].map(|block| {
-            std::array::from_fn(|fifo| {
-                let (kind, sm) = (["TX", "RX"][fifo / 4], fifo % 4);
-                let name = format!("DREQ_PIO{block}_{kind}{sm}");
-                Dreq::new(sim, &name, pio::RESET_WORDS[fifo])
-            })
-        });
+        let dreqs = [0, 1].map(|block| pio::dreqs(sim, block, pio::Version::V0));
         let supplies = chip.part(PART).map_or_else(Vec::new, |part| chip.supply_pins_of(part));
         let regulator = chip_reset::Output::new(sim, &supplies, &wiring.supplies);
         let Some(rails) = wiring.rails else { return error("it is on no rails") };

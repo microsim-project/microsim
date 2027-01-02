@@ -3,12 +3,15 @@
 //! A test takes the [`Kind`] of its chip, and [`on_both`](crate::both::on_both)
 //! makes a test of it for each.
 
-use microsim_core::peripheral::Size;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{NetId, Nets};
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId, Nets, Rails};
+use microsim_core::sim::{Sim, Time};
 use microsim_core::{Component, ComponentFault, Fault};
 
 use crate::resets;
+
+/// wfi, and a branch back to it.
+const SLEEP: [u8; 4] = [0x30, 0xBF, 0xFD, 0xE7];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -77,26 +80,51 @@ impl Kind {
         if self.is_rp2350() { rp2350 } else { rp2040 }
     }
 
-    /// The chip with a boot ROM in which its cores sleep.
-    pub(crate) fn chip(self) -> Chip {
-        // The stack, the reset vector 0x100, and there wfi and a branch back to
-        // it.
+    /// A boot ROM that runs `code`.
+    fn rom(self, code: &[u8]) -> Vec<u8> {
+        // The stack, and the reset vector 0x100.
         let mut rom = vec![0; self.pick(0x4000, 0x8000)];
         rom[..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
         rom[4..8].copy_from_slice(&0x0000_0101u32.to_le_bytes());
-        rom[0x100..0x104].copy_from_slice(&[0x30, 0xBF, 0xFD, 0xE7]);
+        rom[0x100..0x100 + code.len()].copy_from_slice(code);
+        rom
+    }
+
+    /// The chip with a boot ROM in which its cores sleep.
+    pub(crate) fn chip(self) -> Chip {
+        self.chip_running(&SLEEP)
+    }
+
+    /// The chip with a boot ROM in which its cores run `code`.
+    pub(crate) fn chip_running(self, code: &[u8]) -> Chip {
         match self {
             #[cfg(feature = "rp2040")]
             Kind::Rp2040 => {
-                let config = crate::tests::config(&rom);
+                let config = crate::tests::config(&self.rom(code));
                 Chip::Rp2040(microsim_arm::mcu::Standalone::new(config).unwrap().into())
             }
             #[cfg(feature = "rp2350")]
             Kind::Rp2350 => {
-                use crate::rp2350::{Config, Param, Standalone, device};
-                let config = Config::new(device(), &rom).part("RP2350A").params(Param::Typical);
-                Chip::Rp2350(Standalone::new(config).unwrap().into())
+                let config = rp2350_config("RP2350A", &self.rom(code));
+                Chip::Rp2350(crate::rp2350::Standalone::new(config).unwrap().into())
             }
+        }
+    }
+
+    /// The same chip on a board with a driver on its pin `pad`, which drives it
+    /// low.
+    pub(crate) fn chip_driven(self, pad: &str) -> (Chip, DriverId) {
+        match self {
+            #[cfg(feature = "rp2040")]
+            Kind::Rp2040 => {
+                use microsim_arm::mcu::{Mcu, Standalone};
+                let (mut sim, rails, net, host) = board();
+                let chip = Mcu::builder("U1", crate::tests::config(&self.rom(&SLEEP)));
+                let id = chip.pad(pad, net).rails(rails).build(&mut sim).unwrap();
+                (Chip::Rp2040(Standalone { sim, id, rails }.into()), host)
+            }
+            #[cfg(feature = "rp2350")]
+            Kind::Rp2350 => rp2350_driven("RP2350A", pad),
         }
     }
 
@@ -114,6 +142,42 @@ impl Kind {
     }
 }
 
+/// A board's simulation and rails, and a net on it with a driver, which is low.
+fn board() -> (Sim, Rails, NetId, DriverId) {
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let net = sim.net_add("HOST");
+    let mut host = sim.component_build("bench", None).on(rails);
+    let host = host.driver_add(net, Electrical::PLACEHOLDER);
+    sim.drive(host, Drive::Low);
+    (sim, rails, net, host)
+}
+
+/// The part `part` with the boot ROM `rom`.
+#[cfg(feature = "rp2350")]
+fn rp2350_config(part: &str, rom: &[u8]) -> crate::rp2350::Config {
+    use crate::rp2350::{Config, Param, device};
+    Config::new(device(), rom).part(part).params(Param::Typical)
+}
+
+/// The part `part` as [`Kind::chip_driven`] gives an RP2350A.
+#[cfg(feature = "rp2350")]
+fn rp2350_driven(part: &str, pad: &str) -> (Chip, DriverId) {
+    use crate::rp2350::{Mcu, Standalone};
+    let (mut sim, rails, net, host) = board();
+    let chip = Mcu::builder("U1", rp2350_config(part, &Kind::Rp2350.rom(&SLEEP)));
+    let id = chip.pad(pad, net).rails(rails).build(&mut sim).unwrap();
+    (Chip::Rp2350(Standalone { sim, id, rails }.into()), host)
+}
+
+/// The code of a program from `thumb_asm!`, to put where a test wants it. It
+/// must not depend on where it is.
+pub(crate) fn code(elf: &[u8]) -> Vec<u8> {
+    let segments = microsim_loader::elf_parse(elf, microsim_loader::EM_ARM).unwrap();
+    let [segment] = &segments[..] else { panic!("the program is one segment") };
+    segment.data.clone()
+}
+
 /// Do `$body` with the chip in `$chip`, whichever it is.
 macro_rules! with {
     ($chip:expr, $inner:ident => $body:expr) => {
@@ -127,6 +191,12 @@ macro_rules! with {
 }
 
 impl Chip {
+    /// An RP2350B as [`Kind::chip_driven`] gives an RP2350A.
+    #[cfg(feature = "rp2350")]
+    pub(crate) fn rp2350b_driven(pad: &str) -> (Chip, DriverId) {
+        rp2350_driven("RP2350B", pad)
+    }
+
     pub(crate) fn kind(&self) -> Kind {
         match self {
             #[cfg(feature = "rp2040")]
@@ -138,6 +208,16 @@ impl Chip {
 
     pub(crate) fn nets(&self) -> &Nets {
         with!(self, chip => chip.nets())
+    }
+
+    /// The simulation that the chip is in.
+    pub(crate) fn sim(&mut self) -> &mut Sim {
+        with!(self, chip => &mut chip.sim)
+    }
+
+    /// Reset the chip by its pin.
+    pub(crate) fn reset(&mut self) {
+        with!(self, chip => chip.reset(Reset::External).unwrap());
     }
 
     pub(crate) fn pad(&self, name: &str) -> NetId {
@@ -155,6 +235,11 @@ impl Chip {
 
     pub(crate) fn time_of_cycle(&self, cycle: u64) -> Time {
         with!(self, chip => chip.time_of_cycle(cycle))
+    }
+
+    /// Have a driver on the board drive as `drive` says at `time`.
+    pub(crate) fn driver_schedule(&mut self, driver: DriverId, drive: Drive, time: Time) {
+        with!(self, chip => chip.driver_schedule(driver, drive, time));
     }
 
     pub(crate) fn advance_to(&mut self, time: Time) -> Result<(), Fault> {

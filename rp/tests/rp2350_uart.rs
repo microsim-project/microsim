@@ -129,7 +129,7 @@ fn flow_control_is_not_modelled() {
         assert_eq!(selected, ("IO_BANK0".into(), what));
     }
     for pin in [0, 1] {
-        let what = "a function of a pin other than the SIO, an SPI, a UART, an I2C and PWM";
+        let what = "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and PIO";
         let selected = unmodelled(mcu.write(ctrl(pin), Word, FUNC_UART_AUX));
         assert_eq!(selected, ("IO_BANK0".into(), what));
     }

@@ -27,7 +27,7 @@
 //! low, the pad drives low with its output enabled, and otherwise its
 //! output is not enabled: "The output drivers are open-drain" (section
 //! 4.3.3).
-//! The I2C reads the pin itself. A pin with PIO0 or PIO1 as
+//! The I2C reads the pin itself. A pin with a PIO block as
 //! its function follows the block's output level and output enable for it,
 //! two nets inside the chip. A pin with PWM as its function drives the
 //! level of the slice's output for it, a net inside the chip, with its
@@ -50,7 +50,8 @@
 //!
 //! # The RP2350
 //!
-//! Of the functions of its pins only the SIO has a model.
+//! It has a third PIO block, which is function 8 of every pin. The clocks have
+//! no model as functions of a pin.
 //!
 //! Its pads have isolation latches (section 9.7): while ISO of a pad's control
 //! is set, as after reset, the output enable, the output level, the pulls, the
@@ -160,7 +161,8 @@ pub(crate) static RP2350: Variant = Variant {
     qspi_interrupts: true,
     // Table 679 has a UART and an I2C for some.
     qspi_function: "a function of a pin other than XIP and the SIO",
-    gpio_function: "a function of a pin other than the SIO, an SPI, a UART, an I2C and PWM",
+    gpio_function: "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and \
+                    PIO",
     // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
     gpio_reset: 0x116,
 };
@@ -189,6 +191,9 @@ const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_PIO0: u32 = 6;
 const FUNCSEL_PIO1: u32 = 7;
 const FUNCSEL_CLOCK: u32 = 8;
+/// PIO2 of the RP2350, whose clocks are function 9 (RP2350 datasheet, table
+/// 678).
+const FUNCSEL_PIO2: u32 = 8;
 const FUNCSEL_UART_AUX: u32 = 11;
 const FUNCSEL_NULL: u32 = 31;
 
@@ -361,9 +366,9 @@ pub(crate) struct Pad {
     /// The SIO's output level and output enable for the pin.
     pub out: bool,
     pub oe: bool,
-    /// The nets of PIO0's and PIO1's output level and output enable for
-    /// the pin, which only the user bank's pins have.
-    pub pio: Option<[PioNets; 2]>,
+    /// The nets of each PIO block's output level and output enable for the
+    /// pin, which only the user bank's pins have. The RP2040 has no PIO2.
+    pub pio: [Option<PioNets>; 3],
     /// The net of the PWM's output for the pin, which only the user bank's
     /// pins have.
     pub pwm: Option<NetId>,
@@ -395,7 +400,7 @@ impl Pad {
         let drivers = STRENGTHS
             .map(|kind| sim.driver_add(net, characteristics.pad_drivers.of_kind(name, kind)));
         let reads = input_add_switched(sim, net, characteristics);
-        let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
+        let (out, oe, pio, pwm, spi, i2c) = (false, false, [None; 3], None, None, None);
         let io = IO_RESET;
         let mut pad = Pad {
             net,
@@ -496,7 +501,7 @@ impl Pad {
             (FUNCSEL_SPI, _) if self.spi.is_some() => {}
             (FUNCSEL_I2C, _) if self.i2c.is_some() => {}
             (FUNCSEL_PWM, _) if self.pwm.is_some() => {}
-            (FUNCSEL_PIO0 | FUNCSEL_PIO1, _) if self.pio.is_some() => {}
+            (function, _) if self.pio_of(function).is_some() => {}
             (FUNCSEL_CLOCK, _) if self.clock.is_some() => {
                 let inverted = io >> self.variant.outover & 3 == 1;
                 if matches!(self.clock, Some(ClockSignal::Out(..))) && inverted {
@@ -561,7 +566,8 @@ impl Pad {
                 Some(Level::Low) => (Some(false), true),
                 _ => (None, false),
             },
-            (FUNCSEL_PIO0 | FUNCSEL_PIO1, _) => match self.follows_pio() {
+            (FUNCSEL_CLOCK, _) if self.follows_clock().is_some() => (None, true),
+            _ => match self.follows_pio() {
                 Some(pio) => {
                     let out = match nets.level(pio.out) {
                         Level::High => Some(true),
@@ -572,8 +578,6 @@ impl Pad {
                 }
                 None => (None, false),
             },
-            (FUNCSEL_CLOCK, _) => (None, self.follows_clock().is_some()),
-            _ => (None, false),
         };
         let oe = match self.io >> self.variant.oeover & 3 {
             0 => oe,
@@ -621,14 +625,20 @@ impl Pad {
     }
 
     /// The nets of the PIO block whose output the pin follows, if it has
-    /// PIO0 or PIO1 as its function.
+    /// one as its function.
     pub fn follows_pio(&self) -> Option<PioNets> {
-        let block = match self.io & FUNCSEL {
-            FUNCSEL_PIO0 => 0,
-            FUNCSEL_PIO1 => 1,
-            _ => return None,
-        };
-        self.pio.map(|pio| pio[block])
+        self.pio_of(self.io & FUNCSEL)
+    }
+
+    /// The nets of the PIO block that is the function `function` of the pin, if
+    /// one is.
+    fn pio_of(&self, function: u32) -> Option<PioNets> {
+        match function {
+            FUNCSEL_PIO0 => self.pio[0],
+            FUNCSEL_PIO1 => self.pio[1],
+            FUNCSEL_PIO2 => self.pio[2],
+            _ => None,
+        }
     }
 
     /// The net of the PWM's output that the pin follows, if it has PWM as

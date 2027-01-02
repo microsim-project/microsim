@@ -87,13 +87,14 @@ oscillators and PLLs, the tick generators, and the GPIOs with their pad
 isolation and interrupts, which the SIO drives and reads. The SIO also has the
 FIFOs, doorbells and spinlocks between the cores, and the RISC-V timer. The QMI
 and the XIP cache read the external flash. It has the UARTs, the SPIs, the I2Cs,
-the ADC, the two timers, the PWM, the DMA, the OTP, the TRNG, the SHA-256 accelerator,
-the watchdog and what its boot ROM uses of the power manager too.
+the ADC, the two timers, the PWM, the DMA, the three PIO blocks, the OTP, the
+TRNG, the SHA-256 accelerator, the watchdog and what its boot ROM uses of the
+power manager too.
 
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its
 place. The boot ROM starts a program for either architecture from the flash. No
-other peripheral has a model yet, such as the PIO.
+other peripheral has a model yet, such as the HSTX.
 
 ### Nordic, in `microsim-nrf`
 

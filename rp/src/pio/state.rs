@@ -5,8 +5,9 @@
 //! [`advance`] executes their cycles up to an edge, and [`next_change`] says
 //! when they next do something that is seen outside of them.
 
+use super::Version;
 use super::clkdiv::Divider;
-use super::sm::{DEPTH, Env, INSTRUCTIONS, Pins, StateMachine};
+use super::sm::{DEPTH, Env, Flags, INSTRUCTIONS, Pins, StateMachine, Unmodelled};
 
 /// How many cycles of a state machine depend on levels sampled before
 /// they began: the synchroniser's two and the register stage's one.
@@ -37,6 +38,9 @@ pub(super) enum LateWrite {
 pub(super) struct State {
     /// The name the block's findings give.
     pub name: &'static str,
+    pub version: Version,
+    /// RESETS holds it in reset.
+    pub held: bool,
     pub instructions: [u16; INSTRUCTIONS],
     pub sms: [StateMachine; 4],
     /// SM_ENABLE of CTRL, as the state machines see it.
@@ -47,8 +51,10 @@ pub(super) struct State {
     pub irq: u8,
     /// INPUT_SYNC_BYPASS.
     pub bypass: u32,
-    /// The output levels and output enables of the GPIOs, as DBG_PADOUT and
-    /// DBG_PADOE read.
+    /// GPIOBASE: the GPIO that is the block's pin 0.
+    pub base: u32,
+    /// The output levels and output enables of the block's pins, as DBG_PADOUT
+    /// and DBG_PADOE read.
     pub out: u32,
     pub oe: u32,
     pub fdebug: u32,
@@ -61,7 +67,7 @@ pub(super) struct State {
     /// The next cycle the state machines execute.
     pub cycle: u64,
     /// What a state machine met that has no model. The block has stopped.
-    pub failed: Option<&'static str>,
+    pub failed: Option<Unmodelled>,
 }
 
 /// What is seen of a block from outside: its pins, its interrupt lines and the
@@ -69,16 +75,20 @@ pub(super) struct State {
 type Seen = (u32, u32, u8, [usize; 8]);
 
 impl State {
-    /// The block called `name` after a reset at `cycle`.
-    pub fn new(name: &'static str, cycle: u64) -> State {
+    /// The block called `name`, of the version `version`, after a reset at
+    /// `cycle`.
+    pub fn new(name: &'static str, version: Version, cycle: u64) -> State {
         State {
             name,
+            version,
+            held: false,
             instructions: [0; INSTRUCTIONS],
             sms: [0, 1, 2, 3].map(StateMachine::new),
             enabled: 0,
             late: None,
             irq: 0,
             bypass: 0,
+            base: 0,
             out: 0,
             oe: 0,
             fdebug: 0,
@@ -173,7 +183,17 @@ impl State {
         }
     }
 
-    /// Execute `cycle`, and say what came of it.
+    /// The IRQ flags, for a state machine of another block too.
+    fn flags(&self) -> Flags {
+        match self.failed {
+            _ if self.held => Err("an IRQ flag of a neighbouring PIO block that is held in reset"),
+            Some(_) => Err("an IRQ flag of a neighbouring PIO block that has stopped"),
+            None => Ok(self.irq),
+        }
+    }
+
+    /// Execute `cycle`, with the IRQ flags `irq` of the block and its
+    /// neighbours, and say what came of it.
     ///
     /// "For each GPIO, PIO collates the writes from all four state
     /// machines, and applies the write from the highest-numbered state
@@ -185,14 +205,16 @@ impl State {
     /// enable is low" (section 3.5.5). But an instruction written to SMx_INSTR
     /// executes "immediately, ignoring the state machine clock divider"
     /// (section 3.5.7), as measured on an RP2040 B1 too.
-    fn step(&mut self, cycle: u64, pins: &mut dyn Pins) -> Stepped {
+    fn step(&mut self, cycle: u64, irq: [Flags; 3], pins: &mut dyn Pins) -> Stepped {
         let before = (self.sms, self.out, self.oe, self.fdebug);
         let mut done = Stepped::default();
         let mut env = Env {
             by: self.name,
+            version: self.version,
             instructions: &self.instructions,
-            irq: self.irq,
+            irq,
             bypass: self.bypass,
+            base: self.base,
             cycle,
             pins,
         };
@@ -210,7 +232,10 @@ impl State {
                     if let Some((mask, enables)) = fx.oe {
                         self.oe = self.oe & !mask | enables;
                     }
-                    (done.set, done.clear) = (done.set | fx.irq_set, done.clear | fx.irq_clear);
+                    for block in 0..3 {
+                        done.set[block] |= fx.irq_set[block];
+                        done.clear[block] |= fx.irq_clear[block];
+                    }
                     self.fdebug |= fx.fdebug;
                 }
                 Err(what) => {
@@ -224,10 +249,15 @@ impl State {
     }
 
     /// INTR: the IRQ flags 0 to 3, TX FIFOs not full and RX FIFOs not
-    /// empty (table 408).
+    /// empty (table 408). In version 1 it has all eight flags (RP2350
+    /// datasheet, table 1071).
     pub fn intr(&self) -> u32 {
         let fstat = self.fstat();
-        u32::from(self.irq & 0xF) << 8 | (!fstat >> 16 & 0xF) << 4 | (!fstat >> 8 & 0xF)
+        let flags = match self.version {
+            Version::V0 => self.irq & 0xF,
+            Version::V1 => self.irq,
+        };
+        u32::from(flags) << 8 | (!fstat >> 16 & 0xF) << 4 | (!fstat >> 8 & 0xF)
     }
 
     /// IRQ0_INTS or IRQ1_INTS: "Interrupt status after masking & forcing"
@@ -292,9 +322,10 @@ struct Stepped {
     changed: bool,
     /// The state machines that executed.
     executed: u8,
-    /// The IRQ flags that they set and cleared.
-    set: u8,
-    clear: u8,
+    /// The IRQ flags that they set and cleared, of the block itself and of the
+    /// ones before and after it.
+    set: [u8; 3],
+    clear: [u8; 3],
 }
 
 /// The state machines of each block that are known to have nothing to do. One
@@ -332,26 +363,46 @@ impl<const N: usize> Quiet<N> {
     /// Execute `cycle` in the blocks that may have something to do, and say
     /// which of them it changed, a bit each.
     ///
-    /// "When a flag is both set and cleared on the same cycle, the set takes
-    /// precedence and the clear is ignored" (section 3.2.7).
+    /// A block sees the flags of its neighbours too, which wrap around: "an IRQ
+    /// on one state machine is observable to all state machines on the next
+    /// cycle" (RP2350 datasheet, section 11.1.1). "When a flag is both set and
+    /// cleared on the same cycle, the set takes precedence and the clear is
+    /// ignored" (section 3.2.7).
     fn step(&mut self, states: &mut [&mut State; N], cycle: u64, pins: &mut dyn Pins) -> u32 {
-        let mut changes = 0;
-        for (index, state) in states.iter_mut().enumerate() {
-            if state.late().is_some() && state.late_take(cycle) {
+        let (flags, mut changes) = (states.each_ref().map(|state| state.flags()), 0);
+        let (mut set, mut clear) = ([0; N], [0; N]);
+        for index in 0..N {
+            if states[index].late().is_some() && states[index].late_take(cycle) {
                 self.sms[index] = 0;
             }
-            if !self.is_busy(index, state) {
+            if !self.is_busy(index, states[index]) {
                 continue;
             }
-            let done = state.step(cycle, pins);
-            let irq = state.irq & !done.clear | done.set;
-            let changed = done.changed || irq != state.irq;
-            state.irq = irq;
-            if changed || state.failed.is_some() {
+            let around = [index, (index + N - 1) % N, (index + 1) % N];
+            let done = states[index].step(cycle, around.map(|block| flags[block]), pins);
+            for (slot, block) in around.into_iter().enumerate() {
+                set[block] |= done.set[slot];
+                clear[block] |= done.clear[slot];
+            }
+            if done.changed || states[index].failed.is_some() {
                 changes |= 1 << index;
-                self.sms[index] = 0;
-            } else if cycle >= self.start + SETTLE {
+            } else if cycle >= self.start + SETTLE && (N == 1 || done.set == [0; 3]) {
+                // One that sets a flag in every cycle wins over another block
+                // that clears it once, so it is not at rest.
                 self.sms[index] |= done.executed;
+            }
+        }
+        for (index, state) in states.iter_mut().enumerate() {
+            let irq = state.irq & !clear[index] | set[index];
+            if irq != state.irq {
+                state.irq = irq;
+                changes |= 1 << index;
+            }
+        }
+        // What one block does may matter to its neighbours.
+        for index in (0..N).filter(|index| changes >> index & 1 != 0) {
+            for block in [index, (index + N - 1) % N, (index + 1) % N] {
+                self.sms[block] = 0;
             }
         }
         changes

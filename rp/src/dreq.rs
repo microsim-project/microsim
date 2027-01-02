@@ -13,7 +13,11 @@
 //!
 //! The DMA sees the words as the block drove them at the edge before, as
 //! a flip-flop would: a change of the FIFO a cycle after it, as figure 13
-//! draws the counter a cycle after each pulse.
+//! draws the counter a cycle after each pulse. Those of the RP2350's PIO blocks
+//! it sees at the edge at which the block drives them, as they have "Reduced
+//! DMA request (DREQ) latency by one cycle vs RP2040" (RP2350 datasheet, build
+//! f6dffdf503a8, section 11.1.1). For that the blocks come before the DMA among
+//! the chip's peripherals.
 //!
 //! "the user must not access a FIFO which is currently being serviced by
 //! the DMA", and "multiple channels should not be connected to the same
@@ -35,6 +39,7 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock};
 
+use crate::Shared;
 use crate::pio::just_before;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -57,6 +62,11 @@ pub(crate) struct Dreq {
     /// High while a busy DMA channel is paced by the DREQ. The DMA drives
     /// it.
     served: (NetId, DriverId),
+    /// The PIO block and its FIFO, if the DMA sees the words at the edge at
+    /// which they are driven, and not at the next. It has them from
+    /// [`Shared::pio_words`], as a net shows a change only once every
+    /// peripheral has been polled. The nets wake it.
+    pub(crate) at_once: Option<(usize, usize)>,
 }
 
 impl Dreq {
@@ -72,7 +82,14 @@ impl Dreq {
         Dreq {
             words: std::array::from_fn(|bit| net(format!("{name}_{bit}"), words >> bit & 1 != 0)),
             served: net(format!("{name}_SERVED"), false),
+            at_once: None,
         }
+    }
+
+    /// The DREQ of the FIFO `fifo` of PIO`block`, whose words the DMA sees at
+    /// the edge at which they are driven.
+    pub(crate) fn with_at_once(self, block: usize, fifo: usize) -> Dreq {
+        Dreq { at_once: Some((block, fifo)), ..self }
     }
 
     /// The nets of the number of words.
@@ -88,17 +105,29 @@ impl Dreq {
         }
     }
 
-    /// For the DMA: the words just before the clock edge `edge`, as a
-    /// flip-flop samples them. What the block drives at an edge is seen at
-    /// the next.
-    pub(crate) fn words_before(&self, nets: &Nets, clock: &Clock, edge: u64) -> u32 {
-        let time = just_before(clock, edge);
-        self.number(|net| nets.level_at(net, time))
+    /// For the DMA: the words it sees at the edge `cx.cycle`. Those just before
+    /// it, as a flip-flop samples them, or those at it if the DREQ shows them
+    /// at once. `accessed` says whether the DMA accesses the FIFO at this edge,
+    /// which the former do not show yet.
+    pub(crate) fn words_seen(&self, cx: &BusCx, accessed: bool) -> u32 {
+        match self.at_once {
+            Some((block, fifo)) => cx.shared::<Shared>().pio_words[block][fifo] as u32,
+            None => self.words_before(cx).saturating_sub(accessed.into()),
+        }
     }
 
-    /// The words as the block last drove them.
-    pub(crate) fn words(&self, nets: &Nets) -> u32 {
-        self.number(|net| nets.level(net))
+    /// For the DMA: whether it can see other words at the edge after
+    /// `cx.cycle`, without another change of the FIFO.
+    pub(crate) fn is_changing(&self, cx: &BusCx, accessed: bool) -> bool {
+        let words = || self.number(|net| cx.nets.level(net));
+        self.at_once.is_none() && (accessed || words() != self.words_before(cx))
+    }
+
+    /// The words just before the edge `cx.cycle`. What the block drives at an
+    /// edge is seen at the next.
+    fn words_before(&self, cx: &BusCx) -> u32 {
+        let time = just_before(cx.clock, cx.cycle);
+        self.number(|net| cx.nets.level_at(net, time))
     }
 
     fn number(&self, level: impl Fn(NetId) -> Level) -> u32 {

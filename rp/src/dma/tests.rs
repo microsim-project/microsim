@@ -1428,11 +1428,13 @@ fn a_channel_paced_by_a_dreq_moves_a_word_a_cycle(kind: Kind) {
 }
 
 /// A channel paced by a full TX FIFO writes again as soon as it sees room:
-/// six cycles after the one in which the room is made, as on an RP2040 B1.
+/// six cycles after the one in which the room is made, as on an RP2040 B1, and
+/// five on an RP2350.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2 and figure 13,
 /// where the counter follows each pulse by a cycle and a transfer is
-/// issued while it is not 0.
+/// issued while it is not 0. RP2350 datasheet build f6dffdf503a8 section
+/// 11.1.1: "Reduced DMA request (DREQ) latency by one cycle vs RP2040."
 fn a_channel_refills_a_tx_fifo_once_it_sees_room(kind: Kind) {
     let mut chip = chip_of(kind);
     release(&mut chip, "PIO0");
@@ -1444,7 +1446,8 @@ fn a_channel_refills_a_tx_fifo_once_it_sees_room(kind: Kind) {
     ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD);
     at(&mut chip, START + 2);
     pio(&mut chip, SM0_INSTR, pio_asm!("pull").instructions[0].into());
-    for (cycle, count) in (START + 2..).zip([10, 10, 10, 10, 10, 10, 9, 9, 9]) {
+    let counts = kind.pick([10, 10, 10, 10, 10, 10, 9, 9, 9], [10, 10, 10, 10, 10, 9, 9, 9, 9]);
+    for (cycle, count) in (START + 2..).zip(counts) {
         at(&mut chip, cycle);
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
     }
@@ -1470,8 +1473,8 @@ fn a_pio_uart_fed_by_the_dma_sends_every_character(kind: Kind) {
     }
     // GPIO0 has PIO0 as its function, and its pad no pulls (tables 286
     // and 346).
-    chip.write(IO_BANK0 + 4, Size::Word, 6).unwrap();
-    chip.write(PADS_BANK0 + 4, Size::Word, 0x52).unwrap();
+    chip.write(kind.pick(0x4001_4000, 0x4002_8000) + 4, Size::Word, 6).unwrap();
+    chip.write(kind.pick(0x4001_C000, 0x4003_8000) + 4, Size::Word, 0x52).unwrap();
     let program = pio_asm!(
         "
         .side_set 1 opt
@@ -1578,11 +1581,10 @@ fn two_busy_channels_paced_by_one_dreq_are_not_modelled(kind: Kind) {
 /// desynchronised".
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2.
-#[cfg(feature = "rp2040")]
 fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled(kind: Kind) {
     // Wait for a word at the start of SRAM, and write it to the address
     // it gives.
-    let chip = crate::tests::chip_running(&crate::tests::code(microsim_asm::thumb_asm!(
+    let code = microsim_asm::thumb_asm!(
         "
             ldr r0, 2f
         1:  ldr r1, [r0]
@@ -1593,8 +1595,9 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled(kind: Kind) {
             .p2align 2
         2:  .word 0x20000000
         "
-    )));
-    let mut chip = Chip::Rp2040(chip.into());
+    );
+    let code = crate::both::code(code);
+    let mut chip = kind.chip_running(&code);
     for name in ["DMA", "PIO0"] {
         release(&mut chip, name);
     }
@@ -1673,8 +1676,6 @@ fn a_change_of_a_busy_channels_treq_sel_is_not_modelled(kind: Kind) {
 // ---- PIO0 and the pins ----
 
 const PIO0: u32 = 0x5020_0000;
-const IO_BANK0: u32 = 0x4001_4000;
-const PADS_BANK0: u32 = 0x4001_C000;
 // PIO0's registers (table 376).
 const CTRL: u32 = 0x000;
 const FDEBUG: u32 = 0x008;
@@ -2119,6 +2120,10 @@ fn the_security_registers_are_not_modelled(kind: Kind) {
 fn each_dreq_has_its_number(kind: Kind) {
     let pairs = ["SPI0", "SPI1", "UART0", "UART1"].map(|name| [("TX", name), ("RX", name)]);
     let mut dreqs: Vec<(u32, String)> = Vec::new();
+    for (block, first) in (0..3).zip((0..).step_by(8)) {
+        dreqs.extend((0..4).map(|sm| (first + sm, format!("PIO{block}_TX{sm}"))));
+        dreqs.extend((0..4).map(|sm| (first + 4 + sm, format!("PIO{block}_RX{sm}"))));
+    }
     dreqs.extend((24..).zip(pairs.as_flattened()).map(|(n, (to, of))| (n, format!("{of}_{to}"))));
     dreqs.extend((0..12).map(|slice| (32 + slice, format!("PWM_WRAP{slice}"))));
     let i2cs = ["I2C0_TX", "I2C0_RX", "I2C1_TX", "I2C1_RX", "ADC"];
@@ -2219,13 +2224,6 @@ on_both!(
         a_pacing_timer_without_a_rate_is_not_modelled,
         a_channel_waits_for_a_pacing_timer_to_be_written,
         a_change_of_a_busy_channels_treq_sel_is_not_modelled,
-    ],
-    rp2040: [
-        a_channel_waits_for_the_apb,
-        an_address_that_does_not_increment_reads_wrong_while_a_transfer_is_in_flight,
-        an_aborted_channel_completes_with_its_transfers_in_flight,
-        a_sequence_of_no_transfers_completes_and_chains,
-        channels_of_no_transfers_that_chain_to_each_other_do_not_stop_the_others,
         channels_paced_by_a_pio_blocks_dreqs_neither_overfill_nor_underrun_its_fifos,
         a_channel_paced_by_a_dreq_moves_a_word_a_cycle,
         a_channel_refills_a_tx_fifo_once_it_sees_room,
@@ -2233,6 +2231,13 @@ on_both!(
         dbg_ctdreq_of_a_channel_paced_by_a_dreq_reads_the_room_in_the_fifo,
         two_busy_channels_paced_by_one_dreq_are_not_modelled,
         a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled,
+    ],
+    rp2040: [
+        a_channel_waits_for_the_apb,
+        an_address_that_does_not_increment_reads_wrong_while_a_transfer_is_in_flight,
+        an_aborted_channel_completes_with_its_transfers_in_flight,
+        a_sequence_of_no_transfers_completes_and_chains,
+        channels_of_no_transfers_that_chain_to_each_other_do_not_stop_the_others,
     ],
     rp2350: [
         an_address_steps_down_or_by_two,

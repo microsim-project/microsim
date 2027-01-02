@@ -55,15 +55,15 @@
 //!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
 //! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART, an
-//! I2C or the PWM: the function select, the overrides of the output and the
-//! interrupts of IO_BANK0 and IO_QSPI, the pads with their isolation latches,
-//! and the SIO's registers for the pins. Every pad is isolated after reset,
-//! with the input of a GPIO's disabled, so the firmware sets both first
-//! (section 9.3). On revision A2 the inputs of the GPIOs leak (erratum
-//! RP2350-E9): a pin that only its pad's pull-down is to bring back to low is a
-//! finding when it is read. Other functions, the override of an input and that
-//! of an interrupt, bus keeper mode, the status registers, the USB controller's
-//! pins as GPIOs have no model. VOLTAGE_SELECT selects
+//! I2C, the PWM or a PIO block: the function select, the overrides of the
+//! output and the interrupts of IO_BANK0 and IO_QSPI, the pads with their
+//! isolation latches, and the SIO's registers for the pins. Every pad is
+//! isolated after reset, with the input of a GPIO's disabled, so the firmware
+//! sets both first (section 9.3). On revision A2 the inputs of the GPIOs leak
+//! (erratum RP2350-E9): a pin that only its pad's pull-down is to bring back to
+//! low is a finding when it is read. Other functions, the override of an input
+//! and that of an interrupt, bus keeper mode, the status registers, the USB
+//! controller's pins as GPIOs have no model. VOLTAGE_SELECT selects
 //! a bank's input thresholds for 1.8 V, and doing so at a higher IOVDD is a
 //! finding.
 //!
@@ -79,6 +79,11 @@
 //! The timers TIMER0 and TIMER1, each on its own tick generator or on
 //! `clk_sys`. The PWM with its twelve slices, on the pins that have it as their
 //! function, and both of its interrupts.
+//!
+//! The three PIO blocks, of version 1, with all that it adds: the IRQ flags and
+//! the operations of CTRL between neighbouring blocks, GPIOBASE, which the
+//! RP2350B has pins for, and the random access to the RX FIFOs. All three are
+//! Secure, as after reset.
 //!
 //! The UARTs, clocked by `clk_peri`, on all their pins. Hardware flow control
 //! has no model.
@@ -120,8 +125,9 @@
 //! have its transceiver powered down, as the Pico SDK does. The power domains
 //! are all on.
 //!
-//! No other peripheral has a model yet: touching one stops the run with a fault
-//! that names the register. So does the use of the debug components.
+//! No other peripheral has a model yet, such as the HSTX: touching one stops
+//! the run with a fault that names the register. So does the use of the debug
+//! components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
 //! average: the switching is not modelled. DVDD is on it unless the board
@@ -186,6 +192,7 @@ use crate::io_bank::{self, IoBank};
 use crate::otp::{self, Otp};
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
+use crate::pio::{self, Pio};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
 pub use crate::processor::{Architecture, Processor};
@@ -542,11 +549,7 @@ impl Config {
         // The addresses that something has, to find those that nothing has.
         let (outputs, mut domains) = (Outputs::new(sim), Domains::default());
         let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
-        // The power-on state machine comes first, as a reset asks each in turn,
-        // and what the others keep over the watchdog's is in its WDSEL.
-        let mut peripherals: Vec<_> = chip.peripherals.iter().collect();
-        peripherals.sort_by_key(|peripheral| peripheral.kind != "psm");
-        for peripheral in peripherals {
+        for peripheral in in_order(chip) {
             let base = peripheral
                 .base
                 .ok_or_else(|| refused(format!("its {} has no base", peripheral.name)))?;
@@ -645,6 +648,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "otp" => otp::REGISTERS,
         "pads_bank0" => pads_bank0::RP2350_REGISTERS,
         "pads_qspi" => pads_qspi::RP2350_REGISTERS,
+        "pio" => pio::RP2350_REGISTERS,
         "pll" => pll::REGISTERS,
         "powman" => powman::REGISTERS,
         "psm" => psm::REGISTERS,
@@ -705,6 +709,9 @@ struct Outputs {
     xip: [NetId; 6],
     /// The PWM's.
     pwm: pwm::Outputs<{ pwm::RP2350_SLICES }>,
+    /// The PIO blocks' for the GPIOs, and the DREQs of each.
+    pio: [pio::Outputs<{ GPIOS.len() }>; 3],
+    pio_dreqs: [[Dreq; 8]; 3],
     /// The UARTs' transmit data and DREQs, and the nets of their receive data.
     uart: [uart::Outputs; 2],
     uart_rx: [NetId; 2],
@@ -717,13 +724,54 @@ struct Outputs {
     sha256: Dreq,
 }
 
-/// The peripherals of the clock domains that are not the chip's own.
+/// The peripherals of the clock domains that are not the chip's own, and what
+/// is put together from several of the description.
 #[derive(Default)]
 struct Domains {
     /// Those on `clk_peri`, and which each is.
     peri: Vec<(To, PeripheralId)>,
     /// The ADC, on `clk_adc`.
     adc: Option<PeripheralId>,
+    /// The PIO blocks until all are there, each with its name and its
+    /// addresses.
+    pio: Vec<(String, (u32, u32), PioBus)>,
+}
+
+/// The chip's peripherals in the order in which they are polled at an edge.
+fn in_order(chip: &Chip) -> Vec<&Described> {
+    let mut peripherals: Vec<_> = chip.peripherals.iter().collect();
+    peripherals.sort_by_key(|peripheral| match &peripheral.kind[..] {
+        // A reset asks each in turn, and what the others keep over the
+        // watchdog's is in the WDSEL of the power-on state machine.
+        "psm" => 0,
+        // The DMA sees their DREQs at the same edge.
+        "pio" => 1,
+        _ => 2,
+    });
+    peripherals
+}
+
+/// The number of PIO blocks (RP2350 datasheet, section 11.1.1).
+const PIOS: usize = 3;
+
+/// A PIO block on the bus.
+type PioBus = Bus<Pio<{ GPIOS.len() }>>;
+
+/// Add the PIO blocks `blocks` as one peripheral, as they see each other's IRQ
+/// flags. Each of them keeps its name.
+fn pio_add(blocks: Vec<(String, (u32, u32), PioBus)>, builder: &mut Builder) {
+    let (mut parts, mut buses) = (Vec::new(), Vec::new());
+    for (name, range, bus) in blocks {
+        parts.push((name, range));
+        buses.push(bus);
+    }
+    let blocks: [PioBus; PIOS] =
+        buses.try_into().unwrap_or_else(|_| panic!("the description has three PIO blocks"));
+    let (name, (base, last)) = &parts[0];
+    let id = builder.peripheral(name, *base, *last, Async::new(pio::Blocks(blocks), pio::run));
+    for (name, (base, last)) in &parts[1..] {
+        builder.claim_part(id, name, *base, *last);
+    }
 }
 
 impl Outputs {
@@ -734,12 +782,18 @@ impl Outputs {
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_RELEASED));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
         let (pwm, adc, sha256) = (pwm::Outputs::new(sim), adc::dreq(sim), sha256::dreq(sim));
-        Outputs { xip, pwm, uart, uart_rx, spi, i2c, adc, sha256 }
+        let pio = [0, 1, 2].map(|block| pio::Outputs::new(sim, block));
+        let pio_dreqs = [0, 1, 2].map(|block| pio::dreqs(sim, block, pio::Version::V1));
+        Outputs { xip, pwm, pio, pio_dreqs, uart, uart_rx, spi, i2c, adc, sha256 }
     }
 
     /// The DREQs in the order of table 1254.
     fn dreqs(&self) -> Vec<Source> {
-        let mut all = vec![Source::Unmodelled("a DMA channel paced by a DREQ of a PIO block"); 24];
+        let mut all = Vec::new();
+        for [tx @ .., rx0, rx1, rx2, rx3] in self.pio_dreqs {
+            all.extend(tx.map(Source::Tx));
+            all.extend([rx0, rx1, rx2, rx3].map(Source::Rx));
+        }
         all.extend(self.spi.iter().flat_map(|spi| Source::pair(spi.dreqs)));
         all.extend(self.uart.iter().flat_map(|uart| Source::pair(uart.dreqs)));
         all.extend(self.pwm.wraps.map(Source::Pulse));
@@ -805,6 +859,7 @@ impl Model<'_> {
                 let data = base + otp::DATA;
                 builder.claim(otp, data, data + (otp::DATA_SIZE - 1));
             }
+            "pio" => self.pio(names, builder, domains),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
             "powman" => self.on_bus(names, Powman::default(), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
@@ -853,6 +908,20 @@ impl Model<'_> {
         let sha256 = self.bus(names, Sha256::new(self.outputs.sha256));
         let sha256 = Async::new(sha256, sha256::run);
         builder.peripheral(&self.peripheral.name, base, last, sha256);
+    }
+
+    /// Keep a PIO block in `domains` until all are there, and add them then.
+    fn pio(&self, names: Names, builder: &mut Builder, domains: &mut Domains) {
+        let blocks = ["PIO0", "PIO1", "PIO2"];
+        let index = blocks.iter().position(|block| self.peripheral.name == *block);
+        let index = index.expect("the PIO blocks are PIO0 to PIO2");
+        let Outputs { pio, pio_dreqs, .. } = self.outputs;
+        let kind = (blocks[index], pio::Version::V1);
+        let pio = Pio::new(kind, pio[index], pio_dreqs[index], self.interrupts());
+        domains.pio.push((blocks[index].into(), self.range, self.bus(names, pio)));
+        if domains.pio.len() == PIOS {
+            pio_add(std::mem::take(&mut domains.pio), builder);
+        }
     }
 
     /// Add the DMA, with the DREQs of the peripherals.
@@ -1051,6 +1120,7 @@ fn banks_add(
         if let Some(pin) = of_gpio {
             pad.leaks = leaks;
             pad.pwm = Some(outputs.pwm.of_gpio(pin));
+            pad.pio = outputs.pio.map(|pio| Some(pio.nets(pin)));
             pad.uart_aux = pad::Signal::of_gpio_aux(pin, tx);
             pad.spi = Some(pad::SpiSignal::of_gpio(pin, outputs.spi));
             pad.i2c = Some(i2c::of_gpio(pin, outputs.i2c));

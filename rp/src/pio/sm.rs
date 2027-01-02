@@ -1,9 +1,13 @@
-//! A state machine of a PIO block: RP2040 datasheet sections 3.2 and 3.4.
+//! A state machine of a PIO block: RP2040 datasheet sections 3.2 and 3.4, and
+//! chapter 11 of the RP2350's for what [`Version::V1`] adds. Without another
+//! word, sections and tables are the RP2040's.
 //!
 //! [`StateMachine::step`] executes one cycle. What the state machine does
 //! to the rest of its block, the pins and the IRQ flags, it returns as
 //! [`Effects`], for the block to apply once every state machine has had
 //! its cycle.
+
+use super::Version;
 
 /// The size of the instruction memory: "Each PIO instance has a 32-slot
 /// instruction memory" (section 3.2.2).
@@ -24,8 +28,11 @@ const OUT_STICKY: u32 = 1 << 17;
 const WRAP_TOP: u32 = 12;
 const WRAP_BOTTOM: u32 = 7;
 const JMP_PIN: u32 = 24;
-const STATUS_SEL: u32 = 1 << 4;
+const STATUS_SEL: u32 = 4;
 const STATUS_N: u32 = 0xF;
+// Those of version 1 (RP2350 datasheet, table 1052).
+const STATUS_SEL_V1: u32 = 5;
+const STATUS_N_V1: u32 = 0x1F;
 // Fields of SMx_SHIFTCTRL (table 392).
 pub(super) const FJOIN_RX: u32 = 1 << 31;
 pub(super) const FJOIN_TX: u32 = 1 << 30;
@@ -35,6 +42,10 @@ const OUT_SHIFTDIR: u32 = 1 << 19;
 const IN_SHIFTDIR: u32 = 1 << 18;
 const AUTOPULL: u32 = 1 << 17;
 const AUTOPUSH: u32 = 1 << 16;
+// Those that version 1 adds (RP2350 datasheet, table 1053).
+pub(super) const FJOIN_RX_PUT: u32 = 1 << 15;
+pub(super) const FJOIN_RX_GET: u32 = 1 << 14;
+const IN_COUNT: u32 = 0x1F;
 // Fields of SMx_PINCTRL (table 395).
 const SIDESET_COUNT: u32 = 29;
 const SET_COUNT: u32 = 26;
@@ -86,22 +97,35 @@ pub(super) trait Pins {
     fn sample(&mut self, by: &'static str, pin: u32, edge: u64) -> bool;
 }
 
+/// The IRQ flags of a block, or why they have no model.
+pub(super) type Flags = Result<u8, Unmodelled>;
+
+/// The blocks whose IRQ flags a state machine reaches: its own, the one before
+/// it and the one after it.
+const OWN: usize = 0;
+const PREV: usize = 1;
+const NEXT: usize = 2;
+
 /// What a state machine sees of its block while it executes a cycle.
 pub(super) struct Env<'a> {
     /// The name of the block.
     pub by: &'static str,
+    pub version: Version,
     pub instructions: &'a [u16; INSTRUCTIONS],
-    /// The IRQ flags at the start of the cycle.
-    pub irq: u8,
+    /// The IRQ flags at the start of the cycle, of the block itself and of the
+    /// ones before and after it.
+    pub irq: [Flags; 3],
     /// INPUT_SYNC_BYPASS.
     pub bypass: u32,
+    /// GPIOBASE: the GPIO that is the block's pin 0.
+    pub base: u32,
     /// The cycle being executed.
     pub cycle: u64,
     pub pins: &'a mut dyn Pins,
 }
 
 impl Env<'_> {
-    /// The level of GPIO `pin` as the state machine sees it.
+    /// The level of the block's pin `pin` as the state machine sees it.
     ///
     /// "There is [...] a register stage between the input mapping logic
     /// and each state machine" (section 3.5.6.1): the state machine sees
@@ -113,7 +137,7 @@ impl Env<'_> {
             1 => self.cycle,
             _ => self.cycle.saturating_sub(2),
         };
-        self.pins.sample(self.by, pin, edge)
+        self.pins.sample(self.by, self.base + pin, edge)
     }
 
     /// The IN data bus: "a right-rotate of the GPIO input values, by
@@ -133,8 +157,9 @@ pub(super) type Write = Option<(u32, u32)>;
 pub(super) struct Effects {
     pub out: Write,
     pub oe: Write,
-    pub irq_set: u8,
-    pub irq_clear: u8,
+    /// The IRQ flags it set and cleared, in the order of [`Env::irq`].
+    pub irq_set: [u8; 3],
+    pub irq_clear: [u8; 3],
     /// The bits of FDEBUG it set.
     pub fdebug: u32,
 }
@@ -153,7 +178,7 @@ enum Outcome {
 const DONE: Outcome = Outcome::Done { jump: None, exec: None };
 
 /// Why an instruction or a forced instruction has no model.
-type Unmodelled = &'static str;
+pub(super) type Unmodelled = &'static str;
 
 /// A state machine, with its configuration and its FIFOs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +218,9 @@ pub(super) struct StateMachine {
     pub rx: Fifo,
     /// The cycle of the last read of RXFn, in which its room is not seen yet.
     pub rx_read: Option<u64>,
+    /// The entries of the RX FIFO's storage, as they are with FJOIN_RX_PUT or
+    /// FJOIN_RX_GET. Which one a FIFO left a word in is not known.
+    storage: [Option<u32>; DEPTH],
 }
 
 impl StateMachine {
@@ -226,6 +254,8 @@ impl StateMachine {
             tx: Fifo::default(),
             rx: Fifo::default(),
             rx_read: None,
+            // RP2350 datasheet, table 1069.
+            storage: [Some(0); DEPTH],
         }
     }
 
@@ -252,8 +282,12 @@ impl StateMachine {
     }
 
     /// The depths of the TX FIFO and the RX FIFO, as SHIFTCTRL joins them
-    /// (section 3.5.3).
+    /// (section 3.5.3). FJOIN_RX_PUT and FJOIN_RX_GET "disable this state
+    /// machine's RX FIFO" (RP2350 datasheet, table 1053).
     pub fn depths(&self) -> (usize, usize) {
+        if self.has_random_access() {
+            return (DEPTH, 0);
+        }
         match (self.shiftctrl & FJOIN_TX != 0, self.shiftctrl & FJOIN_RX != 0) {
             (false, false) => (DEPTH, DEPTH),
             (true, false) => (JOINED, 0),
@@ -270,6 +304,86 @@ impl StateMachine {
     /// Whether a push in `cycle` meets a full RX FIFO.
     fn rx_full(&self, cycle: u64) -> bool {
         self.rx.len() + usize::from(self.rx_read == Some(cycle)) >= self.depths().1
+    }
+
+    /// Whether the RX FIFO's storage is for random access: FJOIN_RX_PUT or
+    /// FJOIN_RX_GET.
+    fn has_random_access(&self) -> bool {
+        self.shiftctrl & (FJOIN_RX_PUT | FJOIN_RX_GET) != 0
+    }
+
+    /// Write SHIFTCTRL, of which the bits `value` are not reserved.
+    ///
+    /// "FIFOs are flushed when this bit is changed", of FJOIN_RX and FJOIN_TX
+    /// (table 392). Setting FJOIN_RX_PUT or FJOIN_RX_GET "will clear the
+    /// FJOIN_TX and FJOIN_RX bits" (RP2350 datasheet, table 1053). It does not
+    /// say whether that, or a change of those alone, flushes the FIFOs.
+    pub fn shiftctrl_write(&mut self, value: u32) -> Result<(), Unmodelled> {
+        const JOIN: u32 = FJOIN_RX | FJOIN_TX;
+        const RANDOM: u32 = FJOIN_RX_PUT | FJOIN_RX_GET;
+        let refused = if value & RANDOM != 0 { value & JOIN } else { 0 };
+        let value = value & !refused;
+        let changed = self.shiftctrl ^ value;
+        if changed & JOIN != 0 {
+            (self.tx, self.rx) = Default::default();
+        } else if (changed & RANDOM | refused) != 0 && self.tx.len() + self.rx.len() != 0 {
+            return Err("FJOIN_RX_PUT or FJOIN_RX_GET changed, or set along with FJOIN_TX or \
+                        FJOIN_RX, while a FIFO holds words");
+        }
+        self.shiftctrl = value;
+        Ok(())
+    }
+
+    /// Push `word` into the TX FIFO, which has room for it.
+    pub fn tx_push(&mut self, word: u32) {
+        if self.shiftctrl & FJOIN_TX != 0 {
+            self.storage = [None; DEPTH];
+        }
+        self.tx.push(word);
+    }
+
+    /// Push `word` into the RX FIFO, which has room for it.
+    fn rx_push(&mut self, word: u32) {
+        self.storage = [None; DEPTH];
+        self.rx.push(word);
+    }
+
+    /// Entry `entry` of the RX FIFO's storage.
+    fn entry_read(&self, entry: usize) -> Result<u32, Unmodelled> {
+        self.storage[entry].ok_or(
+            "a read of an entry of the RX FIFO's storage that was not written since it was a FIFO",
+        )
+    }
+
+    /// A read of RXFx_PUTGETy by the system, which "can also read the RX FIFO
+    /// registers with random access" when "only SHIFTCTRL_FJOIN_RX_PUT is set"
+    /// (RP2350 datasheet, section 11.4.8.2).
+    pub fn entry_get(&self, entry: usize) -> Result<u32, Unmodelled> {
+        if self.shiftctrl & (FJOIN_RX_PUT | FJOIN_RX_GET) != FJOIN_RX_PUT {
+            return Err("a read of RXFx_PUTGETy without FJOIN_RX_PUT alone");
+        }
+        self.entry_read(entry)
+    }
+
+    /// A write of RXFx_PUTGETy by the system, which "can also write the RX FIFO
+    /// registers with random access" when "only SHIFTCTRL_FJOIN_RX_GET is set"
+    /// (RP2350 datasheet, section 11.4.9.2).
+    pub fn entry_put(&mut self, entry: usize, word: u32) -> Result<(), Unmodelled> {
+        if self.shiftctrl & (FJOIN_RX_PUT | FJOIN_RX_GET) != FJOIN_RX_GET {
+            return Err("a write of RXFx_PUTGETy without FJOIN_RX_GET alone");
+        }
+        self.storage[entry] = Some(word);
+        Ok(())
+    }
+
+    /// How many pins of the IN mapping are not masked to 0: IN_COUNT, where "A
+    /// count of 32 is encoded with a field value of 0" (RP2350 datasheet, table
+    /// 1053). It is 0 in version 0, which does not have it.
+    fn in_count(&self) -> u32 {
+        match self.shiftctrl & IN_COUNT {
+            0 => 32,
+            count => count,
+        }
     }
 
     fn pull_thresh(&self) -> u8 {
@@ -501,17 +615,27 @@ impl StateMachine {
                 let (polarity, index) = (arg >> 7 == 1, arg & 0x1F);
                 let met = match arg >> 5 & 3 {
                     0 => env.input(index) == polarity,
+                    1 if index >= self.in_count() => !polarity,
                     1 => env.input(((self.pinctrl >> IN_BASE) + index) & 0x1F) == polarity,
                     2 => {
-                        let flag = self.irq_flag(index)?;
-                        let met = (env.irq & flag != 0) == polarity;
+                        let (block, flag) = self.irq_flag(index, env.version)?;
+                        let met = (env.irq[block]? & flag != 0) == polarity;
                         // "If Polarity is 1, the selected IRQ flag is
                         // cleared by the state machine upon the wait
                         // condition being met."
                         if met && polarity {
-                            fx.irq_clear |= flag;
+                            fx.irq_clear[block] |= flag;
                         }
                         met
+                    }
+                    // "JMPPIN: wait on the pin indexed by the PINCTRL_JMP_PIN
+                    // configuration, plus an Index in the range 0-3, all modulo
+                    // 32" (RP2350 datasheet, section 11.4.3.2).
+                    _ if env.version == Version::V1 && index < 4 => {
+                        env.input(((self.execctrl >> JMP_PIN) + index) & 0x1F) == polarity
+                    }
+                    _ if env.version == Version::V1 => {
+                        return Err("WAIT JMPPIN with a reserved index above 3");
                     }
                     _ => return Err("WAIT with the reserved source 11"),
                 };
@@ -520,7 +644,7 @@ impl StateMachine {
             2 => {
                 let count = count();
                 let data = match arg >> 5 {
-                    0 => env.inputs(self.pinctrl >> IN_BASE & 0x1F, count),
+                    0 => env.inputs(self.pinctrl >> IN_BASE & 0x1F, count.min(self.in_count())),
                     1 => self.x,
                     2 => self.y,
                     3 => 0,
@@ -528,7 +652,7 @@ impl StateMachine {
                     7 => self.osr,
                     _ => return Err("IN with a reserved source"),
                 };
-                Ok(self.shift_in(data, count, self.rx_full(env.cycle), fx))
+                self.shift_in(data, count, self.rx_full(env.cycle), fx)
             }
             3 => {
                 // "if osr count >= threshold: if tx fifo not empty: osr =
@@ -564,37 +688,39 @@ impl StateMachine {
                 }
                 Ok(DONE)
             }
+            4 if env.version == Version::V1 && arg & 0x10 != 0 => self.entry_mov(arg),
             4 => {
                 if arg & 0x1F != 0 {
                     return Err("PUSH or PULL with bits 4 to 0 not 0");
                 }
-                Ok(if arg >> 7 == 0 {
+                if arg >> 7 == 0 {
                     self.push(arg, self.rx_full(env.cycle), fx)
                 } else {
-                    self.pull(arg, fx)
-                })
+                    Ok(self.pull(arg, fx))
+                }
             }
             5 => self.mov(arg, env, fx),
             6 => {
                 if arg >> 7 != 0 {
                     return Err("IRQ with bit 7 set");
                 }
-                let flag = self.irq_flag(arg & 0x1F)?;
+                let (block, flag) = self.irq_flag(arg & 0x1F, env.version)?;
+                let flags = env.irq[block]?;
                 if arg >> 6 & 1 != 0 {
                     // "If Clear is set, the Wait bit has no effect."
-                    fx.irq_clear |= flag;
+                    fx.irq_clear[block] |= flag;
                     return Ok(DONE);
                 }
                 if self.irq_waiting {
                     // "Wait: if 1, halt until the raised flag is lowered
                     // again."
-                    if env.irq & flag != 0 {
+                    if flags & flag != 0 {
                         return Ok(Outcome::Stalled);
                     }
                     self.irq_waiting = false;
                     return Ok(DONE);
                 }
-                fx.irq_set |= flag;
+                fx.irq_set[block] |= flag;
                 if arg >> 5 & 1 != 0 {
                     self.irq_waiting = true;
                     return Ok(Outcome::Stalled);
@@ -617,21 +743,25 @@ impl StateMachine {
         }
     }
 
-    /// The flag an IRQ or WAIT IRQ index selects, as a mask.
+    /// The flag an IRQ or WAIT IRQ index selects: the block that has it, as an
+    /// index of [`Env::irq`], and a mask.
     ///
     /// "The 3 LSBs specify an IRQ index from 0-7 [...] If the MSB is set,
     /// the state machine ID (0…3) is added to the IRQ index, by way of
     /// modulo-4 addition on the two LSBs" (section 3.4.9.2). Bit 3 has no
-    /// meaning given.
-    fn irq_flag(&self, index: u32) -> Result<u8, Unmodelled> {
-        if index & 8 != 0 {
-            return Err("an IRQ index with bit 3 set");
+    /// meaning given there. In version 1 the two bits above are 01 for PREV, a
+    /// flag "from the next-lower-numbered PIO in the system", 10 for REL, as
+    /// with the MSB before, and 11 for NEXT (RP2350 datasheet, section
+    /// 11.4.11.2).
+    fn irq_flag(&self, index: u32, version: Version) -> Result<(usize, u8), Unmodelled> {
+        let flag = index & 7;
+        match index >> 3 & 3 {
+            0 => Ok((OWN, 1 << flag)),
+            2 => Ok((OWN, 1 << (flag & 4 | (flag + u32::from(self.index)) & 3))),
+            _ if version == Version::V0 => Err("an IRQ index with bit 3 set"),
+            1 => Ok((PREV, 1 << flag)),
+            _ => Ok((NEXT, 1 << flag)),
         }
-        let mut flag = index & 7;
-        if index & 0x10 != 0 {
-            flag = (flag & 4) | ((flag + u32::from(self.index)) & 3);
-        }
-        Ok(1 << flag)
     }
 
     /// Shift `count` bits of `data` into the ISR: "First the ISR is shifted
@@ -644,7 +774,16 @@ impl StateMachine {
     /// (table 379). A stalled IN shifts nothing: it executes again in the
     /// next cycle (section 3.2.4), and samples its source again. An RP2040 B1
     /// pushes the last sample too.
-    fn shift_in(&mut self, data: u32, count: u32, full: bool, fx: &mut Effects) -> Outcome {
+    fn shift_in(
+        &mut self,
+        data: u32,
+        count: u32,
+        full: bool,
+        fx: &mut Effects,
+    ) -> Result<Outcome, Unmodelled> {
+        if self.shiftctrl & AUTOPUSH != 0 && self.has_random_access() {
+            return Err("autopush with FJOIN_RX_PUT or FJOIN_RX_GET, which is undefined");
+        }
         let data = data & mask(count);
         let isr = match (count, self.shiftctrl & IN_SHIFTDIR != 0) {
             (32, _) => data,
@@ -656,12 +795,12 @@ impl StateMachine {
             (self.isr, self.isr_count) = (isr, isr_count);
         } else if full {
             fx.fdebug |= RXSTALL << self.index;
-            return Outcome::Stalled;
+            return Ok(Outcome::Stalled);
         } else {
-            self.rx.push(isr);
+            self.rx_push(isr);
             (self.isr, self.isr_count) = (0, 0);
         }
-        DONE
+        Ok(DONE)
     }
 
     /// Shift `count` bits out of the OSR: "the least significant Bit count
@@ -680,24 +819,58 @@ impl StateMachine {
     }
 
     /// PUSH (section 3.4.6.2).
-    fn push(&mut self, arg: u32, full: bool, fx: &mut Effects) -> Outcome {
+    fn push(&mut self, arg: u32, full: bool, fx: &mut Effects) -> Result<Outcome, Unmodelled> {
+        if self.has_random_access() {
+            return Err("PUSH with FJOIN_RX_PUT or FJOIN_RX_GET, which is undefined");
+        }
         let (if_full, block) = (arg >> 6 & 1 != 0, arg >> 5 & 1 != 0);
         if if_full && self.isr_count < self.push_thresh() {
-            return DONE;
+            return Ok(DONE);
         }
         if full {
             fx.fdebug |= RXSTALL << self.index;
             if block {
-                return Outcome::Stalled;
+                return Ok(Outcome::Stalled);
             }
             // "The ISR is still cleared to all-zeroes". The datasheet
             // does not say what becomes of the shift count, which an RP2040 B1
             // clears as a PUSH that takes place does.
         } else {
-            self.rx.push(self.isr);
+            self.rx_push(self.isr);
         }
         (self.isr, self.isr_count) = (0, 0);
-        DONE
+        Ok(DONE)
+    }
+
+    /// MOV rxfifo[], ISR and MOV OSR, rxfifo[], which version 1 has among the
+    /// encodings of PUSH and PULL (RP2350 datasheet, sections 11.4.8.2 and
+    /// 11.4.9.2).
+    ///
+    /// "If IdxI (index by immediate) is set, the RX FIFO's registers are
+    /// indexed by the two least-significant bits of the Index operand.
+    /// Otherwise, they are indexed by the two least-significant bits of the Y
+    /// register."
+    // TODO: check on hardware that the OSR's shift count is then 0, as after
+    // another MOV to the OSR, and that the ISR keeps its contents and its
+    // count. The datasheet does not say.
+    fn entry_mov(&mut self, arg: u32) -> Result<Outcome, Unmodelled> {
+        let (by_index, index) = (arg & 8 != 0, arg & 7);
+        if arg & 0x60 != 0 || index > 3 || !by_index && index != 0 {
+            return Err("a reserved encoding of MOV to or from the RX FIFO");
+        }
+        let entry = if by_index { index } else { self.y & 3 } as usize;
+        if arg >> 7 == 0 {
+            if self.shiftctrl & FJOIN_RX_PUT == 0 {
+                return Err("MOV to the RX FIFO without FJOIN_RX_PUT, which is undefined");
+            }
+            self.storage[entry] = Some(self.isr);
+        } else {
+            if self.shiftctrl & FJOIN_RX_GET == 0 {
+                return Err("MOV from the RX FIFO without FJOIN_RX_GET, which is undefined");
+            }
+            (self.osr, self.osr_count) = (self.entry_read(entry)?, 0);
+        }
+        Ok(DONE)
     }
 
     /// PULL (section 3.4.7.2). "A nonblocking PULL on an empty FIFO has
@@ -729,17 +902,16 @@ impl StateMachine {
     /// MOV (section 3.4.8.2).
     fn mov(&mut self, arg: u32, env: &mut Env, fx: &mut Effects) -> Result<Outcome, Unmodelled> {
         let data = match arg & 7 {
-            0 => env.inputs(self.pinctrl >> IN_BASE & 0x1F, 32),
+            0 => env.inputs(self.pinctrl >> IN_BASE & 0x1F, self.in_count()),
             1 => self.x,
             2 => self.y,
             3 => 0,
-            // "The STATUS source has a value of all-ones or all-zeroes,
-            // depending on some state machine status such as FIFO
-            // full/empty, configured by EXECCTRL_STATUS_SEL": "All-ones if
-            // TX FIFO level < N" or "RX FIFO level < N" (table 391).
             5 => {
-                let fifo = if self.execctrl & STATUS_SEL == 0 { self.tx } else { self.rx };
-                if (fifo.len() as u32) < self.execctrl & STATUS_N { !0 } else { 0 }
+                if self.status(env)? {
+                    !0
+                } else {
+                    0
+                }
             }
             6 => self.isr,
             // "Note that a 'MOV' from the OSR is undefined whilst autopull
@@ -763,6 +935,14 @@ impl StateMachine {
             0 => fx.out = Some(self.out_pins(data)),
             1 => self.x = data,
             2 => self.y = data,
+            // RP2350 datasheet, section 11.4.10.2: "PINDIRS (Uses same pin
+            // mapping as OUT)", which version 0 does not have.
+            3 if env.version == Version::V1 => {
+                if self.execctrl & INLINE_OUT_EN != 0 {
+                    return Err("MOV to the pin directions with INLINE_OUT_EN");
+                }
+                fx.oe = Some(self.out_pins(data));
+            }
             4 => return Ok(Outcome::Done { jump: None, exec: Some(exec(data)?) }),
             5 => return Ok(Outcome::Done { jump: Some(address(data)?), exec: None }),
             6 => (self.isr, self.isr_count) = (data, 0),
@@ -776,6 +956,36 @@ impl StateMachine {
     /// it.
     fn writes_pins(&self, data: u32) -> bool {
         self.execctrl & INLINE_OUT_EN == 0 || data >> (self.execctrl >> OUT_EN_SEL & 0x1F) & 1 != 0
+    }
+
+    /// The STATUS source of MOV.
+    ///
+    /// "The STATUS source has a value of all-ones or all-zeroes, depending on
+    /// some state machine status such as FIFO full/empty, configured by
+    /// EXECCTRL_STATUS_SEL" (section 3.4.8.2): "All-ones if TX FIFO level < N"
+    /// or "RX FIFO level < N" (table 391). In version 1 also "All-ones if the
+    /// indexed IRQ flag is raised", of the block, of the one before it from
+    /// index 8 on or of the one after it from 16 on, and "values of STATUS_N
+    /// greater than the current FIFO depth are reserved" (RP2350 datasheet,
+    /// table 1052).
+    fn status(&self, env: &Env) -> Result<bool, Unmodelled> {
+        let (select, n) = match env.version {
+            Version::V0 => (self.execctrl >> STATUS_SEL & 1, self.execctrl & STATUS_N),
+            Version::V1 => (self.execctrl >> STATUS_SEL_V1 & 3, self.execctrl & STATUS_N_V1),
+        };
+        let (fifo, depth) = match select {
+            0 => (self.tx, self.depths().0),
+            1 => (self.rx, self.depths().1),
+            2 if n < 24 => {
+                return Ok(env.irq[[OWN, PREV, NEXT][n as usize / 8]]? >> (n % 8) & 1 != 0);
+            }
+            2 => return Err("MOV STATUS with a reserved index of an IRQ flag in STATUS_N"),
+            _ => return Err("MOV STATUS with the reserved STATUS_SEL 3"),
+        };
+        if env.version == Version::V1 && n as usize > depth {
+            return Err("MOV STATUS with STATUS_N above the depth of the FIFO");
+        }
+        Ok(fifo.len() < n as usize)
     }
 
     /// The pins an OUT or MOV writes `data` to: "The least-significant bit

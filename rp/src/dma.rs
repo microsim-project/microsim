@@ -25,7 +25,8 @@
 //! where they do not increment, as erratum RP2040-E12 has it.
 //!
 //! Nobody has measured these cycles on an RP2350, nor those below, and the
-//! model gives it the RP2040's.
+//! model gives it the RP2040's. Only a change of a FIFO of its PIO blocks has a
+//! transfer issued a cycle earlier, as its datasheet says in section 11.1.1.
 //!
 //! After a bus error they have the addresses of the transfer that failed. On an
 //! RP2040 B1 they are off by the transfers that were in flight, and TRANS_COUNT
@@ -823,8 +824,8 @@ impl Dma {
         if bus.cycle < channel.started + TO_DREQ {
             return 0;
         }
-        let words = dreq.words_before(bus.nets, bus.clock, bus.cycle);
-        words.saturating_sub(coming + u32::from(accessed == Some(bus.cycle)))
+        let accessed = accessed == Some(bus.cycle);
+        dreq.words_seen(bus, accessed).saturating_sub(coming)
     }
 
     /// The channels that request a transfer at the edge `bus.cycle`, one
@@ -851,12 +852,11 @@ impl Dma {
                 Pacing::Dreq(dreq) => match self.wires.dreqs.get(dreq) {
                     Some(source @ (Source::Tx(dreq) | Source::Rx(dreq))) => {
                         nets.extend(dreq.nets());
-                        let seen = dreq.words_before(bus.nets, bus.clock, bus.cycle);
                         let accessed = match source {
                             Source::Tx(_) => channel.wrote,
                             _ => channel.read,
                         };
-                        let changing = dreq.words(bus.nets) != seen || accessed == Some(bus.cycle);
+                        let changing = dreq.is_changing(bus, accessed == Some(bus.cycle));
                         let first = channel.started + TO_DREQ;
                         match bus.cycle < first {
                             true => Some(first),

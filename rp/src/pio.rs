@@ -1,4 +1,6 @@
-//! A programmable I/O block, PIO0 or PIO1: RP2040 datasheet chapter 3.
+//! The programmable I/O blocks: RP2040 datasheet chapter 3, and RP2350
+//! datasheet chapter 11. Without another word, sections and tables are the
+//! RP2040's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers of a block are [`Pio`], with its four state machines ([`sm`]) in
@@ -22,6 +24,16 @@
 //! select is the block's (function 6 for PIO0 and 7 for PIO1, table 280)
 //! follows. A block held in reset drives them low.
 //!
+//! The RP2350 has three blocks of [`Version::V1`], and PIO2 is function 8
+//! (table 678 of its datasheet). Its section 11.1.1 has what that adds, all of
+//! which is modelled: IRQ flags of the neighbouring blocks, which IRQ, WAIT and
+//! MOV from STATUS reach, and all eight in INTR, the operations of CTRL on the
+//! neighbours, GPIOBASE, IN_COUNT, WAIT JMPPIN, MOV PINDIRS, and the random
+//! access to the entries of an RX FIFO. So its blocks are one peripheral,
+//! [`Blocks`], which executes them in step. A block that is open to Non-secure
+//! code is cut off from one that is not, and here all are Secure, as ACCESSCTRL
+//! has no model of another setting.
+//!
 //! Not modelled, and faults: the reserved encodings of the instructions,
 //! what the datasheet leaves undefined or open, such as a MOV from the OSR
 //! with autopull or a clock divider with INT 0 and FRAC not 0, and the
@@ -29,7 +41,8 @@
 //! delay, while the instruction latch has one of OUT EXEC or MOV EXEC, or to a
 //! disabled state machine where it stalls. A state machine that meets one of
 //! those stops its block, and the next access to the block's registers faults.
-//! A core's access to a FIFO whose DREQ paces a busy DMA channel faults too.
+//! A core's access to a FIFO whose DREQ paces a busy DMA channel faults too. So
+//! do the IRQ flags of a neighbour that is held in reset or has stopped.
 //!
 //! # Timing model
 //!
@@ -64,11 +77,17 @@
 //! read. A state machine that waits in the same state, such as a stalled
 //! PULL, is skipped over rather than executed for every cycle, and so are
 //! the cycles in which no divider pulses.
+//!
+//! The RP2350's datasheet has the same in section 11.5.6. Nobody has measured
+//! these cycles on an RP2350, and the model gives it the RP2040's. Only the
+//! DMA sees a change of a FIFO a cycle earlier, as section 11.1.1 says.
+// TODO: check on the RP2350 whether a block lets go of the GPIOs that a change
+// of GPIOBASE leaves out.
 
 mod clkdiv;
 mod sm;
 mod state;
-#[cfg(all(test, feature = "rp2040"))]
+#[cfg(test)]
 mod tests;
 
 use clkdiv::Divider;
@@ -77,7 +96,7 @@ use microsim_core::peripheral::task::{Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
-use sm::{DEPTH, FJOIN_RX, FJOIN_TX, INSTRUCTIONS, Pins};
+use sm::{DEPTH, INSTRUCTIONS, Pins};
 pub(crate) use state::RESET_WORDS;
 use state::{LateWrite, State, advance, next_change};
 
@@ -113,8 +132,15 @@ const IRQ1_INTE: u32 = 0x138;
 const IRQ1_INTF: u32 = 0x13C;
 const IRQ1_INTS: u32 = 0x140;
 /// The bits of INTR, IRQx_INTE, IRQx_INTF and IRQx_INTS (tables 408 to
-/// 414).
+/// 414), and in version 1 (RP2350 datasheet, table 1071).
 const INT_BITS: u32 = 0xFFF;
+const INT_BITS_V1: u32 = 0xFFFF;
+/// RXF0_PUTGET0 and GPIOBASE of version 1, which has INTR and those after it
+/// further up by [`MOVED`] (RP2350 datasheet, table 1037).
+const RXF0_PUTGET0: u32 = 0x128;
+const GPIOBASE: u32 = 0x168;
+const INTR_V1: u32 = 0x16C;
+const MOVED: u32 = INTR_V1 - INTR;
 /// SM0_CLKDIV. The registers of a state machine are SMx_CLKDIV,
 /// SMx_EXECCTRL, SMx_SHIFTCTRL, SMx_ADDR, SMx_INSTR and SMx_PINCTRL, and
 /// those of the next follow (table 376).
@@ -139,10 +165,14 @@ const INTR_RESET: u32 = 0x0F0;
 /// 388), whose reset is "undef". They are the RP2040's, from sections
 /// 3.2.2, 3.1 and 3.2.3.5: 32 instructions, four state machines and FIFOs
 /// four words deep.
+///
+/// The RP2350's are the same, from sections 11.2.2, 11.1 and 11.2.4.4 of its
+/// datasheet, with 1 as the VERSION (table 1049).
 const CFGINFO: u32 = (INSTRUCTIONS as u32) << 16 | 4 << 8 | DEPTH as u32;
+const VERSION_1: u32 = 1 << 28;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
+/// The registers up to INTR, which both versions have at the same offsets.
+const COMMON: [Modelled; 74] = [
     Modelled { name: "CTRL", offset: 0x000, reset: Some(0) },
     Modelled { name: "FSTAT", offset: 0x004, reset: Some(FSTAT_RESET) },
     Modelled { name: "FDEBUG", offset: 0x008, reset: Some(0) },
@@ -217,21 +247,99 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SM3_ADDR", offset: 0x11c, reset: Some(0) },
     Modelled { name: "SM3_INSTR", offset: 0x120, reset: None },
     Modelled { name: "SM3_PINCTRL", offset: 0x124, reset: Some(sm::PINCTRL_RESET) },
-    Modelled { name: "INTR", offset: 0x128, reset: Some(INTR_RESET) },
-    Modelled { name: "IRQ0_INTE", offset: 0x12c, reset: Some(0) },
-    Modelled { name: "IRQ0_INTF", offset: 0x130, reset: Some(0) },
-    Modelled { name: "IRQ0_INTS", offset: 0x134, reset: Some(0) },
-    Modelled { name: "IRQ1_INTE", offset: 0x138, reset: Some(0) },
-    Modelled { name: "IRQ1_INTF", offset: 0x13c, reset: Some(0) },
-    Modelled { name: "IRQ1_INTS", offset: 0x140, reset: Some(0) },
 ];
+
+/// The interrupts' registers, which are `moved` up from where version 0 has
+/// them.
+const fn interrupts(moved: u32) -> [Modelled; 7] {
+    [
+        Modelled { name: "INTR", offset: INTR + moved, reset: Some(INTR_RESET) },
+        Modelled { name: "IRQ0_INTE", offset: IRQ0_INTE + moved, reset: Some(0) },
+        Modelled { name: "IRQ0_INTF", offset: IRQ0_INTF + moved, reset: Some(0) },
+        Modelled { name: "IRQ0_INTS", offset: IRQ0_INTS + moved, reset: Some(0) },
+        Modelled { name: "IRQ1_INTE", offset: IRQ1_INTE + moved, reset: Some(0) },
+        Modelled { name: "IRQ1_INTF", offset: IRQ1_INTF + moved, reset: Some(0) },
+        Modelled { name: "IRQ1_INTS", offset: IRQ1_INTS + moved, reset: Some(0) },
+    ]
+}
+
+/// The registers that version 1 adds (RP2350 datasheet, table 1037).
+#[cfg(feature = "rp2350")]
+const ADDED: [Modelled; 17] = [
+    Modelled { name: "RXF0_PUTGET0", offset: 0x128, reset: None },
+    Modelled { name: "RXF0_PUTGET1", offset: 0x12c, reset: None },
+    Modelled { name: "RXF0_PUTGET2", offset: 0x130, reset: None },
+    Modelled { name: "RXF0_PUTGET3", offset: 0x134, reset: None },
+    Modelled { name: "RXF1_PUTGET0", offset: 0x138, reset: None },
+    Modelled { name: "RXF1_PUTGET1", offset: 0x13c, reset: None },
+    Modelled { name: "RXF1_PUTGET2", offset: 0x140, reset: None },
+    Modelled { name: "RXF1_PUTGET3", offset: 0x144, reset: None },
+    Modelled { name: "RXF2_PUTGET0", offset: 0x148, reset: None },
+    Modelled { name: "RXF2_PUTGET1", offset: 0x14c, reset: None },
+    Modelled { name: "RXF2_PUTGET2", offset: 0x150, reset: None },
+    Modelled { name: "RXF2_PUTGET3", offset: 0x154, reset: None },
+    Modelled { name: "RXF3_PUTGET0", offset: 0x158, reset: None },
+    Modelled { name: "RXF3_PUTGET1", offset: 0x15c, reset: None },
+    Modelled { name: "RXF3_PUTGET2", offset: 0x160, reset: None },
+    Modelled { name: "RXF3_PUTGET3", offset: 0x164, reset: None },
+    Modelled { name: "GPIOBASE", offset: 0x168, reset: Some(0) },
+];
+
+/// The registers of a version that has `added`, its interrupts' ones `moved` up
+/// and `cfginfo` in DBG_CFGINFO.
+const fn registers<const N: usize>(added: &[Modelled], moved: u32, cfginfo: u32) -> [Modelled; N] {
+    let mut all = [COMMON[0]; N];
+    let (lists, mut list, mut count): ([&[Modelled]; 3], _, _) =
+        ([&COMMON, added, &interrupts(moved)], 0, 0);
+    while list < lists.len() {
+        let mut index = 0;
+        while index < lists[list].len() {
+            all[count] = lists[list][index];
+            if all[count].offset == DBG_CFGINFO {
+                all[count].reset = Some(cfginfo);
+            }
+            (index, count) = (index + 1, count + 1);
+        }
+        list += 1;
+    }
+    assert!(count == N);
+    all
+}
+
+/// The registers of the RP2040's PIO blocks that have a model: all of them.
+#[cfg(feature = "rp2040")]
+pub(crate) const REGISTERS: &[Modelled] = &registers::<{ COMMON.len() + 7 }>(&[], 0, CFGINFO);
+
+/// Those of the RP2350's: all of them too.
+#[cfg(feature = "rp2350")]
+pub(crate) const RP2350_REGISTERS: &[Modelled] =
+    &registers::<{ COMMON.len() + ADDED.len() + 7 }>(&ADDED, MOVED, CFGINFO | VERSION_1);
 
 // The bits of SMx_EXECCTRL and SMx_SHIFTCTRL that are not reserved, and
 // EXEC_STALLED (tables 391 and 392).
 const EXEC_STALLED: u32 = 1 << 31;
 const EXECCTRL_BITS: u32 = 0x7FFF_FF9F;
 const SHIFTCTRL_BITS: u32 = 0xFFFF_0000;
+// And in version 1 (RP2350 datasheet, tables 1052 and 1053).
+const EXECCTRL_BITS_V1: u32 = 0x7FFF_FFFF;
+const SHIFTCTRL_BITS_V1: u32 = 0xFFFF_C01F;
+// The fields of CTRL for the neighbouring blocks (RP2350 datasheet, table
+// 1038).
+const NEXTPREV_CLKDIV_RESTART: u32 = 1 << 26;
+const NEXTPREV_SM_DISABLE: u32 = 1 << 25;
+const NEXTPREV_SM_ENABLE: u32 = 1 << 24;
+const NEXT_PIO_MASK: u32 = 20;
+const PREV_PIO_MASK: u32 = 16;
 const CLKDIV_BITS: u32 = 0xFFFF_FF00;
+
+/// The version of the PIO hardware, as VERSION of DBG_CFGINFO gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Version {
+    /// The RP2040's.
+    V0,
+    /// The RP2350's.
+    V1,
+}
 
 /// A PIO block's output levels and output enables for the GPIOs: nets
 /// inside the chip, and the block's drivers on them.
@@ -276,6 +384,18 @@ impl<const GPIOS: usize> Outputs<GPIOS> {
     }
 }
 
+/// The DREQs of PIO`block`, as after reset: of its TX FIFOs and then of its RX
+/// FIFOs. Those of version 1 show a change of the FIFO a cycle earlier (RP2350
+/// datasheet, section 11.1.1).
+pub(crate) fn dreqs(sim: &mut sim::Builder, block: usize, version: Version) -> [Dreq; 8] {
+    std::array::from_fn(|fifo| {
+        let (kind, sm) = (["TX", "RX"][fifo / 4], fifo % 4);
+        let name = format!("DREQ_PIO{block}_{kind}{sm}");
+        let dreq = Dreq::new(sim, &name, RESET_WORDS[fifo]);
+        version.pick(dreq, dreq.with_at_once(block, fifo))
+    })
+}
+
 /// The registers of a PIO block.
 #[derive(Clone)]
 pub(crate) struct Pio<const GPIOS: usize> {
@@ -292,26 +412,30 @@ pub(crate) struct Pio<const GPIOS: usize> {
     /// chip's.
     interrupts: [u32; 2],
     requests: Requests,
+    /// What the latest write of CTRL asks of the neighbouring blocks, until
+    /// [`Blocks`] has done it.
+    for_others: u32,
 }
 
 impl<const GPIOS: usize> Pio<GPIOS> {
-    /// The block called `name` as after reset, with `outputs`, the DREQs
-    /// `dreqs` of its TX FIFOs and then its RX FIFOs, and the interrupts
-    /// `interrupts`, IRQ_0 and IRQ_1.
+    /// The block called `name`, of the version `version`, as after reset, with
+    /// `outputs`, the DREQs `dreqs` of its TX FIFOs and then its RX FIFOs, and
+    /// the interrupts `interrupts`, IRQ_0 and IRQ_1.
     pub(crate) fn new(
-        name: &'static str,
+        (name, version): (&'static str, Version),
         outputs: Outputs<GPIOS>,
         dreqs: [Dreq; 8],
         interrupts: [u32; 2],
     ) -> Self {
         Pio {
-            state: State::new(name, 0),
+            state: State::new(name, version, 0),
             outputs,
             driven: [0; 2],
             dreqs,
             offered: RESET_WORDS,
             interrupts,
             requests: Requests::default(),
+            for_others: 0,
         }
     }
 
@@ -330,12 +454,20 @@ impl<const GPIOS: usize> Pio<GPIOS> {
 
     /// Drive the block's outputs, its DREQs included.
     fn publish(&mut self, cx: &mut BusCx) {
-        let now = [self.state.out, self.state.oe].map(u64::from);
+        // A block has 32 pins, from GPIOBASE up. It does not drive the GPIOs
+        // outside of them.
+        let now = [self.state.out, self.state.oe].map(|pins| u64::from(pins) << self.state.base);
         if now != self.driven {
             self.outputs.drive(self.driven, now, cx);
             self.driven = now;
         }
         let words = self.state.words();
+        // The nets wake the DMA, so that nobody else need be polled.
+        if let Some((block, _)) = self.dreqs[0].at_once
+            && cx.shared::<Shared>().pio_words[block] != words
+        {
+            cx.shared_mut_unpolled::<Shared>().pio_words[block] = words;
+        }
         for (index, dreq) in self.dreqs.iter().enumerate() {
             if words[index] != self.offered[index] {
                 dreq.offer(words[index], cx);
@@ -408,6 +540,11 @@ impl<const N: usize, const GPIOS: usize> Blocks<N, GPIOS> {
     /// Execute the cycles before `cx.cycle`, and have the pins driven as
     /// the blocks say.
     fn catch_up(&mut self, cx: &mut BusCx) {
+        if N > 1 {
+            for bus in &mut self.0 {
+                bus.block.state.held = bus.in_reset(cx);
+            }
+        }
         let (until, mut pins) = (cx.cycle, Sampled { cx: &mut *cx });
         let mut states = self.0.each_mut().map(|bus| &mut bus.block.state);
         advance(&mut states, until, &mut pins);
@@ -431,6 +568,38 @@ impl<const N: usize, const GPIOS: usize> Blocks<N, GPIOS> {
     }
 }
 
+impl<const N: usize, const GPIOS: usize> Blocks<N, GPIOS> {
+    /// Do what a write of CTRL of the block with a register at `address` asks
+    /// of its neighbours, at the edge `cycle` as well: "exactly simultaneously
+    /// with a write to this PIO block's CTRL register" (RP2350 datasheet, table
+    /// 1038).
+    ///
+    /// The blocks are numbered around: after the last comes the first. One held
+    /// in reset is reset again before it executes anything.
+    fn neighbours_control(&mut self, address: u32, cycle: u64) {
+        let from = self.0.iter().rposition(|bus| bus.names.base() <= address);
+        let from = from.expect("an access is to one of the blocks");
+        let asked = std::mem::take(&mut self.0[from].block.for_others);
+        for (at, mask) in [((from + 1) % N, NEXT_PIO_MASK), ((from + N - 1) % N, PREV_PIO_MASK)] {
+            let (state, mask) = (&mut self.0[at].block.state, (asked >> mask & 0xF) as u8);
+            // "If both OTHERS_SM_ENABLE and OTHERS_SM_DISABLE are set, the
+            // disable takes precedence."
+            if asked & NEXTPREV_SM_DISABLE != 0 {
+                let enabled = state.enabled() & !mask;
+                state.late_write(LateWrite::Ctrl { enabled, restarted: 0 }, cycle);
+            } else if asked & NEXTPREV_SM_ENABLE != 0 {
+                let enabled = state.enabled() | mask;
+                state.late_write(LateWrite::Ctrl { enabled, restarted: 0 }, cycle);
+            }
+            if asked & NEXTPREV_CLKDIV_RESTART != 0 {
+                for index in (0..4).filter(|index| mask >> index & 1 != 0) {
+                    state.dividers[index] = Divider::restarted(cycle + 1);
+                }
+            }
+        }
+    }
+}
+
 impl<const N: usize, const GPIOS: usize> MemoryMapped for Blocks<N, GPIOS> {
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if self.of(address).clock_check(cx).is_ok() {
@@ -449,7 +618,9 @@ impl<const N: usize, const GPIOS: usize> MemoryMapped for Blocks<N, GPIOS> {
         if self.of(address).clock_check(cx).is_ok() {
             self.catch_up(cx);
         }
-        self.of(address).write(address, size, value, cx)
+        self.of(address).write(address, size, value, cx)?;
+        self.neighbours_control(address, cx.cycle);
+        Ok(())
     }
 }
 
@@ -504,10 +675,95 @@ fn sm_register(offset: u32) -> Option<(usize, u32)> {
     (index < 4).then_some((index, offset % SM_REGISTERS))
 }
 
+/// Where a register is.
+enum Place {
+    /// At the offset in version 0.
+    Common(u32),
+    /// RXFx_PUTGETy of version 1, with the state machine and the entry.
+    Entry(usize, usize),
+    /// GPIOBASE of version 1.
+    GpioBase,
+}
+
+impl Version {
+    /// What is at `offset`.
+    fn place(self, offset: u32) -> Place {
+        match offset {
+            _ if self == Version::V0 => Place::Common(offset),
+            RXF0_PUTGET0..GPIOBASE => {
+                let entry = (offset - RXF0_PUTGET0) as usize / 4;
+                Place::Entry(entry / 4, entry % 4)
+            }
+            GPIOBASE => Place::GpioBase,
+            INTR_V1.. => Place::Common(offset - MOVED),
+            _ => Place::Common(offset),
+        }
+    }
+
+    /// `v0` or `v1`, as the version is.
+    fn pick<T>(self, v0: T, v1: T) -> T {
+        match self {
+            Version::V0 => v0,
+            Version::V1 => v1,
+        }
+    }
+}
+
+impl State {
+    /// Write `value` to the register of the state machine `index` that is at
+    /// `register` among those of its own, at the edge `cycle`.
+    fn sm_write(
+        &mut self,
+        index: usize,
+        register: u32,
+        value: u32,
+        cycle: u64,
+    ) -> Result<(), Refused> {
+        let sm = &mut self.sms[index];
+        match register {
+            CLKDIV => {
+                // "If INT is 0, FRAC must also be 0" (table 390).
+                if value >> 16 == 0 && value >> 8 & 0xFF != 0 {
+                    return Err(Refused::Unmodelled("a clock divider with INT 0 and FRAC not 0"));
+                }
+                let value = value & CLKDIV_BITS;
+                self.late_write(LateWrite::Clkdiv { index, value }, cycle);
+            }
+            EXECCTRL => {
+                sm.execctrl = value & self.version.pick(EXECCTRL_BITS, EXECCTRL_BITS_V1);
+            }
+            SHIFTCTRL => {
+                let bits = self.version.pick(SHIFTCTRL_BITS, SHIFTCTRL_BITS_V1);
+                sm.shiftctrl_write(value & bits).map_err(Refused::Unmodelled)?;
+            }
+            ADDR => return Err(Refused::Unmodelled("a write to a read-only register")),
+            INSTR => sm.forced = Some(value as u16),
+            PINCTRL => {
+                // SIDESET_COUNT has a "maximum of 5", SET_COUNT is
+                // "In the range 0 to 5 inclusive", and OUT_COUNT
+                // "0 to 32" (table 395).
+                if value >> 29 > 5 || value >> 26 & 7 > 5 || value >> 20 & 0x3F > 32 {
+                    return Err(Refused::Unmodelled("a pin count out of its range"));
+                }
+                sm.pinctrl = value;
+            }
+            _ => return Err(Refused::NoModel),
+        }
+        Ok(())
+    }
+}
+
 impl<const GPIOS: usize> Block for Pio<GPIOS> {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.check()?;
         let state = &mut self.state;
+        let offset = match state.version.place(offset) {
+            Place::Common(offset) => offset,
+            Place::Entry(sm, entry) => {
+                return state.sms[sm].entry_get(entry).map_err(Refused::Unmodelled);
+            }
+            Place::GpioBase => return Ok(state.base),
+        };
         match offset {
             CTRL => Ok(u32::from(state.enabled())),
             FSTAT => Ok(state.fstat()),
@@ -532,7 +788,7 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
             INPUT_SYNC_BYPASS => Ok(state.bypass),
             DBG_PADOUT => Ok(state.out),
             DBG_PADOE => Ok(state.oe),
-            DBG_CFGINFO => Ok(CFGINFO),
+            DBG_CFGINFO => Ok(state.version.pick(CFGINFO, CFGINFO | VERSION_1)),
             INSTR_MEM0..SM0_CLKDIV => {
                 Err(Refused::Unmodelled("a read of the write-only instruction memory"))
             }
@@ -564,10 +820,23 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.check()?;
         let state = &mut self.state;
+        let int_bits = state.version.pick(INT_BITS, INT_BITS_V1);
+        let offset = match state.version.place(offset) {
+            Place::Common(offset) => offset,
+            Place::Entry(sm, entry) => {
+                return state.sms[sm].entry_put(entry, value).map_err(Refused::Unmodelled);
+            }
+            // "only bit 4 is writable" (RP2350 datasheet, table 1037).
+            Place::GpioBase => {
+                state.base = value & 1 << 4;
+                return Ok(());
+            }
+        };
         match offset {
             CTRL => {
                 let (enabled, restarted) = ((value & 0xF) as u8, (value >> 4 & 0xF) as u8);
                 state.late_write(LateWrite::Ctrl { enabled, restarted }, cx.cycle);
+                self.for_others = state.version.pick(0, value);
                 for (index, divider) in state.dividers.iter_mut().enumerate() {
                     if value >> (8 + index) & 1 != 0 {
                         *divider = Divider::restarted(cx.cycle + 1);
@@ -585,7 +854,7 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
                 if sm.tx.len() == sm.depths().0 {
                     state.fdebug |= 1 << (16 + index);
                 } else {
-                    sm.tx.push(value);
+                    sm.tx_push(value);
                 }
             }
             IRQ => state.irq &= !(value as u8),
@@ -594,10 +863,10 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
             INSTR_MEM0..SM0_CLKDIV => {
                 state.instructions[((offset - INSTR_MEM0) / 4) as usize] = value as u16;
             }
-            IRQ0_INTE => state.inte[0] = value & INT_BITS,
-            IRQ0_INTF => state.intf[0] = value & INT_BITS,
-            IRQ1_INTE => state.inte[1] = value & INT_BITS,
-            IRQ1_INTF => state.intf[1] = value & INT_BITS,
+            IRQ0_INTE => state.inte[0] = value & int_bits,
+            IRQ0_INTF => state.intf[0] = value & int_bits,
+            IRQ1_INTE => state.inte[1] = value & int_bits,
+            IRQ1_INTF => state.intf[1] = value & int_bits,
             FSTAT
             | FLEVEL
             | RXF0..IRQ
@@ -611,40 +880,7 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
             }
             _ => {
                 let (index, register) = sm_register(offset).ok_or(Refused::NoModel)?;
-                let sm = &mut state.sms[index];
-                match register {
-                    CLKDIV => {
-                        // "If INT is 0, FRAC must also be 0" (table 390).
-                        if value >> 16 == 0 && value >> 8 & 0xFF != 0 {
-                            return Err(Refused::Unmodelled(
-                                "a clock divider with INT 0 and FRAC not 0",
-                            ));
-                        }
-                        let value = value & CLKDIV_BITS;
-                        state.late_write(LateWrite::Clkdiv { index, value }, cx.cycle);
-                    }
-                    EXECCTRL => sm.execctrl = value & EXECCTRL_BITS,
-                    SHIFTCTRL => {
-                        // "FIFOs are flushed when this bit is changed"
-                        // (table 392).
-                        if (sm.shiftctrl ^ value) & (FJOIN_RX | FJOIN_TX) != 0 {
-                            (sm.tx, sm.rx) = Default::default();
-                        }
-                        sm.shiftctrl = value & SHIFTCTRL_BITS;
-                    }
-                    ADDR => return Err(Refused::Unmodelled("a write to a read-only register")),
-                    INSTR => sm.forced = Some(value as u16),
-                    PINCTRL => {
-                        // SIDESET_COUNT has a "maximum of 5", SET_COUNT is
-                        // "In the range 0 to 5 inclusive", and OUT_COUNT
-                        // "0 to 32" (table 395).
-                        if value >> 29 > 5 || value >> 26 & 7 > 5 || value >> 20 & 0x3F > 32 {
-                            return Err(Refused::Unmodelled("a pin count out of its range"));
-                        }
-                        sm.pinctrl = value;
-                    }
-                    _ => return Err(Refused::NoModel),
-                }
+                state.sm_write(index, register, value, cx.cycle)?;
             }
         }
         Ok(())
@@ -660,7 +896,7 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
     }
 
     fn reset(&mut self) {
-        self.state = State::new(self.state.name, self.state.cycle);
+        self.state = State::new(self.state.name, self.state.version, self.state.cycle);
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

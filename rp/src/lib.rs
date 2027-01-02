@@ -186,6 +186,9 @@ struct Shared {
     core_1_resets: u32,
     /// A channel of the DMA is busy.
     dma_busy: bool,
+    /// The words that the FIFOs of each of the RP2350's PIO blocks have room
+    /// for or hold, in the order of its DREQs: see [`dreq::Dreq::at_once`].
+    pio_words: [[usize; 8]; 3],
     /// The clock domain of the USB controller, which the clock generators run
     /// while `clk_usb` is at 48 MHz.
     clk_usb: DomainId,
@@ -273,6 +276,7 @@ impl Shared {
             core_1_held: false,
             core_1_resets: 0,
             dma_busy: false,
+            pio_words: [pio::RESET_WORDS; 3],
             clk_usb: DomainId::CHIP,
             usb_attached: false,
             clk_adc: DomainId::CHIP,
@@ -306,13 +310,13 @@ impl Shared {
             let named = (pad::GPIOS[pin], gpios[pin]);
             let kind = (&pad::RP2040, pad::RP2040.gpio_reset);
             let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
-            let pio = Some(pio.map(|outputs| outputs.nets(pin)));
+            let [pio0, pio1] = pio.map(|outputs| Some(outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
             let i2c = Some(i2c::of_gpio(pin, i2c));
             let output = clocks::outputs::of_gpio(pin)
                 .map(|index| pad::ClockSignal::Out(index, clocks[index].net));
             let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
-            (pad.pio, pad.pwm, pad.spi) = (pio, pwm, spi);
+            (pad.pio, pad.pwm, pad.spi) = ([pio0, pio1, None], pwm, spi);
             (pad.i2c, pad.clock) = (i2c, clock);
             pad
         });
@@ -635,11 +639,5 @@ mod tests {
         Standalone::new(config.param("fROSC", Param::Typical).unwrap()).unwrap()
     }
 
-    /// The code of a program from `thumb_asm!`, to put where a test wants
-    /// it. It must not depend on where it is.
-    pub(crate) fn code(elf: &[u8]) -> Vec<u8> {
-        let segments = microsim_loader::elf_parse(elf, microsim_loader::EM_ARM).unwrap();
-        let [segment] = &segments[..] else { panic!("the program is one segment") };
-        segment.data.clone()
-    }
+    pub(crate) use crate::both::code;
 }

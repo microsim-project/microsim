@@ -183,9 +183,12 @@ What changes for users of `microsim-rp`.
   `Die` that is the handle of a part built by name, gives the chip's
   temperature. The DMA has its sixteen channels and four interrupts, with the
   modes in which a channel starts itself again or never ends, and addresses that
-  step down or by two. With Raspberry Pi's boot ROM the chip starts a program of
-  the Pico SDK from its flash. BOOTSEL stops the run. No other peripheral has a
-  model yet, and touching one is a fault that names the register.
+  step down or by two. The three PIO blocks have all that is new over the
+  RP2040's: IRQ flags and starts across the blocks, GPIOBASE, and the random
+  access to the RX FIFOs among them. With Raspberry Pi's boot ROM the chip
+  starts a program of the Pico SDK from its flash. BOOTSEL stops the run. No
+  other peripheral has a model yet, and touching one is a fault that names the
+  register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

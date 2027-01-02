@@ -340,15 +340,16 @@ fn a_setting_of_a_pad_without_a_model_stops_the_run() {
 }
 
 /// Table 677 has the other functions of GPIO0, and table 679 those of
-/// QSPI_SCLK, of which 0 is the QMI's. Neither lists 12.
+/// QSPI_SCLK, of which 0 is the QMI's. Neither lists 12. Functions 6 to 8 are
+/// PIO0 to PIO2.
 #[test]
 fn a_function_without_a_model_stops_the_run() {
     for (bank, address, what, modelled) in [
         (
             "IO_BANK0",
             ctrl(0),
-            "a function of a pin other than the SIO, an SPI, a UART, an I2C and PWM",
-            &[FUNC_SPI, FUNC_UART, FUNC_I2C, FUNC_PWM][..],
+            "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and PIO",
+            &[FUNC_SPI, FUNC_UART, FUNC_I2C, FUNC_PWM, 6, 7, 8][..],
         ),
         ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", &[0]),
     ] {

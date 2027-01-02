@@ -347,18 +347,21 @@ kind = "pio"
 base = 0x5020_0000
 size = 0x1000
 interrupts = { IRQ_0 = 15, IRQ_1 = 16 }
+checked = true
 
 [peripheral.PIO1]
 kind = "pio"
 base = 0x5030_0000
 size = 0x1000
 interrupts = { IRQ_0 = 17, IRQ_1 = 18 }
+checked = true
 
 [peripheral.PIO2]
 kind = "pio"
 base = 0x5040_0000
 size = 0x1000
 interrupts = { IRQ_0 = 19, IRQ_1 = 20 }
+checked = true
 
 [peripheral.XIP_AUX]
 kind = "xip_aux"

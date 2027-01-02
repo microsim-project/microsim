@@ -3,19 +3,25 @@
 //! The programs run on PIO0's state machines, with their instructions from
 //! `pio_asm!`, and the tests look at the pins cycle by cycle, as [`wave`]
 //! draws them.
+//!
+//! Without another word they cite the RP2040's datasheet. What the RP2350's PIO
+//! has of it is in chapter 11 of its own: sections 3.2 and 3.5 as 11.2 and
+//! 11.5, the instructions of 3.4 in 11.4, and the registers of 3.7 in 11.7.
 
-use microsim_arm::mcu::{Mcu, Standalone};
-use microsim_arm::scs::exception::IRQ0;
+#[cfg(feature = "rp2350")]
+mod v1;
+
 use microsim_asm::pio_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::tests::{config, in_u1, release, rom_with};
+use crate::both::{Chip, Kind, on_both};
 
 const PIO0: u32 = 0x5020_0000;
 const PIO1: u32 = 0x5030_0000;
+const PIO2: u32 = 0x5040_0000;
 const CTRL: u32 = 0x000;
 const FSTAT: u32 = 0x004;
 const FDEBUG: u32 = 0x008;
@@ -45,9 +51,6 @@ const SM0_PINCTRL: u32 = 0x0DC;
 /// The registers of SM1 follow those of SM0 at this distance (table 376).
 const SM1: u32 = 0x18;
 
-const IO_BANK0: u32 = 0x4001_4000;
-const PADS_BANK0: u32 = 0x4001_C000;
-
 /// SHIFTCTRL after reset: both shift registers shift right (table 392).
 const SHIFTCTRL_RESET: u32 = 0x000C_0000;
 const OUT_SHIFTDIR: u32 = 1 << 19;
@@ -74,51 +77,67 @@ const HOST: u32 = 3;
 const DATA: u32 = 4;
 const CLOCK: u32 = 5;
 
-/// A chip whose ROM loops, so that time passes, with IO_BANK0, the user
-/// bank's pads and both PIO blocks out of reset. A host on the board drives
-/// GPIO3, low to begin with. GPIO2 has PIO0 as its function and no pulls,
-/// so that it floats while PIO0 does not drive it.
-fn chip() -> (Standalone, DriverId) {
-    let mut sim = Sim::new();
-    let rails = sim.supply_add("VCC", "GND", 3.3);
-    let wire = sim.net_add("HOST");
-    let host =
-        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
-    sim.drive(host, Drive::Low);
-    // nop, and a branch back to it.
-    let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let id =
-        Mcu::builder("U1", config(&rom)).pad("GPIO3", wire).rails(rails).build(&mut sim).unwrap();
-    let mut chip = Standalone { sim, id, rails };
+/// A chip whose cores sleep, with IO_BANK0, the user bank's pads and all PIO
+/// blocks out of reset. A host on the board drives GPIO3, low to begin with.
+/// GPIO2 has PIO0 as its function and no pulls, so that it floats while PIO0
+/// does not drive it.
+fn chip(kind: Kind) -> (Chip, DriverId) {
+    let (mut chip, host) = kind.chip_driven("GPIO3");
     for name in ["IO_BANK0", "PADS_BANK0", "PIO0", "PIO1"] {
-        release(&mut chip, name);
+        chip.release(name);
+    }
+    if kind.is_rp2350() {
+        chip.release("PIO2");
+        // As the RP2040's are after reset: input enabled, 4 mA, pulled down,
+        // the Schmitt trigger, and not isolated (RP2350 datasheet, table 885).
+        for pin in 0..30 {
+            pad(&mut chip, pin, 0x56);
+        }
     }
     function(&mut chip, OUT, 6);
     // Input enabled, 4 mA, the Schmitt trigger and no pulls (table 346).
-    chip.write(PADS_BANK0 + 4 + 4 * OUT, Size::Word, 0x52).unwrap();
+    pad(&mut chip, OUT, 0x52);
+    // The cores sleep by then.
+    run_to(&mut chip, 100);
     (chip, host)
 }
 
-/// Give GPIO `pin` the function `function` (table 286).
-fn function(chip: &mut Standalone, pin: u32, function: u32) {
-    chip.write(IO_BANK0 + 4 + 8 * pin, Size::Word, function).unwrap();
+/// Write the control register of GPIO `pin`'s pad.
+fn pad(chip: &mut Chip, pin: u32, control: u32) {
+    let pads = chip.kind().pick(0x4001_C000, 0x4003_8000);
+    chip.write(pads + 4 + 4 * pin, Size::Word, control).unwrap();
 }
 
-fn write(chip: &mut Standalone, register: u32, value: u32) {
+/// Give GPIO `pin` the function `function` (table 286).
+fn function(chip: &mut Chip, pin: u32, function: u32) {
+    let bank = chip.kind().pick(0x4001_4000, 0x4002_8000);
+    chip.write(bank + 4 + 8 * pin, Size::Word, function).unwrap();
+}
+
+/// The offset on `chip` of a register of a PIO block that the RP2040 has at
+/// `register`: INTR and those after it are further up on the RP2350 (RP2350
+/// datasheet, table 1037).
+fn offset(chip: &Chip, register: u32) -> u32 {
+    if register & 0xFFF < INTR { register } else { register + chip.kind().pick(0, 0x44) }
+}
+
+fn write(chip: &mut Chip, register: u32, value: u32) {
+    let register = offset(chip, register);
     chip.write(PIO0 + register, Size::Word, value).unwrap();
 }
 
-fn read(chip: &mut Standalone, register: u32) -> u32 {
+fn read(chip: &mut Chip, register: u32) -> u32 {
+    let register = offset(chip, register);
     chip.read(PIO0 + register, Size::Word).unwrap()
 }
 
 /// Put `instructions` into PIO0's instruction memory from address 0.
-fn load(chip: &mut Standalone, instructions: &[u16]) {
+fn load(chip: &mut Chip, instructions: &[u16]) {
     load_at(chip, 0, instructions);
 }
 
 /// Put `instructions` into PIO0's instruction memory from `address` up.
-fn load_at(chip: &mut Standalone, address: u32, instructions: &[u16]) {
+fn load_at(chip: &mut Chip, address: u32, instructions: &[u16]) {
     for (address, &instruction) in (address..).zip(instructions) {
         write(chip, INSTR_MEM0 + 4 * address, u32::from(instruction));
     }
@@ -126,10 +145,10 @@ fn load_at(chip: &mut Standalone, address: u32, instructions: &[u16]) {
 
 /// Give the pins of a clocked interface, [`DATA`] and [`CLOCK`], PIO0 as their
 /// function, as [`chip`] does GPIO2.
-fn clocked_pins(chip: &mut Standalone) {
+fn clocked_pins(chip: &mut Chip) {
     for pin in [DATA, CLOCK] {
         function(chip, pin, 6);
-        chip.write(PADS_BANK0 + 4 + 4 * pin, Size::Word, 0x52).unwrap();
+        pad(chip, pin, 0x52);
     }
 }
 
@@ -166,7 +185,7 @@ fn pins(base: u32, count: u32) -> u32 {
 
 /// Write `value` to PIO0's CTRL, and run to the first cycle that the state
 /// machines execute with it, the one after the write, which it returns.
-fn enable(chip: &mut Standalone, value: u32) -> u64 {
+fn enable(chip: &mut Chip, value: u32) -> u64 {
     let first = chip.cycles() + 1;
     write(chip, CTRL, value);
     run_to(chip, first);
@@ -174,22 +193,26 @@ fn enable(chip: &mut Standalone, value: u32) -> u64 {
 }
 
 /// Run the chip until the edge `cycle`.
-fn run_to(chip: &mut Standalone, cycle: u64) {
+fn run_to(chip: &mut Chip, cycle: u64) {
     let time = chip.time_of_cycle(cycle);
     chip.advance_to(time).unwrap();
 }
 
 /// Run the chip for `cycles` cycles.
-fn run_for(chip: &mut Standalone, cycles: u64) {
+fn run_for(chip: &mut Chip, cycles: u64) {
     run_to(chip, chip.cycles() + cycles);
+}
+
+/// Whether PIO0 requests its interrupt IRQ_0 (`line` 0) or IRQ_1.
+fn requests(chip: &Chip, line: u32) -> bool {
+    chip.interrupts(chip.cycles()) >> (chip.kind().pick(7, 15) + line) & 1 != 0
 }
 
 /// GPIO `pin` in each cycle of `cycles` from `from` on: H, L or Z for a
 /// pin that floats.
-fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
-    let net = chip.pad(&format!("GPIO{pin}")).unwrap();
-    let clock = chip.chip.clock();
-    let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
+fn wave(chip: &Chip, pin: u32, from: u64, cycles: u64) -> String {
+    let net = chip.pad(&format!("GPIO{pin}"));
+    let level = |cycle| chip.nets().level_at(net, chip.time_of_cycle(cycle));
     (from..from + cycles)
         .map(|cycle| match level(cycle) {
             Level::High => 'H',
@@ -201,13 +224,13 @@ fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
 }
 
 /// Have the host drive GPIO3 at `time`.
-fn host_drives(chip: &mut Standalone, host: DriverId, drive: Drive, time: Time) {
+fn host_drives(chip: &mut Chip, host: DriverId, drive: Drive, time: Time) {
     chip.driver_schedule(host, drive, time);
 }
 
-fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
+fn unmodelled(kind: Kind, peripheral: &str, what: &'static str) -> Fault {
     let fault = PeripheralFault::Unmodelled { what };
-    in_u1(ComponentFault::Peripheral { peripheral: peripheral.into(), fault })
+    kind.fault(ComponentFault::Peripheral { peripheral: peripheral.into(), fault })
 }
 
 /// The block's registers after reset.
@@ -218,9 +241,8 @@ fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
 /// SMx_CLKDIV resets to 0x00010000, a divisor of 1, SMx_EXECCTRL to 0x0001f000,
 /// SMx_SHIFTCTRL to 0x000c0000 and SMx_PINCTRL to 0x14000000. Table
 /// 393: SMx_ADDR resets to 0.
-#[test]
-fn after_reset_the_registers_have_their_reset_values() {
-    let (mut chip, _) = chip();
+fn after_reset_the_registers_have_their_reset_values(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     for (register, value) in [
         (CTRL, 0),
         (FSTAT, 0x0F00_0F00),
@@ -252,11 +274,11 @@ fn after_reset_the_registers_have_their_reset_values() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 388: IMEM_SIZE is bits 21:16,
 /// SM_COUNT 11:8 and FIFO_DEPTH 5:0. Section 3.2.2: "Each PIO instance has a
 /// 32-slot instruction memory". Section 3.1: "four state machines". Section
-/// 3.2.3.5: "a pair of 4-word deep FIFOs".
-#[test]
-fn dbg_cfginfo_gives_the_rp2040s_parameters() {
-    let (mut chip, _) = chip();
-    assert_eq!(read(&mut chip, DBG_CFGINFO), 0x0020_0404);
+/// 3.2.3.5: "a pair of 4-word deep FIFOs". RP2350-datasheet build f6dffdf503a8
+/// table 1049: VERSION is bits 31:28, and 1 on the RP2350.
+fn dbg_cfginfo_gives_the_blocks_parameters(kind: Kind) {
+    let (mut chip, _) = chip(kind);
+    assert_eq!(read(&mut chip, DBG_CFGINFO), kind.pick(0x0020_0404, 0x1020_0404));
 }
 
 /// An instruction executed in one cycle changes its pins at the next edge, and
@@ -268,9 +290,8 @@ fn dbg_cfginfo_gives_the_rp2040s_parameters() {
 /// Section 3.5.6.1: "There is a register stage between each state machine and
 /// the pin mapping logic". Table 391: WRAP_TOP, "After reaching this address,
 /// execution is wrapped to wrap_bottom".
-#[test]
-fn a_state_machine_drives_its_pins_from_the_edge_after_each_instruction() {
-    let (mut chip, _) = chip();
+fn a_state_machine_drives_its_pins_from_the_edge_after_each_instruction(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -293,9 +314,8 @@ fn a_state_machine_drives_its_pins_from_the_edge_after_each_instruction() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "Instructions may also
 /// insert a delay of up to 31 cycles before the next instruction is executed".
-#[test]
-fn a_delay_holds_the_next_instruction_back() {
-    let (mut chip, _) = chip();
+fn a_delay_holds_the_next_instruction_back(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -319,9 +339,8 @@ fn a_delay_holds_the_next_instruction_back() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "PC increments by one
 /// each cycle". Table 391: WRAP_TOP resets to 0x1f. Table 389: the instruction
 /// memory resets to 0x0000, which is JMP 0 by table 374.
-#[test]
-fn after_reset_the_instruction_memory_holds_jmp_0() {
-    let (mut chip, _) = chip();
+fn after_reset_the_instruction_memory_holds_jmp_0(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -345,8 +364,7 @@ fn after_reset_the_instruction_memory_holds_jmp_0() {
 /// synchronisers, a two-cycle delay; when synchronisers are engaged, a
 /// four-cycle delay". Table 385: a bit of INPUT_SYNC_BYPASS set bypasses the
 /// synchroniser of its GPIO.
-#[test]
-fn a_state_machine_sees_its_own_output_two_or_four_cycles_later() {
+fn a_state_machine_sees_its_own_output_two_or_four_cycles_later(kind: Kind) {
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -358,7 +376,7 @@ fn a_state_machine_sees_its_own_output_two_or_four_cycles_later() {
         "
     );
     for (bypass, expected) in [(1 << OUT, "ZLHHHLL"), (0, "ZLHHHHHLL")] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
         write(&mut chip, INPUT_SYNC_BYPASS, bypass);
@@ -374,8 +392,7 @@ fn a_state_machine_sees_its_own_output_two_or_four_cycles_later() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.3: the synchroniser "adds
 /// two cycles of latency to input sampling". Section 3.4.3.2: WAIT GPIO waits
 /// on the "System GPIO input selected by Index".
-#[test]
-fn wait_follows_a_pin_driven_from_outside() {
+fn wait_follows_a_pin_driven_from_outside(kind: Kind) {
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -386,7 +403,7 @@ fn wait_follows_a_pin_driven_from_outside() {
         "
     );
     for (bypass, rises) in [(1 << HOST, 13), (0, 15)] {
-        let (mut chip, host) = chip();
+        let (mut chip, host) = chip(kind);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
         write(&mut chip, INPUT_SYNC_BYPASS, bypass);
@@ -406,9 +423,8 @@ fn wait_follows_a_pin_driven_from_outside() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "There is a register
 /// stage between each state machine and the pin mapping logic".
-#[test]
-fn a_pin_changes_at_an_edge_whatever_changes_between_two() {
-    let (mut chip, host) = chip();
+fn a_pin_changes_at_an_edge_whatever_changes_between_two(kind: Kind) {
+    let (mut chip, host) = chip(kind);
     // SM0 blinks: SET PINDIRS, 1, SET PINS, 1, SET PINS, 0 and JMP 1. SM1
     // waits: WAIT 1 GPIO 3, WAIT 0 GPIO 3 and JMP 4.
     load(&mut chip, &[0xE081, 0xE001, 0xE000, 0x0001, 0x2083, 0x2003, 0x0004]);
@@ -425,18 +441,15 @@ fn a_pin_changes_at_an_edge_whatever_changes_between_two() {
     run_to(&mut chip, start + 40);
     // High in cycle 2, and in every third from there.
     assert_eq!(wave(&chip, OUT, start + 11, 12), "HLLHLLHLLHLL");
-    let clock = chip.chip.clock();
-    let net = chip.pad("GPIO2").unwrap();
-    for &(time, level) in chip.nets().history(net).iter() {
-        let at = clock.time_of_edge(clock.edge_at_or_after(time));
-        assert_eq!(time, at, "GPIO2 is {level:?}");
+    let edges: Vec<Time> = (0..=chip.cycles()).map(|cycle| chip.time_of_cycle(cycle)).collect();
+    for (time, level) in chip.nets().history(chip.pad("GPIO2")).iter() {
+        assert!(edges.contains(time), "GPIO2 is {level:?} from {time:?}");
     }
 }
 
 /// A WAIT sees a pin that only a supply holds rise past VIH, 2 V at an IOVDD of
 /// 3.3 V (RP2040-datasheet build 4c5ccacb2c2f table 646).
-#[test]
-fn wait_follows_a_pin_by_its_voltage() {
+fn wait_follows_a_pin_by_its_voltage(kind: Kind) {
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -446,17 +459,17 @@ fn wait_follows_a_pin_by_its_voltage() {
             jmp hang
         "
     );
-    let (mut chip, host) = chip();
-    let (wire, rails) = (chip.pad("GPIO3").unwrap(), chip.rails);
-    chip.sim.drive(host, Drive::HighZ);
-    let source = chip.sim.source_add(wire, rails.gnd, 0.8);
+    let (mut chip, host) = chip(kind);
+    let (wire, ground) = (chip.pad("GPIO3"), chip.nets().find("GND").unwrap());
+    chip.sim().drive(host, Drive::HighZ);
+    let source = chip.sim().source_add(wire, ground, 0.8);
     load(&mut chip, &program.instructions);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     enable(&mut chip, 1);
     run_for(&mut chip, 20);
-    let out = chip.pad("GPIO2").unwrap();
+    let out = chip.pad("GPIO2");
     assert_eq!(chip.nets().level(out), Level::Low);
-    chip.sim.source_set(source, 2.0);
+    chip.sim().source_set(source, 2.0);
     run_for(&mut chip, 10);
     assert_eq!(chip.nets().level(out), Level::High);
 }
@@ -469,9 +482,8 @@ fn wait_follows_a_pin_by_its_voltage() {
 /// "if TX FIFO is empty". Section 3.2.4: "the state machine will continue
 /// executing this instruction on the next cycle". Section 3.4.5.2: OUT PINS
 /// writes the bits shifted out of the OSR to the pins.
-#[test]
-fn a_stalled_pull_takes_a_word_after_any_time() {
-    let (mut chip, _) = chip();
+fn a_stalled_pull_takes_a_word_after_any_time(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -500,8 +512,7 @@ fn a_stalled_pull_takes_a_word_after_any_time() {
 /// significant Bit count bits of the OSR if SHIFTCTRL_OUT_SHIFTDIR is to the
 /// right, otherwise it is the most significant bits". Section 3.5.6: "The
 /// least-significant bit of OUT data is mapped to PINCTRL_OUT_BASE".
-#[test]
-fn out_shifts_the_osr_onto_the_pins_either_way() {
+fn out_shifts_the_osr_onto_the_pins_either_way(kind: Kind) {
     let program = pio_asm!(
         "
             pull
@@ -511,7 +522,7 @@ fn out_shifts_the_osr_onto_the_pins_either_way() {
         "
     );
     for (shiftctrl, word) in [(SHIFTCTRL_RESET, 0x0000_000A), (IN_SHIFTDIR, 0xA000_0000)] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         for pin in 4..6 {
             function(&mut chip, pin, 6);
         }
@@ -540,8 +551,7 @@ fn out_shifts_the_osr_onto_the_pins_either_way() {
 /// shift input shift register to right (data enters from left)". Section
 /// 3.5.6.2: "the LSB is the GPIO selected by PINCTRL_IN_BASE". Section 3.4.6.2:
 /// PUSH pushes "the contents of the ISR into the RX FIFO".
-#[test]
-fn in_shifts_the_pins_into_the_isr_either_way() {
+fn in_shifts_the_pins_into_the_isr_either_way(kind: Kind) {
     let program = pio_asm!(
         "
             in pins, 4
@@ -551,13 +561,13 @@ fn in_shifts_the_pins_into_the_isr_either_way() {
         "
     );
     for (shiftctrl, word) in [(SHIFTCTRL_RESET, 0x2000_0000), (OUT_SHIFTDIR, 0x0000_0002)] {
-        let (mut chip, host) = chip();
-        chip.drive(host, Drive::High);
+        let (mut chip, host) = chip(kind);
+        chip.sim().drive(host, Drive::High);
         run_for(&mut chip, 4);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_SHIFTCTRL, shiftctrl);
         // GPIO2 floats, and GPIO4 and GPIO5 are pulled down.
-        chip.write(PADS_BANK0 + 4 + 4 * OUT, Size::Word, 0x56).unwrap();
+        pad(&mut chip, OUT, 0x56);
         write(&mut chip, SM0_PINCTRL, pins(2, 4));
         let start = enable(&mut chip, 1);
         run_to(&mut chip, start + 4);
@@ -573,9 +583,8 @@ fn in_shifts_the_pins_into_the_isr_either_way() {
 /// non-zero, prior to decrement", and "JMP X-- and JMP Y-- always decrement
 /// scratch register X or Y". Section 3.4.10.2: SET X sets X's "5 LSBs [...] to
 /// Data".
-#[test]
-fn jmp_x_decrement_loops_until_x_is_zero() {
-    let (mut chip, _) = chip();
+fn jmp_x_decrement_loops_until_x_is_zero(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -603,8 +612,7 @@ fn jmp_x_decrement_loops_until_x_is_zero() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "JMP PIN branches on
 /// the GPIO selected by EXECCTRL_JMP_PIN [...] The branch is taken if the GPIO
 /// is high".
-#[test]
-fn jmp_pin_branches_on_the_jump_pin() {
+fn jmp_pin_branches_on_the_jump_pin(kind: Kind) {
     let program = pio_asm!(
         "
             jmp pin high
@@ -620,8 +628,8 @@ fn jmp_pin_branches_on_the_jump_pin() {
         "
     );
     for (drive, x) in [(Drive::Low, 1), (Drive::High, 2)] {
-        let (mut chip, host) = chip();
-        chip.drive(host, drive);
+        let (mut chip, host) = chip(kind);
+        chip.sim().drive(host, drive);
         run_for(&mut chip, 4);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_EXECCTRL, 0x0001_F000 | HOST << 24);
@@ -638,9 +646,8 @@ fn jmp_pin_branches_on_the_jump_pin() {
 /// in Destination to the logical NOT of the corresponding bit in Source" and
 /// "Bit reverse sets each bit n in Destination to bit 31 - n in Source". Table
 /// 391: STATUS_SEL 0, "All-ones if TX FIFO level < N, otherwise all-zeroes".
-#[test]
-fn mov_inverts_reverses_and_reads_the_status() {
-    let (mut chip, _) = chip();
+fn mov_inverts_reverses_and_reads_the_status(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 1
@@ -670,9 +677,8 @@ fn mov_inverts_reverses_and_reads_the_status() {
 /// execution if RX FIFO is full". Table 379: RXSTALL, "State machine has
 /// stalled on full RX FIFO during a blocking PUSH". Table 378: RXFULL. Table
 /// 382: "Each read pops one word from the FIFO".
-#[test]
-fn push_stalls_on_a_full_rx_fifo_until_it_is_read() {
-    let (mut chip, _) = chip();
+fn push_stalls_on_a_full_rx_fifo_until_it_is_read(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -701,9 +707,8 @@ fn push_stalls_on_a_full_rx_fifo_until_it_is_read() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.7.2: "If 0, pulling from an
 /// empty FIFO copies scratch X to OSR".
-#[test]
-fn a_nonblocking_pull_from_an_empty_fifo_copies_x() {
-    let (mut chip, _) = chip();
+fn a_nonblocking_pull_from_an_empty_fifo_copies_x(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 21
@@ -728,9 +733,8 @@ fn a_nonblocking_pull_from_an_empty_fifo_copies_x() {
 /// FIFOs". Table 381: "Attempting to write to a full FIFO has no effect on the
 /// FIFO state or contents, and sets the sticky FDEBUG_TXOVER error flag". Table
 /// 379: TXOVER, "Write 1 to clear". Table 380: the levels.
-#[test]
-fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover() {
-    let (mut chip, _) = chip();
+fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     for word in 0..4 {
         write(&mut chip, TXF0 + 4, word);
     }
@@ -748,9 +752,8 @@ fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Addr + 0x3000 : atomic
 /// bitmask clear on write". Tables 379 and 383: "Write 1 to clear".
-#[test]
-fn an_atomic_clear_clears_the_flags_it_names() {
-    let (mut chip, _) = chip();
+fn an_atomic_clear_clears_the_flags_it_names(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     for word in 0..5 {
         write(&mut chip, TXF0, word);
         write(&mut chip, TXF0 + 4, word);
@@ -770,9 +773,8 @@ fn an_atomic_clear_clears_the_flags_it_names() {
 /// merge the two 4-entry FIFOs into a single 8-entry FIFO", and "The RX FIFO
 /// will appear both RXFULL and RXEMPTY in the FSTAT register". Table 392:
 /// "FIFOs are flushed when this bit is changed".
-#[test]
-fn a_fifo_joined_to_tx_takes_eight_words() {
-    let (mut chip, _) = chip();
+fn a_fifo_joined_to_tx_takes_eight_words(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_SHIFTCTRL, SHIFTCTRL_RESET | FJOIN_TX);
     for word in 0..9 {
         write(&mut chip, TXF0, word);
@@ -790,9 +792,8 @@ fn a_fifo_joined_to_tx_takes_eight_words() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.9.2: "Wait: if 1, halt until
 /// the raised flag is lowered again, e.g. if a system interrupt handler has
 /// acknowledged the flag". Table 383: IRQ, "Write 1 to clear".
-#[test]
-fn irq_wait_waits_for_its_flag_to_be_cleared() {
-    let (mut chip, _) = chip();
+fn irq_wait_waits_for_its_flag_to_be_cleared(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -821,9 +822,8 @@ fn irq_wait_waits_for_its_flag_to_be_cleared() {
 /// being met", and "state machine 2 with a flag value of '0x11' will wait on
 /// flag 3". Table 384: IRQ_FORCE, "Writing a 1 to each of these bits will
 /// forcibly assert the corresponding IRQ".
-#[test]
-fn wait_irq_takes_a_forced_flag_by_a_relative_index() {
-    let (mut chip, _) = chip();
+fn wait_irq_takes_a_forced_flag_by_a_relative_index(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             wait 1 irq 1 rel
@@ -851,9 +851,8 @@ fn wait_irq_takes_a_forced_flag_by_a_relative_index() {
 /// set or clear any flag using the IRQ instruction, and can wait for a flag to
 /// go high or low using the WAIT IRQ instruction". Section 3.2.6: the flags are
 /// "visible to all state machines".
-#[test]
-fn a_state_machine_waits_for_a_flag_another_sets() {
-    let (mut chip, _) = chip();
+fn a_state_machine_waits_for_a_flag_another_sets(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -886,9 +885,8 @@ fn a_state_machine_waits_for_a_flag_another_sets() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "For each GPIO, PIO
 /// collates the writes from all four state machines, and applies the write from
 /// the highest-numbered state machine".
-#[test]
-fn the_highest_numbered_state_machine_wins_a_pin() {
-    let (mut chip, _) = chip();
+fn the_highest_numbered_state_machine_wins_a_pin(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pins, 1
@@ -918,9 +916,8 @@ fn the_highest_numbered_state_machine_wins_a_pin() {
 /// not advance", and table 377: a disabled state machine executes "those
 /// written directly to SMx_INSTR by the system". Table 393: SMx_ADDR is the
 /// "Current instruction address".
-#[test]
-fn an_instruction_written_to_instr_executes_at_once() {
-    let (mut chip, _) = chip();
+fn an_instruction_written_to_instr_executes_at_once(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     let start = chip.cycles();
     // SET PINDIRS, 1 and SET PINS, 1.
@@ -943,9 +940,8 @@ fn an_instruction_written_to_instr_executes_at_once() {
 /// the INSTR register are permitted to stall, in which case the state machine
 /// will latch this instruction internally until it completes. This is signified
 /// by the EXECCTRL_EXEC_STALLED flag".
-#[test]
-fn a_stalled_instruction_written_to_instr_waits_in_the_latch() {
-    let (mut chip, _) = chip();
+fn a_stalled_instruction_written_to_instr_waits_in_the_latch(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         hang:
@@ -965,9 +961,8 @@ fn a_stalled_instruction_written_to_instr_waits_in_the_latch() {
 
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: EXEC_STALLED "can be
 /// cleared by restarting the state machine, or writing a NOP to INSTR".
-#[test]
-fn a_nop_written_to_instr_clears_a_stalled_instruction() {
-    let (mut chip, _) = chip();
+fn a_nop_written_to_instr_clears_a_stalled_instruction(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         hang:
@@ -993,9 +988,8 @@ fn a_nop_written_to_instr_clears_a_stalled_instruction() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.5.2: "The OUT itself
 /// executes on one cycle, and the instruction from the OSR is executed on the
 /// next cycle. [...] Delay cycles on the initial OUT are ignored".
-#[test]
-fn out_exec_executes_its_data_in_the_next_cycle() {
-    let (mut chip, _) = chip();
+fn out_exec_executes_its_data_in_the_next_cycle(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -1025,9 +1019,8 @@ fn out_exec_executes_its_data_in_the_next_cycle() {
 /// immediately decodes and executes that instruction, rather than the
 /// instruction it would have fetched from the PIO's instruction memory", and
 /// "Delay cycles are ignored on instructions written to the INSTR register".
-#[test]
-fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
-    let (mut chip, _) = chip();
+fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -1054,9 +1047,8 @@ fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.2.7: "When a flag is both set
 /// and cleared on the same cycle, the set takes precedence and the clear is
 /// ignored".
-#[test]
-fn a_flag_set_and_cleared_in_one_cycle_is_set() {
-    let (mut chip, _) = chip();
+fn a_flag_set_and_cleared_in_one_cycle_is_set(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             irq set 4
@@ -1082,9 +1074,8 @@ fn a_flag_set_and_cleared_in_one_cycle_is_set() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 377: SM_RESTART clears "the
 /// contents of the input shift register", and "the X/Y scratch registers are
 /// not affected".
-#[test]
-fn sm_restart_clears_the_isr_but_not_x() {
-    let (mut chip, _) = chip();
+fn sm_restart_clears_the_isr_but_not_x(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     // SET X, 5 and IN X, 3.
     for instruction in [0xE025, 0x4023] {
         write(&mut chip, SM0_INSTR, instruction);
@@ -1105,9 +1096,8 @@ fn sm_restart_clears_the_isr_but_not_x() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 280: PIO0 is function 6 and PIO1
 /// function 7 of every pin of the user bank.
-#[test]
-fn pio1_drives_a_pin_with_function_7() {
-    let (mut chip, _) = chip();
+fn pio1_drives_a_pin_with_function_7(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     // SET PINDIRS, 1 and SET PINS, 1 on both blocks.
     for pio in [PIO0, PIO1] {
         chip.write(pio + SM0_PINCTRL, Size::Word, pins(OUT, 1)).unwrap();
@@ -1126,17 +1116,16 @@ fn pio1_drives_a_pin_with_function_7() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.14: RESET holds PIO0, bit 10,
 /// in reset while it is set.
-#[test]
-fn a_pio_block_held_in_reset_lets_its_pins_go() {
-    let (mut chip, _) = chip();
+fn a_pio_block_held_in_reset_lets_its_pins_go(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     // SET PINDIRS, 1.
     write(&mut chip, SM0_INSTR, 0xE081);
     run_for(&mut chip, 2);
     assert_eq!(wave(&chip, OUT, chip.cycles(), 1), "L");
-    chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 10).unwrap();
+    chip.hold("PIO0");
     assert_eq!(wave(&chip, OUT, chip.cycles(), 1), "Z");
-    release(&mut chip, "PIO0");
+    chip.release("PIO0");
     assert_eq!(read(&mut chip, DBG_PADOE), 0);
     assert_eq!(read(&mut chip, SM0_PINCTRL), 0x1400_0000);
 }
@@ -1145,12 +1134,15 @@ fn a_pio_block_held_in_reset_lets_its_pins_go() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 382: "The data returned to the
 /// system on a read from an empty FIFO is undefined".
-#[test]
-fn a_read_of_an_empty_rx_fifo_is_not_modelled() {
-    let (mut chip, _) = chip();
+fn a_read_of_an_empty_rx_fifo_is_not_modelled(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     assert_eq!(
         chip.read(PIO0 + RXF0, Size::Word),
-        Err(unmodelled("PIO0", "a read of RXFn with the RX FIFO empty, whose data is undefined"))
+        Err(unmodelled(
+            kind,
+            "PIO0",
+            "a read of RXFn with the RX FIFO empty, whose data is undefined"
+        ))
     );
 }
 
@@ -1158,12 +1150,11 @@ fn a_read_of_an_empty_rx_fifo_is_not_modelled() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 390: "If INT is 0, FRAC must also
 /// be 0".
-#[test]
-fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled() {
-    let (mut chip, _) = chip();
+fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     assert_eq!(
         chip.write(PIO0 + SM0_CLKDIV, Size::Word, 0x0000_8000),
-        Err(unmodelled("PIO0", "a clock divider with INT 0 and FRAC not 0"))
+        Err(unmodelled(kind, "PIO0", "a clock divider with INT 0 and FRAC not 0"))
     );
     write(&mut chip, SM0_CLKDIV, 0);
     assert_eq!(read(&mut chip, SM0_CLKDIV), 0);
@@ -1173,16 +1164,15 @@ fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: the operation 11 of MOV
 /// is "Reserved".
-#[test]
-fn a_reserved_instruction_faults_at_the_next_access() {
-    let (mut chip, _) = chip();
+fn a_reserved_instruction_faults_at_the_next_access(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     // MOV PINS, with the operation 11, and X as its source.
     write(&mut chip, INSTR_MEM0, 0xA019);
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 4);
     assert_eq!(
         chip.read(PIO0 + CTRL, Size::Word),
-        Err(unmodelled("PIO0", "MOV with the reserved operation 11"))
+        Err(unmodelled(kind, "PIO0", "MOV with the reserved operation 11"))
     );
 }
 
@@ -1192,9 +1182,8 @@ fn a_reserved_instruction_faults_at_the_next_access() {
 /// its bits are status, and table 378 has FSTAT reset to 0x0f000f00, the TX
 /// FIFOs empty and not full. Tables 409 to 414: IRQ0_INTE to IRQ1_INTS reset to
 /// 0.
-#[test]
-fn after_reset_intr_has_every_tx_fifo_not_full() {
-    let (mut chip, _) = chip();
+fn after_reset_intr_has_every_tx_fifo_not_full(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     assert_eq!(read(&mut chip, INTR), 0xF0);
     for register in [IRQ0_INTE, IRQ0_INTF, IRQ0_INTS, IRQ1_INTE, IRQ1_INTF, IRQ1_INTS] {
         assert_eq!(read(&mut chip, register), 0, "{register:#x}");
@@ -1208,9 +1197,8 @@ fn after_reset_intr_has_every_tx_fifo_not_full() {
 /// SMn_TXNFULL 7:4, and SMn 11:8. Section 3.4.9.2: "IRQ flags 4-7 are visible
 /// only to the state machines; IRQ flags 0-3 can be routed out to system level
 /// interrupts".
-#[test]
-fn intr_gives_the_fifos_and_the_irq_flags_0_to_3() {
-    let (mut chip, _) = chip();
+fn intr_gives_the_fifos_and_the_irq_flags_0_to_3(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     for word in 0..4 {
         write(&mut chip, TXF0, word);
     }
@@ -1229,12 +1217,12 @@ fn intr_gives_the_fifos_and_the_irq_flags_0_to_3() {
 /// RP2040-datasheet build 4c5ccacb2c2f tables 409 to 414: IRQ0_INTE is the
 /// "Interrupt Enable for irq0", IRQ0_INTF the "Interrupt Force for irq0", and
 /// IRQ0_INTS the "Interrupt status after masking & forcing for irq0", and so
-/// for irq1. Table 408: INTR is RO.
-#[test]
-fn ints_is_intr_masked_and_forced() {
-    let (mut chip, _) = chip();
+/// for irq1. Table 408: INTR is RO. RP2350-datasheet build f6dffdf503a8 tables
+/// 1071 to 1077: they have four bits more.
+fn ints_is_intr_masked_and_forced(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, IRQ0_INTE, 0xFFFF_FFFF);
-    assert_eq!(read(&mut chip, IRQ0_INTE), 0xFFF);
+    assert_eq!(read(&mut chip, IRQ0_INTE), kind.pick(0xFFF, 0xFFFF));
     assert_eq!(read(&mut chip, IRQ0_INTS), 0xF0);
     write(&mut chip, IRQ1_INTE, 0x110);
     write(&mut chip, IRQ1_INTF, 0x802);
@@ -1243,28 +1231,28 @@ fn ints_is_intr_masked_and_forced() {
     assert_eq!(read(&mut chip, IRQ0_INTF), 0);
     for register in [INTR, IRQ0_INTS, IRQ1_INTS] {
         assert_eq!(
-            chip.write(PIO0 + register, Size::Word, 0),
-            Err(unmodelled("PIO0", "a write to a read-only register")),
+            chip.write(PIO0 + offset(&chip, register), Size::Word, 0),
+            Err(unmodelled(kind, "PIO0", "a write to a read-only register")),
             "{register:#x}"
         );
     }
 }
 
-/// Each block's IRQ_0 and IRQ_1 are interrupts 7 and 8 for PIO0, and 9 and 10
-/// for PIO1.
+/// Each block has two interrupts, IRQ_0 and IRQ_1, from 7 on, or on the RP2350
+/// from 15 on.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 81: PIO0_IRQ_0 is 7, PIO0_IRQ_1 8,
-/// PIO1_IRQ_0 9 and PIO1_IRQ_1 10.
-#[test]
-fn the_blocks_request_interrupts_7_to_10() {
-    for (block, intf, irq) in
-        [(PIO0, IRQ0_INTF, 7), (PIO0, IRQ1_INTF, 8), (PIO1, IRQ0_INTF, 9), (PIO1, IRQ1_INTF, 10)]
-    {
-        let (mut chip, _) = chip();
-        chip.write(block + intf, Size::Word, 0x100).unwrap();
+/// PIO1_IRQ_0 9 and PIO1_IRQ_1 10. RP2350-datasheet build f6dffdf503a8 table
+/// 95: PIO0_IRQ_0 is 15, and so on up to PIO2_IRQ_1, 20.
+fn each_block_requests_its_two_interrupts(kind: Kind) {
+    let blocks: &[u32] = kind.pick(&[PIO0, PIO1], &[PIO0, PIO1, PIO2]);
+    let lines = blocks.iter().flat_map(|&block| [(block, IRQ0_INTF), (block, IRQ1_INTF)]);
+    for (irq, (block, intf)) in (kind.pick(7, 15)..).zip(lines) {
+        let (mut chip, _) = chip(kind);
+        let register = block + offset(&chip, intf);
+        chip.write(register, Size::Word, 0x100).unwrap();
         run_for(&mut chip, 4);
-        let pending: Vec<u32> = (0..26).filter(|&n| chip.cpu.scs.is_pending(IRQ0 + n)).collect();
-        assert_eq!(pending, [irq], "{block:#x} {intf:#x}");
+        assert_eq!(chip.interrupts(chip.cycles()), 1 << irq, "{block:#x} {intf:#x}");
     }
 }
 
@@ -1274,9 +1262,8 @@ fn the_blocks_request_interrupts_7_to_10() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.2.6: IRQ flags 0-3 serve for
 /// "Asserting system level interrupts from a state machine program". Table 409:
 /// IRQ0_INTE's SM0 enables flag 0.
-#[test]
-fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
-    let (mut chip, _) = chip();
+fn a_state_machine_requests_an_interrupt_by_its_irq_flag(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             nop [20]
@@ -1289,9 +1276,9 @@ fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
     write(&mut chip, IRQ0_INTE, 0x100);
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 15);
-    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert!(!requests(&chip, 0));
     run_to(&mut chip, start + 30);
-    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert!(requests(&chip, 0));
     assert_eq!(read(&mut chip, IRQ0_INTS), 0x100);
 }
 
@@ -1301,9 +1288,8 @@ fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.6.4: "If the SM0_RXNEMPTY bit
 /// is set in the IRQ0_INTE register, then PIO will raise its first interrupt
 /// request line whenever there is a character in state machine 0's RX FIFO".
-#[test]
-fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
-    let (mut chip, _) = chip();
+fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 5 [20]
@@ -1317,9 +1303,9 @@ fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
     write(&mut chip, IRQ0_INTE, 0x001);
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 15);
-    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert!(!requests(&chip, 0));
     run_to(&mut chip, start + 40);
-    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert!(requests(&chip, 0));
     assert_eq!(read(&mut chip, IRQ0_INTS), 1);
     assert_eq!(read(&mut chip, RXF0), 5);
     assert_eq!(read(&mut chip, IRQ0_INTS), 0);
@@ -1335,9 +1321,8 @@ fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
 /// bits shifted out since the last PULL with the shift count threshold".
 /// Section 3.2.3.3: "MOV OSR, ... clears the output shift counter to 0". X is 1
 /// throughout, so IN X, 1 shifts in a 1.
-#[test]
-fn jmp_takes_its_conditions() {
-    let (mut chip, _) = chip();
+fn jmp_takes_its_conditions(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 1
@@ -1382,8 +1367,7 @@ fn jmp_takes_its_conditions() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.3.2: "the pin is selected by
 /// adding Index to the PINCTRL_IN_BASE configuration, modulo 32".
-#[test]
-fn wait_pin_counts_from_in_base() {
+fn wait_pin_counts_from_in_base(kind: Kind) {
     let program = pio_asm!(
         "
             wait 1 pin 1
@@ -1395,8 +1379,8 @@ fn wait_pin_counts_from_in_base() {
         "
     );
     for (drive, words) in [(Drive::Low, 0), (Drive::High, 1)] {
-        let (mut chip, host) = chip();
-        chip.drive(host, drive);
+        let (mut chip, host) = chip(kind);
+        chip.sim().drive(host, drive);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
         let start = enable(&mut chip, 1);
@@ -1411,9 +1395,8 @@ fn wait_pin_counts_from_in_base() {
 /// nothing unless the total input shift count has reached its threshold,
 /// SHIFTCTRL_PUSH_THRESH". Section 3.4.4.2: IN increases "the input shift count
 /// by Bit count".
-#[test]
-fn push_iffull_waits_for_the_threshold() {
-    let (mut chip, _) = chip();
+fn push_iffull_waits_for_the_threshold(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 5
@@ -1444,9 +1427,8 @@ fn push_iffull_waits_for_the_threshold() {
 /// not set, the PUSH does not stall on a full RX FIFO [...] The FIFO state and
 /// contents are unchanged when this happens. The ISR is still cleared to
 /// all-zeroes, and the FDEBUG_RXSTALL flag is set".
-#[test]
-fn a_nonblocking_push_to_a_full_fifo_drops_the_isr() {
-    let (mut chip, _) = chip();
+fn a_nonblocking_push_to_a_full_fifo_drops_the_isr(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set x, 3
@@ -1476,9 +1458,8 @@ fn a_nonblocking_push_to_a_full_fifo_drops_the_isr() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: "MOV EXEC has the same
 /// behaviour as OUT EXEC". Section 3.4.5.2: "OUT PC behaves as an unconditional
 /// jump to an address shifted out from the OSR".
-#[test]
-fn mov_exec_and_out_pc_take_their_data() {
-    let (mut chip, _) = chip();
+fn mov_exec_and_out_pc_take_their_data(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             pull
@@ -1511,9 +1492,8 @@ fn mov_exec_and_out_pc_take_their_data() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.3: "The converse is true if
 /// joining to RX: the TX FIFO is unavailable, and the TXFULL and TXEMPTY bits
 /// for this state machine will both be set in FSTAT".
-#[test]
-fn a_fifo_joined_to_rx_takes_eight_words() {
-    let (mut chip, _) = chip();
+fn a_fifo_joined_to_rx_takes_eight_words(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         loop:
@@ -1535,18 +1515,16 @@ fn a_fifo_joined_to_rx_takes_eight_words() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's
 /// control, is "Input enable". What a peripheral gets without it is as on an
 /// RP2040 B1, where INTOPERI of GPIOx_STATUS is clear then.
-#[test]
-fn a_pad_with_its_input_disabled_is_low_to_a_state_machine() {
-    let (mut chip, _) = chip();
+fn a_pad_with_its_input_disabled_is_low_to_a_state_machine(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     // GPIO2 pulled up, without its input.
-    let pad = PADS_BANK0 + 4 + 4 * OUT;
-    chip.write(pad, Size::Word, 0x1A).unwrap();
+    pad(&mut chip, OUT, 0x1A);
     // WAIT 1 GPIO 2, and IRQ SET 0.
     load(&mut chip, &[0x2082, 0xC000]);
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 40);
     assert_eq!(read(&mut chip, IRQ), 0);
-    chip.write(pad, Size::Word, 0x5A).unwrap();
+    pad(&mut chip, OUT, 0x5A);
     let at = chip.cycles();
     run_to(&mut chip, at + 10);
     assert_eq!(read(&mut chip, IRQ), 1);
@@ -1557,13 +1535,12 @@ fn a_pad_with_its_input_disabled_is_low_to_a_state_machine() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 395: SIDESET_COUNT has a "maximum
 /// of 5", SET_COUNT is "In the range 0 to 5 inclusive", and OUT_COUNT "In the
 /// range 0 to 32 inclusive".
-#[test]
-fn a_pin_count_out_of_its_range_is_not_modelled() {
-    let (mut chip, _) = chip();
+fn a_pin_count_out_of_its_range_is_not_modelled(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     for pinctrl in [6 << 29, 6 << 26, 33 << 20] {
         assert_eq!(
             chip.write(PIO0 + SM0_PINCTRL, Size::Word, pinctrl),
-            Err(unmodelled("PIO0", "a pin count out of its range")),
+            Err(unmodelled(kind, "PIO0", "a pin count out of its range")),
             "{pinctrl:#x}"
         );
     }
@@ -1579,16 +1556,15 @@ fn a_pin_count_out_of_its_range_is_not_modelled() {
 /// OUT EXEC and MOV EXEC, and will overwrite an in-progress instruction there.
 /// If EXEC instructions are used, instructions written to INSTR must not stall"
 /// .
-#[test]
-fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
-    let (mut disabled, _) = chip();
+fn a_forced_instruction_with_an_open_outcome_is_not_modelled(kind: Kind) {
+    let (mut disabled, _) = chip(kind);
     // PULL, with the TX FIFO empty, on a disabled state machine.
     write(&mut disabled, SM0_INSTR, 0x80A0);
     run_for(&mut disabled, 2);
     let what = "an instruction written to SMx_INSTR of a disabled state machine that stalls";
-    assert_eq!(disabled.read(PIO0 + CTRL, Size::Word), Err(unmodelled("PIO0", what)));
+    assert_eq!(disabled.read(PIO0 + CTRL, Size::Word), Err(unmodelled(kind, "PIO0", what)));
 
-    let (mut chip, _) = chip();
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             pull
@@ -1607,14 +1583,13 @@ fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
     run_for(&mut chip, 2);
     let what = "an instruction written to SMx_INSTR while one of OUT EXEC or MOV EXEC waits in \
                 the instruction latch";
-    assert_eq!(chip.read(PIO0 + CTRL, Size::Word), Err(unmodelled("PIO0", what)));
+    assert_eq!(chip.read(PIO0 + CTRL, Size::Word), Err(unmodelled(kind, "PIO0", what)));
 }
 
 /// A reset of the chip leaves the PIO blocks driving nothing and requesting no
 /// interrupt.
-#[test]
-fn a_reset_of_the_chip_stops_the_pio_driving() {
-    let (mut chip, _) = chip();
+fn a_reset_of_the_chip_stops_the_pio_driving(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, IRQ0_INTF, 0x100);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     // SET PINDIRS, 1.
@@ -1622,11 +1597,11 @@ fn a_reset_of_the_chip_stops_the_pio_driving() {
     run_for(&mut chip, 4);
     let oe = chip.nets().find("PIO0_OE2").unwrap();
     assert_eq!(chip.nets().level(oe), Level::High);
-    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
-    chip.reset(microsim_core::peripheral::Reset::External).unwrap();
+    assert!(requests(&chip, 0));
+    chip.reset();
     assert_eq!(chip.nets().level(oe), Level::Low);
     run_for(&mut chip, 5);
-    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert!(!requests(&chip, 0));
 }
 
 /// Side-set changes a pin in the same cycle as the instruction it comes with:
@@ -1638,9 +1613,8 @@ fn a_reset_of_the_chip_stops_the_pio_driving() {
 /// OUT with a side-set would achieve both of these at once", and the program
 /// spi_tx_fast, "with an output of one bit per two system clock cycles".
 /// Section 3.4.1: "Up to 5 MSBs, set by SIDESET_COUNT, encode a side-set".
-#[test]
-fn side_set_changes_a_pin_with_its_instruction() {
-    let (mut chip, _) = chip();
+fn side_set_changes_a_pin_with_its_instruction(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     clocked_pins(&mut chip);
     let program = pio_asm!(
         "
@@ -1679,9 +1653,8 @@ fn side_set_changes_a_pin_with_its_instruction() {
 /// affected by stalls, and always takes place on the first cycle of the
 /// attached instruction". Table 391: with SIDE_EN, "the MSB of the
 /// Delay/Side-set instruction field is used as side-set enable".
-#[test]
-fn manual_pull_stalls_with_the_clock_high() {
-    let (mut chip, _) = chip();
+fn manual_pull_stalls_with_the_clock_high(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     clocked_pins(&mut chip);
     let program = pio_asm!(
         "
@@ -1719,9 +1692,8 @@ fn manual_pull_stalls_with_the_clock_high() {
 /// instructions where the enable is high". Section 3.4.1: "Up to 5 LSBs (5
 /// minus SIDESET_COUNT) encode a number of idle cycles". Table 395:
 /// SIDESET_COUNT is "Inclusive of the enable bit".
-#[test]
-fn side_set_with_an_enable_bit_is_optional() {
-    let (mut chip, _) = chip();
+fn side_set_with_an_enable_bit_is_optional(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         .side_set 1 opt
@@ -1749,9 +1721,8 @@ fn side_set_with_an_enable_bit_is_optional() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 391: SIDE_PINDIR, "If 1, side-set
 /// data is asserted to pin directions, instead of pin values".
-#[test]
-fn side_set_to_the_pin_directions_drives_and_releases_a_pin() {
-    let (mut chip, _) = chip();
+fn side_set_to_the_pin_directions_drives_and_releases_a_pin(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         .side_set 1 pindirs
@@ -1776,9 +1747,8 @@ fn side_set_to_the_pin_directions_drives_and_releases_a_pin() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "If side-set and an OUT
 /// or SET write to the same pin simultaneously, the side-set data is used".
-#[test]
-fn side_set_takes_precedence_over_set() {
-    let (mut chip, _) = chip();
+fn side_set_takes_precedence_over_set(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         .side_set 1
@@ -1808,9 +1778,8 @@ fn side_set_takes_precedence_over_set() {
 /// place on the first cycle of the attached instruction". Section 3.5.6.1: "For
 /// each GPIO, PIO collates the writes from all four state machines, and applies
 /// the write from the highest-numbered state machine".
-#[test]
-fn a_stalled_instruction_side_sets_in_its_first_cycle_only() {
-    let (mut chip, _) = chip();
+fn a_stalled_instruction_side_sets_in_its_first_cycle_only(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let waits = pio_asm!(
         "
         .side_set 1
@@ -1846,9 +1815,8 @@ fn a_stalled_instruction_side_sets_in_its_first_cycle_only() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "Any instruction can be
 /// combined with side-set". Section 3.5.7: the system can write instructions to
 /// SMx_INSTR "for immediate execution".
-#[test]
-fn an_instruction_written_to_instr_side_sets() {
-    let (mut chip, _) = chip();
+fn an_instruction_written_to_instr_side_sets(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1) | side_set(1, OUT));
     let start = chip.cycles();
     // SET PINDIRS, 1, with a side-set of 0, then NOP (MOV Y, Y) with a side-set
@@ -1862,8 +1830,8 @@ fn an_instruction_written_to_instr_side_sets() {
 
 /// auto_push_pull, with the words written to the TX FIFO before it starts, from
 /// the cycle it returns.
-fn auto_push_pull(words: &[u32]) -> (Standalone, u64) {
-    let (mut chip, _) = chip();
+fn auto_push_pull(kind: Kind, words: &[u32]) -> (Chip, u64) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
         .wrap_target
@@ -1895,10 +1863,9 @@ fn auto_push_pull(words: &[u32]) -> (Standalone, u64) {
 /// data [...] However, it cannot fill an empty OSR and 'OUT' it on the same
 /// cycle". Section 3.5.4.1: "if isr count >= threshold: [...] push(isr)". Table
 /// 392: a threshold of 0 is 32.
-#[test]
-fn auto_push_pull_loops_a_word_back_every_two_cycles() {
+fn auto_push_pull_loops_a_word_back_every_two_cycles(kind: Kind) {
     for cycles in 1..9 {
-        let (mut chip, start) = auto_push_pull(&[11, 22, 33]);
+        let (mut chip, start) = auto_push_pull(kind, &[11, 22, 33]);
         run_to(&mut chip, start + cycles);
         // An access may come a cycle or two after the edge it is meant for.
         let at = chip.cycles() - start;
@@ -1906,7 +1873,7 @@ fn auto_push_pull_loops_a_word_back_every_two_cycles() {
         let pushed = [2, 4, 6].into_iter().filter(|&push| push < at).count();
         assert_eq!(read(&mut chip, FLEVEL) >> 4 & 0xF, pushed as u32, "{at}");
     }
-    let (mut chip, start) = auto_push_pull(&[11, 22, 33]);
+    let (mut chip, start) = auto_push_pull(kind, &[11, 22, 33]);
     run_to(&mut chip, start + 20);
     assert_eq!([0; 3].map(|_| read(&mut chip, RXF0)), [11, 22, 33]);
 }
@@ -1915,8 +1882,7 @@ fn auto_push_pull_loops_a_word_back_every_two_cycles() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 379: TXSTALL, "State machine has
 /// stalled on empty TX FIFO during [...] an OUT with autopull enabled".
-#[test]
-fn an_out_sets_txstall_only_on_an_empty_tx_fifo() {
+fn an_out_sets_txstall_only_on_an_empty_tx_fifo(kind: Kind) {
     let program = pio_asm!(
         "
             out x, 32
@@ -1925,7 +1891,7 @@ fn an_out_sets_txstall_only_on_an_empty_tx_fifo() {
         "
     );
     for (words, fdebug) in [(&[11][..], 0), (&[], TXSTALL)] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_SHIFTCTRL, SHIFTCTRL_RESET | AUTOPULL);
         for &word in words {
@@ -1943,9 +1909,8 @@ fn an_out_sets_txstall_only_on_an_empty_tx_fifo() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >=
 /// threshold: if rx fifo is full: stall". Table 379: RXSTALL, "State machine
 /// has stalled on full RX FIFO during [...] an IN with autopush enabled".
-#[test]
-fn autopush_stalls_on_a_full_rx_fifo() {
-    let (mut chip, _) = auto_push_pull(&[1, 2, 3, 4]);
+fn autopush_stalls_on_a_full_rx_fifo(kind: Kind) {
+    let (mut chip, _) = auto_push_pull(kind, &[1, 2, 3, 4]);
     run_for(&mut chip, 20);
     assert_eq!(read(&mut chip, FDEBUG), TXSTALL);
     write(&mut chip, FDEBUG, TXSTALL);
@@ -1965,8 +1930,7 @@ fn autopush_stalls_on_a_full_rx_fifo() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >=
 /// threshold: [...] push(isr); isr = 0; isr count = 0". Table 392: PUSH_THRESH,
 /// the "Number of bits shifted into ISR before autopush".
-#[test]
-fn autopush_pushes_at_its_threshold() {
+fn autopush_pushes_at_its_threshold(kind: Kind) {
     let program = pio_asm!(
         "
             set x, 10
@@ -1976,7 +1940,7 @@ fn autopush_pushes_at_its_threshold() {
         "
     );
     for cycles in 1..8 {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         load(&mut chip, &program.instructions);
         write(&mut chip, SM0_SHIFTCTRL, SHIFTCTRL_RESET | AUTOPUSH | 8 << PUSH_THRESH);
         write(&mut chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top));
@@ -2002,9 +1966,8 @@ fn autopush_pushes_at_its_threshold() {
 /// SHIFCTRL_PULL_THRESH, is reached", and which "stalls with the clock output
 /// low". Section 3.5.4.2: on OUT cycles, "output(osr) [...] if osr count >=
 /// threshold: if tx fifo not empty: osr = pull()".
-#[test]
-fn autopull_refills_the_osr_at_its_threshold() {
-    let (mut chip, _) = chip();
+fn autopull_refills_the_osr_at_its_threshold(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     clocked_pins(&mut chip);
     let program = pio_asm!(
         "
@@ -2043,9 +2006,8 @@ fn autopull_refills_the_osr_at_its_threshold() {
 /// the shift data". Table 392: AUTOPULL, "Pull automatically [...] on or
 /// following an OUT instruction which causes the output shift counter
 /// to reach or exceed PULL_THRESH".
-#[test]
-fn an_out_refills_the_osr_in_its_own_cycle() {
-    let (mut chip, _) = chip();
+fn an_out_refills_the_osr_in_its_own_cycle(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     clocked_pins(&mut chip);
     let program = pio_asm!(
         "
@@ -2074,8 +2036,8 @@ fn an_out_refills_the_osr_in_its_own_cycle() {
 /// autopull at a threshold of 4, the word 0b0101 in the TX FIFO, and 0b0011
 /// written in the seven cycles between the OUT of its last bit and the next
 /// OUT. Give [`DATA`] from the edge after that next OUT.
-fn autopull_between(instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> String {
-    let (mut chip, _) = chip();
+fn autopull_between(kind: Kind, instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> String {
+    let (mut chip, _) = chip(kind);
     clocked_pins(&mut chip);
     load(&mut chip, instructions);
     write(&mut chip, SM0_PINCTRL, clocked(0));
@@ -2105,8 +2067,7 @@ fn autopull_between(instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> Stri
 /// tx fifo not empty: osr = pull()", and "An autopull can therefore occur at
 /// any point between two 'OUT's, depending on when the data arrives in the
 /// FIFO".
-#[test]
-fn autopull_takes_place_between_outs() {
+fn autopull_takes_place_between_outs(kind: Kind) {
     let delays = pio_asm!(
         "
         .wrap_target
@@ -2130,8 +2091,8 @@ fn autopull_takes_place_between_outs() {
     );
     // The last bit of the first word is 0, and the first of the second 1.
     let waves = [
-        autopull_between(&delays.instructions, delays.wrap_bottom, delays.wrap_top),
-        autopull_between(&nops.instructions, nops.wrap_bottom, nops.wrap_top),
+        autopull_between(kind, &delays.instructions, delays.wrap_bottom, delays.wrap_top),
+        autopull_between(kind, &nops.instructions, nops.wrap_bottom, nops.wrap_top),
     ];
     assert_eq!(waves, ["HHHH", "HHHH"]);
 }
@@ -2141,9 +2102,8 @@ fn autopull_takes_place_between_outs() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "When autopull is
 /// enabled, the behaviour of 'PULL' is altered: it becomes a no-op if the OSR
 /// is full". Figure 44: "OSR Count (0=full)".
-#[test]
-fn pull_with_autopull_leaves_a_full_osr() {
-    let (mut chip, _) = chip();
+fn pull_with_autopull_leaves_a_full_osr(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             pull
@@ -2174,8 +2134,7 @@ fn pull_with_autopull_leaves_a_full_osr() {
 /// assert the most recent OUT/SET to the pins". Section 3.5.6.1: PIO "applies
 /// the write from the highest-numbered state machine". Table 377: SM_RESTART
 /// clears "any pin write left asserted due to OUT_STICKY".
-#[test]
-fn out_sticky_asserts_the_latest_set_in_every_cycle() {
+fn out_sticky_asserts_the_latest_set_in_every_cycle(kind: Kind) {
     let waits = pio_asm!(
         "
             set pins, 0
@@ -2191,7 +2150,7 @@ fn out_sticky_asserts_the_latest_set_in_every_cycle() {
         "
     );
     for (sticky, expected) in [(0, "LLLLHHHH"), (OUT_STICKY, "LLLLLLLL")] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         load(&mut chip, &waits.instructions);
         load_at(&mut chip, 2, &sets.instructions);
         write(&mut chip, SM0_PINCTRL + SM1, pins(OUT, 1));
@@ -2221,9 +2180,8 @@ fn out_sticky_asserts_the_latest_set_in_every_cycle() {
 /// bit of OUT data as an auxiliary write enable. When used in conjunction with
 /// OUT_STICKY, writes with an enable of 0 will deassert the latest pin write".
 /// OUT_EN_SEL: "Which data bit to use for inline OUT enable".
-#[test]
-fn inline_out_en_enables_an_out_by_a_bit_of_its_data() {
-    let (mut chip, _) = chip();
+fn inline_out_en_enables_an_out_by_a_bit_of_its_data(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let outs = pio_asm!(
         "
             out pins, 2 [3]
@@ -2264,16 +2222,15 @@ fn inline_out_en_enables_an_out_by_a_bit_of_its_data() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "a 'MOV' from the OSR
 /// is undefined whilst autopull is enabled".
-#[test]
-fn a_mov_from_the_osr_with_autopull_is_not_modelled() {
-    let (mut chip, _) = chip();
+fn a_mov_from_the_osr_with_autopull_is_not_modelled(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_SHIFTCTRL, SHIFTCTRL_RESET | AUTOPULL);
     // MOV X, OSR.
     write(&mut chip, SM0_INSTR, 0xA027);
     run_for(&mut chip, 2);
     assert_eq!(
         chip.read(PIO0 + CTRL, Size::Word),
-        Err(unmodelled("PIO0", "MOV from the OSR with autopull, which is undefined"))
+        Err(unmodelled(kind, "PIO0", "MOV from the OSR with autopull, which is undefined"))
     );
 }
 
@@ -2282,10 +2239,9 @@ fn a_mov_from_the_osr_with_autopull_is_not_modelled() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a
 /// bit of OUT data as an auxiliary write enable". It does not mention MOV and
 /// SET, which are as an RP2040 B1 has them.
-#[test]
-fn inline_out_en_enables_a_mov_to_the_pins_but_not_a_set() {
+fn inline_out_en_enables_a_mov_to_the_pins_but_not_a_set(kind: Kind) {
     for value in 0..4 {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 2));
         // The enable is bit 1 of the data.
         write(&mut chip, SM0_EXECCTRL, EXECCTRL_RESET | INLINE_OUT_EN | 1 << OUT_EN_SEL);
@@ -2310,10 +2266,9 @@ fn inline_out_en_enables_a_mov_to_the_pins_but_not_a_set() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 391: OUT_STICKY, "Continuously
 /// assert the most recent OUT/SET to the pins". It does not say what a disabled
 /// state machine does, which is as an RP2040 B1 has it.
-#[test]
-fn a_disabled_state_machine_goes_on_writing_with_out_sticky() {
+fn a_disabled_state_machine_goes_on_writing_with_out_sticky(kind: Kind) {
     for (sticky, expected) in [(0, 0), (OUT_STICKY, 1)] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
         write(&mut chip, SM0_PINCTRL + SM1, pins(OUT, 1));
         write(&mut chip, SM0_EXECCTRL, EXECCTRL_RESET | sticky);
@@ -2332,9 +2287,8 @@ fn a_disabled_state_machine_goes_on_writing_with_out_sticky() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.2.4: side-set "always takes
 /// place on the first cycle of the attached instruction". It does not say
 /// whether the instruction begins anew, which an RP2040 B1 has it do.
-#[test]
-fn a_stalled_instruction_side_sets_again_after_one_written_to_instr() {
-    let (mut chip, _) = chip();
+fn a_stalled_instruction_side_sets_again_after_one_written_to_instr(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     // PULL with a side-set of 1, of one bit.
     load(&mut chip, &[0x90A0]);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1) & !(0x1F << 20) | side_set(1, OUT));
@@ -2356,7 +2310,7 @@ const CLKDIV_RESTART: u32 = 1 << 8;
 
 /// A square wave on GPIO2 from SM0, with the divisor `clkdiv`: SET PINDIRS,
 /// then SET PINS, 1 and SET PINS, 0 in turn.
-fn squarewave(chip: &mut Standalone, clkdiv: u32) {
+fn squarewave(chip: &mut Chip, clkdiv: u32) {
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -2374,7 +2328,7 @@ fn squarewave(chip: &mut Standalone, clkdiv: u32) {
 
 /// The edges from `from + 1` to `from + cycles` at which GPIO2 changes, from
 /// `from`.
-fn toggles(chip: &Standalone, from: u64, cycles: u64) -> Vec<u64> {
+fn toggles(chip: &Chip, from: u64, cycles: u64) -> Vec<u64> {
     let levels: Vec<char> = wave(chip, OUT, from, cycles + 1).chars().collect();
     (1..=cycles).filter(|&edge| levels[edge as usize] != levels[edge as usize - 1]).collect()
 }
@@ -2386,9 +2340,8 @@ fn toggles(chip: &Standalone, from: u64, cycles: u64) -> Vec<u64> {
 /// of n will cause the state machine to run 1 cycle in every n", and "the clock
 /// divider redefines how many system clock periods are considered to be 'one
 /// cycle', for execution purposes". Figure 46. Table 390: INT is bits 31:16.
-#[test]
-fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n() {
-    let (mut chip, _) = chip();
+fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     let program = pio_asm!(
         "
             set pindirs, 1
@@ -2414,9 +2367,8 @@ fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n() {
 /// maintain a steady state division rate of n + f/256 [...] by selectively
 /// extending some division periods from n cycles to n + 1", and figure 47, with
 /// a divisor of 2.5. Table 390: FRAC is bits 15:8.
-#[test]
-fn a_fractional_divisor_extends_some_periods() {
-    let (mut chip, _) = chip();
+fn a_fractional_divisor_extends_some_periods(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 2 << 16 | 0x80 << 8);
     let start = enable(&mut chip, 1 | CLKDIV_RESTART);
     run_to(&mut chip, start + 16);
@@ -2430,9 +2382,8 @@ fn a_fractional_divisor_extends_some_periods() {
 /// state machine's clock divider from an initial phase of 0", and
 /// "CLKDIV_RESTART can be written to whilst the state machine is running". The
 /// datasheet does not give the cycle, which is an RP2040 B1's.
-#[test]
-fn clkdiv_restart_restarts_a_running_divider() {
-    let (mut chip, _) = chip();
+fn clkdiv_restart_restarts_a_running_divider(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 3 << 16);
     let start = enable(&mut chip, 1 | CLKDIV_RESTART);
     run_for(&mut chip, 20);
@@ -2452,9 +2403,8 @@ fn clkdiv_restart_restarts_a_running_divider() {
 /// does not stop the clock divider from running, so once multiple state
 /// machines' clocks are synchronised, it is safe to disable/reenable a state
 /// machine, whilst keeping the clock dividers in sync".
-#[test]
-fn a_divider_runs_on_while_its_state_machine_is_disabled() {
-    let (mut chip, _) = chip();
+fn a_divider_runs_on_while_its_state_machine_is_disabled(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 3 << 16);
     let start = enable(&mut chip, 1 | CLKDIV_RESTART);
     run_for(&mut chip, 20);
@@ -2479,9 +2429,8 @@ fn a_divider_runs_on_while_its_state_machine_is_disabled() {
 ///
 /// That a period under way ends with the old divisor, also one that begins in
 /// the cycle of the write, is not in the datasheet: an RP2040 B1 does so.
-#[test]
-fn a_change_of_the_divisor_keeps_the_phase() {
-    let (mut chip, _) = chip();
+fn a_change_of_the_divisor_keeps_the_phase(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 2 << 16);
     // Restart the divider without enabling the state machine.
     let start = enable(&mut chip, CLKDIV_RESTART);
@@ -2506,9 +2455,8 @@ fn a_change_of_the_divisor_keeps_the_phase() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Each state machine is
 /// equipped with a clock divider", which "can pause and resume execution on a
 /// per-system-clock-cycle basis".
-#[test]
-fn a_slow_state_machine_runs_beside_a_stalled_one() {
-    let (mut chip, _) = chip();
+fn a_slow_state_machine_runs_beside_a_stalled_one(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 7 << 16);
     let stalls = pio_asm!(
         "
@@ -2529,9 +2477,8 @@ fn a_slow_state_machine_runs_beside_a_stalled_one() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 377 does not say so. An RP2040 B1
 /// does it.
-#[test]
-fn clkdiv_restart_takes_the_pulse_of_its_cycle_away() {
-    let (mut chip, _) = chip();
+fn clkdiv_restart_takes_the_pulse_of_its_cycle_away(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 1 << 16);
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 20);
@@ -2546,9 +2493,8 @@ fn clkdiv_restart_takes_the_pulse_of_its_cycle_away() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5 does not give the cycle,
 /// which is an RP2040 B1's.
-#[test]
-fn a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it() {
-    let (mut chip, _) = chip();
+fn a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     squarewave(&mut chip, 1 << 16);
     let written = chip.cycles();
     write(&mut chip, CTRL, 1);
@@ -2562,9 +2508,8 @@ fn a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: Block, "stall execution
 /// if RX FIFO is full". It does not give the cycle, which is an RP2040 B1's.
-#[test]
-fn a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo() {
-    let (mut chip, _) = chip();
+fn a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo(kind: Kind) {
+    let (mut chip, _) = chip(kind);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     // SET PINDIRS, 1, and then PUSH and SET PINS, 1, which holds the pin high,
     // as the RX FIFO is full again.
@@ -2583,25 +2528,15 @@ fn a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo() {
 /// RP2040-datasheet build 4c5ccacb2c2f does not give the delay. On an RP2040 B1
 /// the NVIC has the interrupt pending a cycle later than one requested from the
 /// next edge.
-#[test]
-fn an_interrupt_is_requested_from_the_second_edge_after_its_flag() {
-    for offset in 0..3 {
-        let (mut chip, _) = chip();
-        write(&mut chip, IRQ0_INTE, 0x100);
-        run_for(&mut chip, 10 + offset);
-        let written = chip.cycles();
-        write(&mut chip, IRQ_FORCE, 1);
-        while chip.cycles() < written + 8 {
-            run_for(&mut chip, 1);
-            let pending = chip.cpu.scs.is_pending(IRQ0 + 7);
-            let since = chip.cycles() - written;
-            if since == 3 {
-                // The instruction that ended may be one of two cycles, or not.
-                continue;
-            }
-            assert_eq!(pending, since > 3, "{since} cycles after the write");
-        }
-    }
+fn an_interrupt_is_requested_from_the_second_edge_after_its_flag(kind: Kind) {
+    let (mut chip, _) = chip(kind);
+    write(&mut chip, IRQ0_INTE, 0x100);
+    let written = chip.cycles();
+    write(&mut chip, IRQ_FORCE, 1);
+    run_to(&mut chip, written + 1);
+    assert!(!requests(&chip, 0));
+    run_to(&mut chip, written + 2);
+    assert!(requests(&chip, 0));
 }
 
 /// An instruction written to SMx_INSTR executes in the cycle of the write, in
@@ -2611,10 +2546,9 @@ fn an_interrupt_is_requested_from_the_second_edge_after_its_flag() {
 /// immediately decodes and executes that instruction". Section 3.5.5 has the
 /// state machine "completely idle on cycles where clock enable is low". An
 /// RP2040 B1 does not wait. Table 390: an INT of 0 is a divisor of 65536.
-#[test]
-fn an_instruction_written_to_instr_does_not_wait_for_the_divider() {
+fn an_instruction_written_to_instr_does_not_wait_for_the_divider(kind: Kind) {
     for enabled in [0, 1] {
-        let (mut chip, _) = chip();
+        let (mut chip, _) = chip(kind);
         write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
         write(&mut chip, SM0_CLKDIV, 0);
         enable(&mut chip, enabled | CLKDIV_RESTART);
@@ -2626,3 +2560,95 @@ fn an_instruction_written_to_instr_does_not_wait_for_the_divider() {
         assert_eq!(wave(&chip, OUT, written, 4), "ZLLL", "{enabled}");
     }
 }
+
+on_both!(
+    both: [
+        after_reset_the_registers_have_their_reset_values,
+        dbg_cfginfo_gives_the_blocks_parameters,
+        a_state_machine_drives_its_pins_from_the_edge_after_each_instruction,
+        a_delay_holds_the_next_instruction_back,
+        after_reset_the_instruction_memory_holds_jmp_0,
+        a_state_machine_sees_its_own_output_two_or_four_cycles_later,
+        wait_follows_a_pin_driven_from_outside,
+        a_pin_changes_at_an_edge_whatever_changes_between_two,
+        wait_follows_a_pin_by_its_voltage,
+        a_stalled_pull_takes_a_word_after_any_time,
+        out_shifts_the_osr_onto_the_pins_either_way,
+        in_shifts_the_pins_into_the_isr_either_way,
+        jmp_x_decrement_loops_until_x_is_zero,
+        jmp_pin_branches_on_the_jump_pin,
+        mov_inverts_reverses_and_reads_the_status,
+        push_stalls_on_a_full_rx_fifo_until_it_is_read,
+        a_nonblocking_pull_from_an_empty_fifo_copies_x,
+        a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover,
+        an_atomic_clear_clears_the_flags_it_names,
+        a_fifo_joined_to_tx_takes_eight_words,
+        irq_wait_waits_for_its_flag_to_be_cleared,
+        wait_irq_takes_a_forced_flag_by_a_relative_index,
+        a_state_machine_waits_for_a_flag_another_sets,
+        the_highest_numbered_state_machine_wins_a_pin,
+        an_instruction_written_to_instr_executes_at_once,
+        a_stalled_instruction_written_to_instr_waits_in_the_latch,
+        a_nop_written_to_instr_clears_a_stalled_instruction,
+        out_exec_executes_its_data_in_the_next_cycle,
+        an_instruction_written_to_instr_takes_one_cycle_of_a_running_program,
+        a_flag_set_and_cleared_in_one_cycle_is_set,
+        sm_restart_clears_the_isr_but_not_x,
+        pio1_drives_a_pin_with_function_7,
+        a_pio_block_held_in_reset_lets_its_pins_go,
+        a_read_of_an_empty_rx_fifo_is_not_modelled,
+        a_clock_divider_with_int_0_and_a_fraction_is_not_modelled,
+        a_reserved_instruction_faults_at_the_next_access,
+        after_reset_intr_has_every_tx_fifo_not_full,
+        ints_is_intr_masked_and_forced,
+        each_block_requests_its_two_interrupts,
+        a_state_machine_requests_an_interrupt_by_its_irq_flag,
+        rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word,
+        jmp_takes_its_conditions,
+        wait_pin_counts_from_in_base,
+        push_iffull_waits_for_the_threshold,
+        a_nonblocking_push_to_a_full_fifo_drops_the_isr,
+        mov_exec_and_out_pc_take_their_data,
+        a_fifo_joined_to_rx_takes_eight_words,
+        a_pad_with_its_input_disabled_is_low_to_a_state_machine,
+        a_pin_count_out_of_its_range_is_not_modelled,
+        a_forced_instruction_with_an_open_outcome_is_not_modelled,
+        a_reset_of_the_chip_stops_the_pio_driving,
+        side_set_changes_a_pin_with_its_instruction,
+        manual_pull_stalls_with_the_clock_high,
+        side_set_with_an_enable_bit_is_optional,
+        side_set_to_the_pin_directions_drives_and_releases_a_pin,
+        side_set_takes_precedence_over_set,
+        a_stalled_instruction_side_sets_in_its_first_cycle_only,
+        an_instruction_written_to_instr_side_sets,
+        auto_push_pull_loops_a_word_back_every_two_cycles,
+        an_out_sets_txstall_only_on_an_empty_tx_fifo,
+        autopush_stalls_on_a_full_rx_fifo,
+        autopush_pushes_at_its_threshold,
+        autopull_refills_the_osr_at_its_threshold,
+        an_out_refills_the_osr_in_its_own_cycle,
+        autopull_takes_place_between_outs,
+        pull_with_autopull_leaves_a_full_osr,
+        out_sticky_asserts_the_latest_set_in_every_cycle,
+        inline_out_en_enables_an_out_by_a_bit_of_its_data,
+        a_mov_from_the_osr_with_autopull_is_not_modelled,
+        inline_out_en_enables_a_mov_to_the_pins_but_not_a_set,
+        an_integer_divisor_runs_a_state_machine_one_cycle_in_n,
+        a_fractional_divisor_extends_some_periods,
+        clkdiv_restart_restarts_a_running_divider,
+        a_divider_runs_on_while_its_state_machine_is_disabled,
+        a_change_of_the_divisor_keeps_the_phase,
+        a_slow_state_machine_runs_beside_a_stalled_one,
+        an_instruction_written_to_instr_does_not_wait_for_the_divider,
+        a_disabled_state_machine_goes_on_writing_with_out_sticky,
+        a_stalled_instruction_side_sets_again_after_one_written_to_instr,
+        clkdiv_restart_takes_the_pulse_of_its_cycle_away,
+        a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it,
+        a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo,
+        an_interrupt_is_requested_from_the_second_edge_after_its_flag,
+    ],
+    rp2040: [
+        intr_gives_the_fifos_and_the_irq_flags_0_to_3,
+    ],
+    rp2350: [],
+);
