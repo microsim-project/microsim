@@ -31,6 +31,10 @@ What changes for users of `microsim-rp`.
 - GPIO_IN and GPIO_HI_IN read a pin as it was two cycles before, as on the chip,
   whose inputs have synchronisers. A pin that is read right after GPIO_OUT was
   written still has its old level.
+- INTR and the status registers of the pins' interrupts show a change of a pin
+  some cycles after it, as on an RP2040 B1. A load of INTR right after the store
+  of GPIO_OUT still has the old level and no edge, and a write of INTR does not
+  clear an edge that it does not show yet.
 - RP2040: a pin whose pad has its input disabled, as `adc_gpio_init` of the Pico
   SDK leaves it, reads as 0 in GPIO_IN and GPIO_HI_IN and is low to the
   peripherals and the interrupts, as on an RP2040 B1. It was a fault, and still

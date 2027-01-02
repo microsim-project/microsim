@@ -909,6 +909,50 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
     }
 
+    /// A load of INTR right after the store of GPIO_OUT that changes a pin
+    /// shows neither the new level nor the edge, and one a cycle later both.
+    ///
+    /// As on an RP2040 B1. RP2040-datasheet build 4c5ccacb2c2f does not say.
+    #[test]
+    fn intr_shows_a_change_of_a_pin_from_a_cycle_after_the_next_instruction() {
+        for (nops, expected) in
+            [(0, LEVEL_LOW), (1, EDGE_HIGH | LEVEL_HIGH), (2, EDGE_HIGH | LEVEL_HIGH)]
+        {
+            // str r0, [r1], the nops, ldr r2, [r3] and a branch to itself.
+            let mut program = vec![0x6008];
+            program.extend([0xBF00].repeat(nops));
+            program.extend([0x681A, 0xE7FE_u16]);
+            let program: Vec<u8> = program.into_iter().flat_map(u16::to_le_bytes).collect();
+            let (mut chip, _) = chip_with(config(&rom_with(&program)));
+            // GPIO14, whose bits are below those of GPIO15.
+            chip.write(GPIO0_CTRL + 8 * 14, Size::Word, 5).unwrap();
+            // GPIO_OE of the SIO.
+            chip.write(0xD000_0020, Size::Word, 1 << 14).unwrap();
+            let cpu = chip.core_mut(0);
+            (cpu.r[0], cpu.r[1], cpu.r[3]) = (1 << 14, 0xD000_0010, INTR1);
+            chip.run(100).unwrap();
+            assert_eq!((chip.core(0).r[2] << 4) & GPIO15, expected, "{nops}");
+        }
+    }
+
+    /// An edge that INTR does not show yet stays as INTR is cleared, and
+    /// requests the interrupt again.
+    ///
+    /// Section 2.19.3 has no edge that is lost.
+    #[test]
+    fn an_edge_that_intr_does_not_show_yet_is_not_cleared() {
+        let (mut chip, host) = chip();
+        drive(&mut chip, host, Drive::Low);
+        chip.write(INTE1, Size::Word, EDGE_HIGH).unwrap();
+        chip.sim.drive(host, Drive::High);
+        chip.write(INTR1, Size::Word, EDGE_LOW | EDGE_HIGH).unwrap();
+        chip.advance_to(chip.now() + Time::from_us(1)).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
+        assert_eq!(read(&mut chip, INTS1), EDGE_HIGH);
+        chip.write(INTR1, Size::Word, EDGE_HIGH).unwrap();
+        assert_eq!(read(&mut chip, INTS1), 0);
+    }
+
     /// An edge counts that comes at the very time of a read, but after it.
     /// Section 2.19.3 has no edge that is lost.
     #[test]
@@ -917,6 +961,7 @@ mod interrupt_tests {
         chip.advance_to(Time::from_us(1)).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
         chip.sim.drive(host, Drive::Low);
+        chip.advance_to(Time::from_us(2)).unwrap();
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
         // It counts once.
         chip.write(INTR1, Size::Word, EDGE_LOW).unwrap();
