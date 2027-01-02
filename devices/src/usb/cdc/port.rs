@@ -108,8 +108,8 @@ struct Signals {
 struct Shared {
     /// The endpoints to poll, by [`Pipe`], while the port is open.
     endpoints: [Option<Endpoint>; 2],
-    /// bInterval of the notifications' endpoint.
-    interval: u8,
+    /// How many (micro)frames apart the notifications' endpoint is polled.
+    interval: u32,
     /// The maximum packet size of that endpoint.
     max_notification: usize,
     /// The packets so far of a notification that takes several.
@@ -169,10 +169,8 @@ impl AcmPort {
         }
         let mut control = device.control;
         self.host.configuration_set(&mut control, configuration).await?;
-        let endpoint = |descriptor: &EndpointDescriptor| Endpoint {
-            max_packet: usize::from(descriptor.max_packet),
-            ..Endpoint::new(control.address, descriptor.number())
-        };
+        let endpoint = |descriptor: &EndpointDescriptor| descriptor.endpoint(control.address);
+        let speed = self.host.speed();
         self.open = Some(Connection {
             control,
             interface: acm.interface,
@@ -182,7 +180,7 @@ impl AcmPort {
         self.shared.with(|shared| {
             shared.endpoints = [Some(endpoint(&acm.data_in)), notifications.map(endpoint)];
             if let Some(endpoint) = notifications {
-                shared.interval = endpoint.interval;
+                shared.interval = endpoint.period(speed);
                 shared.max_notification = usize::from(endpoint.max_packet);
             }
             shared.notification.clear();

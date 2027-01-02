@@ -137,10 +137,7 @@ impl Disk {
         let mut host = host.clone();
         let mut control = device.control;
         host.configuration_set(&mut control, configuration).await?;
-        let endpoint = |descriptor: &EndpointDescriptor| Endpoint {
-            max_packet: usize::from(descriptor.max_packet),
-            ..Endpoint::new(control.address, descriptor.number())
-        };
+        let endpoint = |descriptor: &EndpointDescriptor| descriptor.endpoint(control.address);
         let mut disk = Disk {
             host,
             control,

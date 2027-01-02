@@ -1,5 +1,4 @@
-//! A USB host at full or low speed on D+ and D−, which a test drives through
-//! `async` methods.
+//! A USB host on D+ and D−, which a test drives through `async` methods.
 //!
 //! Written from the USB 2.0 specification of 27 April 2000. The host runs
 //! as a task of its own. Once it has reset the bus, it divides time into
@@ -14,6 +13,13 @@
 //! The test says which speed the bus has, as the host does not look at the
 //! pull-ups.
 //!
+//! [`Host::high_speed`] is for a device that may be capable of high speed. Each
+//! reset finds out whether it is, and the bus is at full speed if not:
+//! [`Host::speed`] says which. At high speed the host divides time into
+//! microframes of 125 µs, and eight in a row have the same frame number
+//! (section 8.4.3.1). Packets carry up to 512 bytes, or 1024 for isochronous
+//! and interrupt endpoints.
+//!
 //! The transactions that tests ask for go out in the order asked, between
 //! the start-of-frame packets. A transaction waits:
 //!
@@ -21,7 +27,8 @@
 //!   (sections 7.1.7.5 and 9.2.6.2).
 //! - until the next frame, if it might not end 42 bit times before the next
 //!   start-of-frame packet. That is a more conservative rule than the
-//!   prediction of section 11.3, which it allows.
+//!   prediction of section 11.3, which it allows. At high speed it is the next
+//!   microframe and 560 bit times (section 11.2.5).
 //!
 //! Transactions are those of [`microsim_proto::usb::transaction`]: SETUP,
 //! OUT and IN, with their handshakes and data toggles, and isochronous OUT and
@@ -45,7 +52,8 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
-use microsim_proto::usb::packet::{MAX_DATA, Packet, PacketError};
+use microsim_proto::Context;
+use microsim_proto::usb::packet::{HIGH_SPEED_MAX_DATA, MAX_DATA, Packet, PacketError};
 use microsim_proto::usb::transaction::{self, Endpoint, Failure, LOW_SPEED_MAX_PACKET, MAX_PACKET};
 use microsim_proto::usb::{Connection, Event, Pins, Speed};
 
@@ -68,8 +76,19 @@ pub use transfer::TransferError;
 /// 7.1.12).
 const FRAME: Time = Time::from_ms(1);
 
+/// The time from one start-of-frame packet to the next at high speed (section
+/// 7.1.12).
+const MICROFRAME: Time = Time::from_us(125);
+
+/// The microframes that have the same frame number (section 8.4.3.1).
+const MICROFRAMES: u16 = 8;
+
 /// The frame numbers: 11 bits (section 8.3.3).
 const FRAME_NUMBERS: u16 = 0x800;
+
+/// The most data that a packet of a bulk endpoint carries at high speed
+/// (section 5.8.3).
+pub const HIGH_SPEED_MAX_PACKET: usize = 512;
 
 /// TRSTRCY, the time after a reset in which the host leaves the function
 /// to recover (section 7.1.7.5).
@@ -79,9 +98,20 @@ const RESET_RECOVERY: Time = Time::from_ms(10);
 /// to recover (section 7.1.7.7).
 const RESUME_RECOVERY: Time = Time::from_ms(10);
 
-/// The bit times of a frame at `speed`.
+/// The time from one start-of-frame packet to the next at `speed`.
+const fn frame_length(speed: Speed) -> Time {
+    match speed {
+        Speed::Low | Speed::Full => FRAME,
+        Speed::High => MICROFRAME,
+    }
+}
+
+/// The bit times of a frame at `speed`, or of a microframe.
 const fn frame_bits(speed: Speed) -> u64 {
-    speed.bit_rate() / 1000
+    match speed {
+        Speed::Low | Speed::Full => speed.bit_rate() / 1000,
+        Speed::High => speed.bit_rate() / 8000,
+    }
 }
 
 /// The bit times before the next start-of-frame packet by which a
@@ -90,14 +120,24 @@ const fn frame_bits(speed: Speed) -> u64 {
 /// (sections 11.3.1 and 11.3.3). They are of full speed on a low-speed bus too.
 const END_OF_FRAME: u64 = 42;
 
+/// EOF1, the same at high speed (table 11-3).
+const HIGH_SPEED_END_OF_FRAME: u64 = 560;
+
 /// The most bit times between two packets of a transaction: a host waits
 /// 18 for a response before it gives up (section 7.1.19.1).
 const GAP: u64 = 18;
 
+/// The same at high speed (section 7.1.19.2).
+const HIGH_SPEED_GAP: u64 = 736;
+
 /// The bit times of an EOP: two of SE0 and one of J (section 7.1.13.2).
 const EOP: u64 = 3;
 
-const NO_ISOCHRONOUS: &str = "low speed has no isochronous transfers";
+/// The bit times that SYNC and the EOP of a packet take at high speed (sections
+/// 7.1.10 and 7.1.13.2.2).
+const HIGH_SPEED_SYNC_AND_EOP: u64 = 32 + 8;
+
+const TOO_LONG: &str = "USB, a data packet longer than the endpoint's maximum packet size";
 
 /// A USB host. Its methods are for use inside tasks, and each returns once
 /// the host has done what it asked. Clones are handles on the same host,
@@ -106,6 +146,7 @@ const NO_ISOCHRONOUS: &str = "low speed has no isochronous transfers";
 pub struct Host {
     cx: TaskCx,
     pins: Pins,
+    /// What the bus is at before the first reset.
     speed: Speed,
     shared: State<Shared>,
     requested: Signal,
@@ -128,6 +169,8 @@ struct Shared {
     next_frame: Option<Time>,
     /// Whether the bus is suspended.
     suspended: bool,
+    /// What the bus has been at since the last reset, if there was one.
+    speed: Option<Speed>,
 }
 
 /// A step of an exchange of raw packets, which [`Host::exchange`] makes.
@@ -142,11 +185,16 @@ pub enum Exchange {
 
 impl Exchange {
     /// The most bit times that the step takes, with the gap before it.
-    fn bits(&self) -> u64 {
-        match self {
-            Exchange::Send(bytes) => GAP + packet_bits(8 * bytes.len().saturating_sub(1) as u64),
-            Exchange::Receive => GAP + packet_bits(16 + 8 * MAX_PACKET as u64),
-        }
+    fn bits(&self, speed: Speed) -> u64 {
+        let (gap, most) = match speed {
+            Speed::Low | Speed::Full => (GAP, MAX_PACKET),
+            Speed::High => (HIGH_SPEED_GAP, HIGH_SPEED_MAX_DATA),
+        };
+        let bytes = match self {
+            Exchange::Send(bytes) => bytes.len().saturating_sub(1),
+            Exchange::Receive => 2 + most,
+        };
+        gap + packet_bits(speed, 8 * bytes as u64)
     }
 }
 
@@ -174,19 +222,33 @@ enum Kind {
 }
 
 impl Request {
-    fn kind(&self) -> Kind {
+    fn kind(&self, speed: Speed) -> Kind {
+        // At high speed the data of an isochronous endpoint may be that of
+        // several transactions, and an OUT may have a PING before it.
+        let isochronous = |endpoint: &Endpoint| {
+            let data = transaction_bits(speed, endpoint.max_packet);
+            Kind::Transaction(data * u64::from(endpoint.transactions))
+        };
         match self {
             Request::Reset => Kind::Reset,
             Request::Suspend => Kind::Suspend,
             Request::Resume => Kind::Resume,
-            Request::Setup(_, request) => Kind::Transaction(transaction_bits(request.len())),
-            Request::Out(_, data) | Request::IsochronousOut(_, data) => {
-                Kind::Transaction(transaction_bits(data.len()))
+            Request::Setup(_, request) => Kind::Transaction(transaction_bits(speed, request.len())),
+            Request::Out(endpoint, data) => {
+                let ping = if endpoint.needs_ping { transaction_bits(speed, 0) } else { 0 };
+                Kind::Transaction(ping + transaction_bits(speed, data.len()))
             }
-            Request::In(endpoint) | Request::IsochronousIn(endpoint) => {
-                Kind::Transaction(transaction_bits(endpoint.max_packet))
+            Request::IsochronousOut(endpoint, _) if speed == Speed::High => isochronous(endpoint),
+            Request::IsochronousOut(_, data) => {
+                Kind::Transaction(transaction_bits(speed, data.len()))
             }
-            Request::Exchange(steps) => Kind::Transaction(steps.iter().map(Exchange::bits).sum()),
+            Request::IsochronousIn(endpoint) => isochronous(endpoint),
+            Request::In(endpoint) => {
+                Kind::Transaction(transaction_bits(speed, endpoint.max_packet))
+            }
+            Request::Exchange(steps) => {
+                Kind::Transaction(steps.iter().map(|step| step.bits(speed)).sum())
+            }
         }
     }
 }
@@ -213,17 +275,39 @@ impl Host {
         Host::at_speed(sim, pins, Speed::Low, by)
     }
 
+    /// Connect a host to a bus with a device that may be capable of high speed
+    /// or not, which each reset finds out. Otherwise as [`Host::new`].
+    ///
+    /// The levels of high speed are voltages, so the host's rails and the
+    /// device's need a source, and the pull-up of the device a driver of its
+    /// own.
+    pub fn high_speed(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
+        let connection = Connection::new(sim, pins, by).with_high_speed(sim, None);
+        Host::connect(sim, connection, pins, Speed::Full)
+    }
+
     fn at_speed(sim: &mut Builder, pins: Pins, speed: Speed, by: &'static str) -> Host {
         let connection = Connection::new(sim, pins, by).with_speed(speed);
+        Host::connect(sim, connection, pins, speed)
+    }
+
+    fn connect(sim: &mut Builder, connection: Connection, pins: Pins, speed: Speed) -> Host {
         let bus = transaction::Host::connect(sim.cx(), connection);
         let shared = sim.state(Shared::default());
         let requested = sim.signal();
         let answered = sim.signal();
         sim.spawn({
             let shared = shared.clone();
-            move |cx| run(cx, bus, speed, shared, requested, answered)
+            move |cx| run(cx, bus, shared, requested, answered)
         });
         Host { cx: sim.cx(), pins, speed, shared, requested, answered }
+    }
+
+    /// The speed of the bus since the last reset, which finds out whether the
+    /// device is capable of high speed. It is full speed before the first one
+    /// of a host for high speed.
+    pub fn speed(&self) -> Speed {
+        self.shared.get(|shared| shared.speed).unwrap_or(self.speed)
     }
 
     /// Reset the bus for 50 ms (section 7.1.7.5). Returns at the end of
@@ -285,21 +369,18 @@ impl Host {
     /// Send an OUT transaction with `data` to `endpoint`, as
     /// [`transaction::Host::out`] does.
     ///
-    /// Panics if `data` is longer than [`MAX_PACKET`], or at low speed than
-    /// [`LOW_SPEED_MAX_PACKET`].
+    /// Panics if `data` is longer than [`MAX_PACKET`], at low speed than
+    /// [`LOW_SPEED_MAX_PACKET`], or at high speed than
+    /// [`HIGH_SPEED_MAX_PACKET`] or the 1024 bytes of an interrupt endpoint.
     pub async fn out(&mut self, endpoint: &mut Endpoint, data: &[u8]) -> Result<(), Failure> {
-        match self.speed {
-            Speed::Full | Speed::High => {
-                assert!(
-                    data.len() <= MAX_PACKET,
-                    "a full-speed data packet carries at most 64 bytes"
-                );
-            }
-            Speed::Low => assert!(
-                data.len() <= LOW_SPEED_MAX_PACKET,
-                "a low-speed data packet carries at most 8 bytes"
-            ),
-        }
+        let speed = self.speed();
+        let (name, most) = match speed {
+            Speed::Low => ("low", LOW_SPEED_MAX_PACKET),
+            Speed::Full => ("full", MAX_PACKET),
+            Speed::High if endpoint.is_interrupt => ("high", HIGH_SPEED_MAX_DATA),
+            Speed::High => ("high", HIGH_SPEED_MAX_PACKET),
+        };
+        assert!(data.len() <= most, "a {name}-speed data packet carries at most {most} bytes");
         let Answer::Sent(after, result) = self.ask(Request::Out(*endpoint, data.to_vec())).await
         else {
             unreachable!("an OUT is answered as sent");
@@ -318,13 +399,17 @@ impl Host {
         result
     }
 
-    /// Send `data` to an isochronous endpoint in the next frame, as
+    /// Send `data` to an isochronous endpoint in the next frame, or at high
+    /// speed the next microframe, as
     /// [`transaction::Host::isochronous_out`] does.
     ///
     /// An isochronous endpoint has at most one transaction in a frame
     /// (section 5.6.4), so calls one after another make one in every frame.
     /// To run several endpoints at once, give each a clone of the host in a
     /// task of its own. Nothing is retried (section 5.6.5).
+    ///
+    /// At high speed an endpoint can have up to three transactions in a
+    /// microframe, and `data` may be as long as they carry (section 5.9).
     ///
     /// Panics if `data` is longer than the endpoint's maximum packet size or
     /// than [`MAX_DATA`], at low speed, which has no isochronous transfers
@@ -335,10 +420,11 @@ impl Host {
         endpoint: &Endpoint,
         data: &[u8],
     ) -> Result<(), Failure> {
-        assert_eq!(self.speed, Speed::Full, "{NO_ISOCHRONOUS}");
+        let most = self.isochronous_most(endpoint);
         assert!(
-            data.len() <= endpoint.max_packet.min(MAX_DATA),
-            "an isochronous packet is no longer than the endpoint's maximum packet size and 1023 bytes"
+            data.len() <= most,
+            "{} bytes for an isochronous endpoint that takes {most} at once",
+            data.len()
         );
         self.frame(0).await;
         let request = Request::IsochronousOut(*endpoint, data.to_vec());
@@ -348,7 +434,8 @@ impl Host {
         result
     }
 
-    /// Take a packet from an isochronous endpoint in the next frame, as
+    /// Take a packet from an isochronous endpoint in the next frame, or at high
+    /// speed the data of up to three in the next microframe, as
     /// [`transaction::Host::isochronous_in`] does. Otherwise as
     /// [`Host::isochronous_out`].
     ///
@@ -357,16 +444,31 @@ impl Host {
     /// Panics if the endpoint's maximum packet size is more than
     /// [`MAX_DATA`], at low speed, or if there are no frames.
     pub async fn isochronous_in(&mut self, endpoint: &Endpoint) -> Result<Vec<u8>, Failure> {
-        assert_eq!(self.speed, Speed::Full, "{NO_ISOCHRONOUS}");
-        assert!(endpoint.max_packet <= MAX_DATA, "an isochronous packet has at most 1023 bytes");
+        let most = self.isochronous_most(endpoint);
         self.frame(0).await;
         let Answer::Received(_, result) = self.ask(Request::IsochronousIn(*endpoint)).await else {
             unreachable!("an IN is answered as received");
         };
-        if let Ok(packet) = &result {
-            self.length_check(endpoint, packet);
+        if result.as_ref().is_ok_and(|data| data.len() > most) {
+            self.report(TOO_LONG);
         }
         result
+    }
+
+    /// The most data that an isochronous endpoint moves in a (micro)frame.
+    fn isochronous_most(&self, endpoint: &Endpoint) -> usize {
+        let Endpoint { max_packet, transactions, .. } = *endpoint;
+        let (packet, count) = match self.speed() {
+            Speed::Low => panic!("low speed has no isochronous transfers"),
+            Speed::Full => (MAX_DATA, 1),
+            Speed::High => (HIGH_SPEED_MAX_DATA, 3),
+        };
+        assert!(max_packet <= packet, "an isochronous packet has at most {packet} bytes");
+        assert!(
+            (1..=count).contains(&transactions),
+            "an isochronous endpoint has at most {count} transactions in a (micro)frame"
+        );
+        max_packet * usize::from(transactions)
     }
 
     /// Send and receive raw packets, one step after another, with nothing
@@ -379,13 +481,16 @@ impl Host {
     /// receive might take. A packet that the host sends with an error is a
     /// finding of the function that receives it.
     ///
-    /// Panics if the steps might not fit in a frame.
+    /// Panics if the steps might not fit in a frame, or at high speed a
+    /// microframe.
     pub async fn exchange(
         &mut self,
         steps: &[Exchange],
     ) -> Vec<Option<Result<Packet, PacketError>>> {
-        let bits: u64 = steps.iter().map(Exchange::bits).sum();
-        let room = frame_bits(self.speed) - packet_bits(16) - END_OF_FRAME;
+        let speed = self.speed();
+        let bits: u64 = steps.iter().map(|step| step.bits(speed)).sum();
+        let end = if speed == Speed::High { HIGH_SPEED_END_OF_FRAME } else { END_OF_FRAME };
+        let room = frame_bits(speed) - sof_bits(speed) - end;
         assert!(bits <= room, "an exchange of raw USB packets fits in a frame");
         let Answer::Exchanged(responses) = self.ask(Request::Exchange(steps.to_vec())).await else {
             unreachable!("an exchange is answered as exchanged");
@@ -395,7 +500,8 @@ impl Host {
 
     /// Wait until `frames` frames after the start of the next frame, 0 for
     /// the next one itself: until the host sends that frame's
-    /// start-of-frame packet. A transaction asked for then follows it.
+    /// start-of-frame packet. A transaction asked for then follows it. At high
+    /// speed they are microframes.
     ///
     /// Panics if there are no frames: before the first reset, or while the
     /// bus is suspended.
@@ -403,7 +509,7 @@ impl Host {
         let next = self.shared.get(|shared| shared.next_frame);
         let next =
             next.expect("a USB host has frames once it has reset the bus, until it suspends it");
-        self.cx.until(next + FRAME * frames).await;
+        self.cx.until(next + frame_length(self.speed()) * frames).await;
     }
 
     /// Queue a request for the host's task, and wait for its answer.
@@ -428,11 +534,25 @@ impl Host {
     }
 }
 
-/// The frame to come.
+/// The frame to come, or at high speed the microframe.
 struct Frame {
     /// When its start-of-frame packet starts.
     start: Time,
     number: u16,
+    /// Which of the microframes with that number it is.
+    microframe: u16,
+}
+
+impl Frame {
+    /// Go on to the next one at `speed`.
+    fn advance(&mut self, speed: Speed) {
+        self.start += frame_length(speed);
+        self.microframe += 1;
+        if speed != Speed::High || self.microframe == MICROFRAMES {
+            self.microframe = 0;
+            self.number = (self.number + 1) % FRAME_NUMBERS;
+        }
+    }
 }
 
 /// The host's task: send a start-of-frame packet at the start of each
@@ -440,7 +560,6 @@ struct Frame {
 async fn run(
     cx: TaskCx,
     mut bus: transaction::Host,
-    speed: Speed,
     mut shared: State<Shared>,
     requested: Signal,
     answered: Signal,
@@ -452,18 +571,16 @@ async fn run(
     let mut recovered = Time::ZERO;
     loop {
         let now = cx.now();
+        let speed = bus.transceiver().speed();
         if !suspended
             && let Some(frame) = &mut frame
             && now >= frame.start
         {
-            bus.sof(frame.number).await;
-            frame.start += FRAME;
-            frame.number = (frame.number + 1) % FRAME_NUMBERS;
-            let next = frame.start;
-            shared.with(|shared| shared.next_frame = Some(next));
+            start_of_frame(&cx, &mut bus, frame, &mut shared).await;
             continue;
         }
-        let next = shared.get(|shared| shared.queue.front().map(|(_, request)| request.kind()));
+        let next =
+            shared.get(|shared| shared.queue.front().map(|(_, request)| request.kind(speed)));
         match (next, &frame) {
             (None, _) if suspended => {
                 if remote_wakeup(&mut bus, requested).await {
@@ -498,6 +615,11 @@ async fn run(
             (Some(Kind::Resume), _) => {
                 assert!(suspended, "a USB host resumes only a suspended bus");
                 let (id, _) = pop(&mut shared);
+                // At high speed the host sees the suspend itself, and only
+                // resumes after it.
+                while bus.transceiver().speed() == Speed::High {
+                    bus.transceiver().next_event().await;
+                }
                 recovered = resume(&cx, &mut bus, &mut frame, &mut shared).await;
                 suspended = false;
                 answer(&mut shared, answered, id, Answer::Resumed);
@@ -509,7 +631,7 @@ async fn run(
                 panic!("a USB host sends no transaction until it resets the bus")
             }
             (Some(Kind::Transaction(bits)), Some(frame)) => {
-                let latest = frame.start - Speed::Full.bits(END_OF_FRAME) - speed.bits(bits);
+                let latest = frame.start - end_of_frame(speed) - speed.bits(bits);
                 if now < recovered {
                     cx.until(recovered.min(frame.start)).await;
                 } else if now > latest {
@@ -521,6 +643,30 @@ async fn run(
                 }
             }
         }
+    }
+}
+
+/// Send the SOF that starts `frame`, and go on to the next one.
+async fn start_of_frame(
+    cx: &TaskCx,
+    bus: &mut transaction::Host,
+    frame: &mut Frame,
+    shared: &mut State<Shared>,
+) {
+    bus.sof(frame.number).await;
+    if bus.transceiver().is_disconnected() {
+        cx.unmodelled("a USB disconnect");
+    }
+    frame.advance(bus.transceiver().speed());
+    let next = frame.start;
+    shared.with(|shared| shared.next_frame = Some(next));
+}
+
+/// How long before the next frame the bus has to be quiet.
+fn end_of_frame(speed: Speed) -> Time {
+    match speed {
+        Speed::Low | Speed::Full => Speed::Full.bits(END_OF_FRAME),
+        Speed::High => speed.bits(HIGH_SPEED_END_OF_FRAME),
     }
 }
 
@@ -536,24 +682,26 @@ async fn remote_wakeup(bus: &mut transaction::Host, requested: Signal) -> bool {
     first([request, wakeup]).await.1
 }
 
-/// Reset the bus, and start frames 1 ms after, from frame 0. Returns the
-/// first frame and when the function has recovered.
+/// Reset the bus, and start frames 1 ms after, or microframes 125 µs after,
+/// from frame 0. Returns the first frame and when the function has recovered.
 async fn reset(
     cx: &TaskCx,
     bus: &mut transaction::Host,
     shared: &mut State<Shared>,
 ) -> (Frame, Time) {
     bus.reset().await;
-    let next = cx.now() + FRAME;
+    let speed = bus.transceiver().speed();
+    let next = cx.now() + frame_length(speed);
     shared.with(|shared| {
+        shared.speed = Some(speed);
         shared.next_frame = Some(next);
         shared.suspended = false;
     });
-    (Frame { start: next, number: 0 }, cx.now() + RESET_RECOVERY)
+    (Frame { start: next, number: 0, microframe: 0 }, cx.now() + RESET_RECOVERY)
 }
 
-/// Resume the suspended bus, and start frames again 1 ms after. Returns
-/// when the function has recovered.
+/// Resume the suspended bus, and start frames again 1 ms after, or 125 µs at
+/// high speed. Returns when the function has recovered.
 async fn resume(
     cx: &TaskCx,
     bus: &mut transaction::Host,
@@ -561,7 +709,7 @@ async fn resume(
     shared: &mut State<Shared>,
 ) -> Time {
     bus.resume().await;
-    let next = cx.now() + FRAME;
+    let next = cx.now() + frame_length(bus.transceiver().speed());
     frame.as_mut().expect("a suspended bus has been reset").start = next;
     shared.with(|shared| {
         shared.next_frame = Some(next);
@@ -624,15 +772,31 @@ async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
 /// bytes of data takes: the token, the data and the handshake, with the
 /// longest gaps between them. An isochronous one takes less, as it has no
 /// handshake.
-const fn transaction_bits(data: usize) -> u64 {
+const fn transaction_bits(speed: Speed, data: usize) -> u64 {
+    let gap = match speed {
+        Speed::Low | Speed::Full => GAP,
+        Speed::High => HIGH_SPEED_GAP,
+    };
     let data = data as u64;
     // A token and a handshake have 16 bits after the PID and none.
-    packet_bits(16) + GAP + packet_bits(16 + 8 * data) + GAP + packet_bits(0)
+    packet_bits(speed, 16) + gap + packet_bits(speed, 16 + 8 * data) + gap + packet_bits(speed, 0)
 }
 
 /// The most bit times that a packet with `bits` bits after its PID takes:
 /// SYNC and PID, those bits, a stuffed bit after every six (section
 /// 7.1.9), and the EOP.
-const fn packet_bits(bits: u64) -> u64 {
-    (16 + bits) * 7 / 6 + 1 + EOP
+const fn packet_bits(speed: Speed, bits: u64) -> u64 {
+    match speed {
+        Speed::Low | Speed::Full => (16 + bits) * 7 / 6 + 1 + EOP,
+        Speed::High => (8 + bits) * 7 / 6 + 1 + HIGH_SPEED_SYNC_AND_EOP,
+    }
+}
+
+/// The most bit times of a start-of-frame packet, whose EOP is 32 bits longer
+/// at high speed (section 7.1.13.2.2).
+const fn sof_bits(speed: Speed) -> u64 {
+    match speed {
+        Speed::Low | Speed::Full => packet_bits(speed, 16),
+        Speed::High => packet_bits(speed, 16) + 32,
+    }
 }

@@ -3,9 +3,12 @@
 
 use std::ops::Range;
 
+use microsim_proto::usb::Speed;
+use microsim_proto::usb::transaction::Endpoint;
+
 use super::{
-    Configuration, Device, EndpointDescriptor, Interface, Malformed, TransferType, languages,
-    string,
+    Configuration, Device, EndpointDescriptor, Interface, Malformed, Qualifier, TransferType,
+    languages, string,
 };
 
 /// A device descriptor: USB 2.0, class 0, bMaxPacketSize0 8, vendor 1234h,
@@ -90,6 +93,68 @@ fn a_device_descriptor_is_18_bytes_of_type_device() {
     );
 }
 
+// USB 2.0 section 9.6.2, table 9-9.
+#[test]
+fn a_device_qualifier_descriptor_reads_as_its_fields() {
+    let bytes = [10, 6, 0x00, 0x02, 2, 3, 4, 64, 1, 0];
+    let expected = Qualifier {
+        usb: 0x0200,
+        class: 2,
+        subclass: 3,
+        protocol: 4,
+        max_packet0: 64,
+        configurations: 1,
+    };
+    assert_eq!(Qualifier::parse(&bytes), Ok(expected));
+    for (index, value) in [(0, 9), (1, 1), (3, 1), (7, 24)] {
+        assert!(Qualifier::parse(&with(&bytes, index, value)).is_err(), "byte {index}");
+    }
+    assert!(Qualifier::parse(&bytes[..9]).is_err());
+}
+
+/// Endpoint 3 IN of the first configuration, with `size` as wMaxPacketSize and
+/// `interval`.
+fn endpoint_of(size: u16, interval: u8) -> Result<EndpointDescriptor, Malformed> {
+    let mut bytes = configuration();
+    [bytes[27], bytes[28]] = size.to_le_bytes();
+    bytes[29] = interval;
+    let configuration = Configuration::parse(&bytes)?;
+    Ok(configuration.interfaces[0].endpoints[0].clone())
+}
+
+// USB 2.0 section 9.6.6, table 9-13: bits 12 and 11 of wMaxPacketSize are the
+// additional transactions of a microframe, where 11 is reserved, as are bits 15
+// to 13.
+#[test]
+fn wmaxpacketsize_has_the_transactions_of_a_microframe() {
+    for (size, transactions) in [(0x0400, 1), (0x0c00, 2), (0x1400, 3)] {
+        let endpoint = endpoint_of(size, 1).unwrap();
+        assert_eq!((endpoint.max_packet, endpoint.transactions), (1024, transactions));
+        let expected =
+            Endpoint { max_packet: 1024, transactions, is_interrupt: true, ..Endpoint::new(5, 3) };
+        assert_eq!(endpoint.endpoint(5), expected);
+    }
+    let by = "USB, an endpoint descriptor whose wMaxPacketSize has reserved bits set";
+    for size in [0x1c00, 0x2400, 0x8400] {
+        assert_eq!(endpoint_of(size, 1), Err(Malformed(by)));
+    }
+}
+
+// USB 2.0 section 9.6.6, table 9-13: "For high-speed interrupt endpoints, the
+// bInterval value is used as the exponent for a 2^(bInterval-1) value; e.g., a
+// bInterval of 4 means a period of 8".
+#[test]
+fn binterval_is_an_exponent_at_high_speed() {
+    let interrupt = endpoint_of(8, 4).unwrap();
+    assert_eq!(
+        [Speed::Low, Speed::Full, Speed::High].map(|speed| interrupt.period(speed)),
+        [4, 4, 8]
+    );
+    assert_eq!(endpoint_of(8, 16).unwrap().period(Speed::High), 32768);
+    let isochronous = EndpointDescriptor { attributes: 1, ..interrupt };
+    assert_eq!([Speed::Full, Speed::High].map(|speed| isochronous.period(speed)), [8, 8]);
+}
+
 // USB 2.0 sections 9.4.3 and 9.6.3 to 9.6.6: interfaces follow the
 // configuration, each with its endpoints, and class-specific descriptors
 // follow what they extend.
@@ -100,6 +165,7 @@ fn a_configuration_reads_as_its_interfaces_and_their_endpoints() {
         address,
         attributes,
         max_packet,
+        transactions: 1,
         interval,
         extra: Vec::new(),
     };

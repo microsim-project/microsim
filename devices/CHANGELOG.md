@@ -19,6 +19,17 @@ What changes for users of `microsim-devices`.
   interface, which halts, resumes and resets the core and reads and writes its
   registers and memory. `swio::Terminal` takes what firmware built with ch32fun
   prints through that interface.
+- The USB host has high speed: `usb::Host::high_speed` connects one to a bus with
+  a device that may be capable of it, and `Host::speed` says what a reset found.
+  It sends microframes, has packets of up to 512 and 1024 bytes, asks with PING
+  before an OUT where it has to, and reads the device_qualifier and
+  other_speed_configuration descriptors.
+- Breaking: `usb::Host::interrupt_in` and `interrupt_out` take the interval as a
+  `u32`, which `EndpointDescriptor::period` gives. `EndpointDescriptor` has
+  `transactions`, and `endpoint` for the `Endpoint` to use it with. `Enumerated`
+  has `qualifier`.
+- Breaking: an endpoint descriptor whose wMaxPacketSize has reserved bits set is a
+  finding.
 - Adds `radio::Radio`, which sends the bits that a test gives it.
 
 ## 0.2.0

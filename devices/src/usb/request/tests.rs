@@ -1,7 +1,7 @@
 //! Tests of standard requests against a device that answers them from its
 //! descriptors. They cite the USB 2.0 specification of 27 April 2000.
 
-use microsim_core::sim::{Sim, State, Time};
+use microsim_core::sim::{Builder, Sim, State, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::usb::packet::TokenPid;
 use microsim_proto::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
@@ -19,6 +19,8 @@ pub(crate) struct Descriptors {
     pub(crate) configuration: Vec<u8>,
     /// String descriptors, each with its index and LANGID.
     pub(crate) strings: Vec<(u8, u16, Vec<u8>)>,
+    /// The device_qualifier and other_speed_configuration descriptors.
+    pub(crate) other_speed: Option<[Vec<u8>; 2]>,
 }
 
 impl Descriptors {
@@ -39,6 +41,7 @@ impl Descriptors {
                 (2, 0x0409, string("Test device")),
                 (3, 0x0409, string("0001")),
             ],
+            other_speed: None,
         }
     }
 }
@@ -78,6 +81,15 @@ pub(crate) fn device_at(
 ) -> State<Seen> {
     let mut bench = sim.build(bench);
     let connection = Connection::new(&mut bench, pins, "a USB device").with_speed(speed);
+    device_on(connection, &mut bench, descriptors)
+}
+
+/// As [`device`], on a `connection` of its component's.
+pub(crate) fn device_on(
+    connection: Connection,
+    bench: &mut Builder,
+    descriptors: Descriptors,
+) -> State<Seen> {
     let mut function = Function::connect(bench.cx(), connection);
     let seen = bench.state(Seen::default());
     let mut record = seen.clone();
@@ -109,7 +121,7 @@ pub(crate) fn device_at(
                         sent = 0;
                     }
                 }
-                TokenPid::Ping => unreachable!("full speed has no PING"),
+                TokenPid::Ping => function.ping(OutReply::Accept).await,
                 TokenPid::In if read => {
                     let reply = match &answer {
                         None => InReply::Stall,
@@ -163,6 +175,10 @@ fn respond(descriptors: &Descriptors, request: [u8; 8], configuration: u8) -> Op
         (0x80, 0x06) => match value_high {
             1 if index == 0 => Some(descriptors.device.clone()),
             2 if index == 0 => Some(descriptors.configuration.clone()),
+            6 | 7 if index == 0 => {
+                let at = usize::from(value_high - 6);
+                descriptors.other_speed.as_ref().map(|descriptors| descriptors[at].clone())
+            }
             3 => descriptors
                 .strings
                 .iter()

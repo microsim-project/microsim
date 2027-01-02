@@ -11,12 +11,12 @@
 //! The host polls an interrupt endpoint right after the start-of-frame
 //! packet of the frame after the transfer is asked for, and then every
 //! `interval` frames: no longer apart than the period that the endpoint
-//! asks for, as section 5.7.4 requires.
+//! asks for, as section 5.7.4 requires. At high speed they are microframes.
 
 use microsim_core::sim::Time;
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
-use super::Host;
+use super::{Host, TOO_LONG};
 
 #[cfg(test)]
 mod tests;
@@ -127,8 +127,10 @@ impl Host {
     }
 
     /// Run an interrupt IN transfer of one packet from `endpoint`, which
-    /// the host polls every `interval` frames until it returns data
-    /// (section 5.7.4).
+    /// the host polls every `interval` frames, or at high speed microframes,
+    /// until it returns data (section 5.7.4).
+    /// [`period`](super::descriptor::EndpointDescriptor::period) reads it from a
+    /// descriptor.
     ///
     /// A packet longer than the maximum packet size is a finding.
     ///
@@ -136,9 +138,10 @@ impl Host {
     pub async fn interrupt_in(
         &mut self,
         endpoint: &mut Endpoint,
-        interval: u8,
+        interval: u32,
     ) -> Result<Vec<u8>, TransferError> {
         assert!(interval > 0, "an interrupt endpoint is polled at least every frame");
+        endpoint.is_interrupt = true;
         self.frame(0).await;
         let pace = Pace::Every(u64::from(interval));
         let packet = self.attempt(endpoint, Step::In, pace, None).await?;
@@ -147,19 +150,20 @@ impl Host {
     }
 
     /// Run an interrupt OUT transfer of `data`, one packet, to `endpoint`,
-    /// which the host tries every `interval` frames until the function
-    /// takes it (section 5.7.4).
+    /// which the host tries every `interval` frames, or at high speed
+    /// microframes, until the function takes it (section 5.7.4).
     ///
     /// Panics if `interval` is 0, or if `data` is longer than the
     /// endpoint's maximum packet size.
     pub async fn interrupt_out(
         &mut self,
         endpoint: &mut Endpoint,
-        interval: u8,
+        interval: u32,
         data: &[u8],
     ) -> Result<(), TransferError> {
         assert!(interval > 0, "an interrupt endpoint is polled at least every frame");
         assert!(data.len() <= endpoint.max_packet, "an interrupt transfer here is one packet");
+        endpoint.is_interrupt = true;
         self.frame(0).await;
         let pace = Pace::Every(u64::from(interval));
         self.attempt(endpoint, Step::Out(data), pace, None).await?;
@@ -221,7 +225,7 @@ impl Host {
     /// Report a packet longer than the endpoint's maximum packet size.
     pub(super) fn length_check(&self, endpoint: &Endpoint, packet: &[u8]) {
         if packet.len() > endpoint.max_packet {
-            self.report("USB, a data packet longer than the endpoint's maximum packet size");
+            self.report(TOO_LONG);
         }
     }
 }

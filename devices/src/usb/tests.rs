@@ -12,6 +12,7 @@ use microsim_proto::usb::{Event, Pins, Role, Speed, Transceiver};
 
 use super::{Exchange, Host, MAX_PACKET};
 
+mod high_speed;
 mod isochronous;
 mod low_speed;
 mod suspend;

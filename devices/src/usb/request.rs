@@ -8,7 +8,7 @@ use microsim_core::sim::Time;
 use microsim_proto::usb::packet::DataPid;
 use microsim_proto::usb::transaction::{Direction, Endpoint};
 
-use super::descriptor::{self, Configuration, Device, Malformed};
+use super::descriptor::{self, Configuration, Device, Malformed, Qualifier};
 use super::{ControlError, Host};
 
 #[cfg(test)]
@@ -84,6 +84,17 @@ impl Host {
         self.checked(Device::parse(&bytes))
     }
 
+    /// Read the device_qualifier descriptor, which a device has that is capable
+    /// of high speed (section 9.6.2). Another answers with STALL.
+    pub async fn qualifier_descriptor(
+        &mut self,
+        endpoint: &mut Endpoint,
+    ) -> Result<Qualifier, RequestError> {
+        let kind = descriptor::DEVICE_QUALIFIER;
+        let bytes = self.descriptor_get(endpoint, kind, 0, 0, Qualifier::LENGTH).await?;
+        self.checked(Qualifier::parse(&bytes))
+    }
+
     /// Read configuration `index`, with its interfaces and endpoints: its
     /// first 9 bytes for wTotalLength, then all of it (section 9.4.3).
     pub async fn configuration_descriptor(
@@ -91,11 +102,31 @@ impl Host {
         endpoint: &mut Endpoint,
         index: u8,
     ) -> Result<Configuration, RequestError> {
-        let kind = descriptor::CONFIGURATION;
+        self.configuration_read(endpoint, descriptor::CONFIGURATION, index).await
+    }
+
+    /// Read configuration `index` as it is at the speed that the bus is not at,
+    /// from its other_speed_configuration descriptor (section 9.6.4). Otherwise
+    /// as [`Host::configuration_descriptor`].
+    pub async fn other_speed_configuration_descriptor(
+        &mut self,
+        endpoint: &mut Endpoint,
+        index: u8,
+    ) -> Result<Configuration, RequestError> {
+        self.configuration_read(endpoint, descriptor::OTHER_SPEED_CONFIGURATION, index).await
+    }
+
+    /// Read a configuration from descriptors of type `kind`.
+    async fn configuration_read(
+        &mut self,
+        endpoint: &mut Endpoint,
+        kind: u8,
+        index: u8,
+    ) -> Result<Configuration, RequestError> {
         let head = self.descriptor_get(endpoint, kind, index, 0, Configuration::LENGTH).await?;
-        let length = self.checked(Configuration::total_length(&head))?;
+        let length = self.checked(Configuration::total_length_of(kind, &head))?;
         let bytes = self.descriptor_get(endpoint, kind, index, 0, length).await?;
-        self.checked(Configuration::parse(&bytes))
+        self.checked(Configuration::parse_of(kind, &bytes))
     }
 
     /// Read string descriptor zero: the LANGIDs of the languages that the
@@ -185,6 +216,7 @@ impl Host {
         let request = request(0x02, CLEAR_FEATURE, ENDPOINT_HALT, u16::from(address), 0);
         self.control_write(control, request, &[]).await?;
         endpoint.toggle = DataPid::Data0;
+        endpoint.needs_ping = false;
         Ok(())
     }
 

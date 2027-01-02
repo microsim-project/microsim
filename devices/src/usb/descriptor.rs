@@ -8,6 +8,9 @@
 //! endpoint descriptors of the audio class are: the bytes past its end are
 //! ignored, and the next descriptor starts where bLength says (section 9.5).
 
+use microsim_proto::usb::Speed;
+use microsim_proto::usb::transaction::Endpoint;
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -17,6 +20,8 @@ pub const CONFIGURATION: u8 = 2;
 pub const STRING: u8 = 3;
 pub const INTERFACE: u8 = 4;
 pub const ENDPOINT: u8 = 5;
+pub const DEVICE_QUALIFIER: u8 = 6;
+pub const OTHER_SPEED_CONFIGURATION: u8 = 7;
 
 const RUNS_PAST: &str = "USB, a descriptor whose bLength runs past the end of its configuration";
 
@@ -81,6 +86,52 @@ impl Device {
     }
 }
 
+/// A device_qualifier descriptor: what a device that is capable of high speed
+/// has in its device descriptor at the speed that the bus is not at (section
+/// 9.6.2, table 9-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Qualifier {
+    /// bcdUSB.
+    pub usb: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    /// bMaxPacketSize0.
+    pub max_packet0: u8,
+    pub configurations: u8,
+}
+
+impl Qualifier {
+    /// The length of a device_qualifier descriptor.
+    pub const LENGTH: u16 = 10;
+
+    pub fn parse(bytes: &[u8]) -> Result<Qualifier, Malformed> {
+        if bytes.len() != usize::from(Qualifier::LENGTH) || bytes[0] != 10 {
+            return Err(Malformed("USB, a device_qualifier descriptor that is not 10 bytes long"));
+        }
+        if bytes[1] != DEVICE_QUALIFIER {
+            return Err(Malformed(
+                "USB, a device_qualifier descriptor whose bDescriptorType is not DEVICE_QUALIFIER",
+            ));
+        }
+        if !matches!(bytes[7], 8 | 16 | 32 | 64) {
+            return Err(Malformed("USB, a bMaxPacketSize0 other than 8, 16, 32 or 64"));
+        }
+        let usb = u16::from_le_bytes([bytes[2], bytes[3]]);
+        if usb < 0x0200 {
+            return Err(Malformed("USB, a device_qualifier descriptor whose bcdUSB is below 2.0"));
+        }
+        Ok(Qualifier {
+            usb,
+            class: bytes[4],
+            subclass: bytes[5],
+            protocol: bytes[6],
+            max_packet0: bytes[7],
+            configurations: bytes[8],
+        })
+    }
+}
+
 /// A configuration: its descriptor, and the interface, endpoint and other
 /// descriptors that follow it (sections 9.4.3 and 9.6.3, table 9-10).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +174,9 @@ pub struct EndpointDescriptor {
     pub attributes: u8,
     /// Bits 10 to 0 of wMaxPacketSize.
     pub max_packet: u16,
+    /// How many transactions it can have in a microframe, from 1 to 3: bits 12
+    /// and 11 of wMaxPacketSize and one.
+    pub transactions: u8,
     pub interval: u8,
     /// Class- and vendor-specific descriptors that follow it, which extend
     /// it.
@@ -156,6 +210,37 @@ impl EndpointDescriptor {
             _ => TransferType::Interrupt,
         }
     }
+
+    /// The endpoint in the device at `address`, as after it was configured.
+    pub fn endpoint(&self, address: u8) -> Endpoint {
+        Endpoint {
+            max_packet: usize::from(self.max_packet),
+            transactions: self.transactions,
+            is_interrupt: self.transfer_type() == TransferType::Interrupt,
+            ..Endpoint::new(address, self.number())
+        }
+    }
+
+    /// How many frames apart the host polls an interrupt or isochronous
+    /// endpoint on a bus at `speed`, or microframes at high speed: bInterval,
+    /// or 2 to the power of one less than it (table 9-13).
+    ///
+    /// # Panics
+    ///
+    /// If bInterval is 0, or more than 16 where it is an exponent.
+    pub fn period(&self, speed: Speed) -> u32 {
+        let is_exponent = speed == Speed::High || self.transfer_type() == TransferType::Isochronous;
+        if !is_exponent {
+            assert!(self.interval > 0, "a bInterval of 0 is no period");
+            return u32::from(self.interval);
+        }
+        assert!(
+            (1..=16).contains(&self.interval),
+            "a bInterval of {} is no exponent",
+            self.interval
+        );
+        1 << (self.interval - 1)
+    }
 }
 
 impl Configuration {
@@ -165,14 +250,24 @@ impl Configuration {
     /// wTotalLength from the first bytes of a configuration: how many to
     /// ask for to get all of it.
     pub fn total_length(head: &[u8]) -> Result<u16, Malformed> {
-        configuration_header(head)?;
+        Configuration::total_length_of(CONFIGURATION, head)
+    }
+
+    /// As [`Configuration::total_length`], of descriptors of type `kind`.
+    pub(super) fn total_length_of(kind: u8, head: &[u8]) -> Result<u16, Malformed> {
+        configuration_header(kind, head)?;
         Ok(u16::from_le_bytes([head[2], head[3]]))
     }
 
     /// Read a configuration from all of its bytes, as wTotalLength gives
     /// them.
     pub fn parse(bytes: &[u8]) -> Result<Configuration, Malformed> {
-        configuration_header(bytes)?;
+        Configuration::parse_of(CONFIGURATION, bytes)
+    }
+
+    /// As [`Configuration::parse`], of descriptors of type `kind`.
+    pub(super) fn parse_of(kind: u8, bytes: &[u8]) -> Result<Configuration, Malformed> {
+        configuration_header(kind, bytes)?;
         if usize::from(u16::from_le_bytes([bytes[2], bytes[3]])) != bytes.len() {
             return Err(Malformed(
                 "USB, a configuration whose wTotalLength is not the length of its descriptors",
@@ -259,10 +354,18 @@ impl Configuration {
                 let Some(interface) = self.interfaces.last_mut() else {
                     return Err(Malformed("USB, an endpoint descriptor before any interface"));
                 };
+                let size = u16::from_le_bytes([descriptor[4], descriptor[5]]);
+                let more = (size >> 11 & 3) as u8;
+                if size >> 13 != 0 || more == 3 {
+                    return Err(Malformed(
+                        "USB, an endpoint descriptor whose wMaxPacketSize has reserved bits set",
+                    ));
+                }
                 interface.endpoints.push(EndpointDescriptor {
                     address: descriptor[2],
                     attributes: descriptor[3],
-                    max_packet: u16::from_le_bytes([descriptor[4], descriptor[5]]) & 0x07ff,
+                    max_packet: size & 0x07ff,
+                    transactions: 1 + more,
                     interval: descriptor[6],
                     extra: Vec::new(),
                 });
@@ -282,18 +385,16 @@ impl Configuration {
     }
 }
 
-/// Check the configuration descriptor at the start of `bytes`.
-fn configuration_header(bytes: &[u8]) -> Result<(), Malformed> {
+/// Check the configuration descriptor of type `kind` at the start of `bytes`.
+fn configuration_header(kind: u8, bytes: &[u8]) -> Result<(), Malformed> {
     if bytes.len() < usize::from(Configuration::LENGTH) {
         return Err(Malformed("USB, a configuration descriptor shorter than 9 bytes"));
     }
     if bytes[0] < 9 {
         return Err(Malformed("USB, a configuration descriptor whose bLength is less than 9"));
     }
-    if bytes[1] != CONFIGURATION {
-        return Err(Malformed(
-            "USB, a configuration descriptor whose bDescriptorType is not CONFIGURATION",
-        ));
+    if bytes[1] != kind {
+        return Err(Malformed("USB, a configuration descriptor with another bDescriptorType"));
     }
     Ok(())
 }

@@ -187,6 +187,7 @@ where
         let device = Enumerated {
             control: Endpoint { max_packet: 8, ..Endpoint::new(ADDRESS, 0) },
             device: Device::parse(&DEVICE).expect("well-formed"),
+            qualifier: None,
             configurations: vec![Configuration::parse(&CONFIGURATION).expect("well-formed")],
             language: None,
             strings: BTreeMap::new(),
